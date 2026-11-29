@@ -15,6 +15,8 @@ import {
 const ME = 'user-mobile';
 const PEER = 'user-peer';
 const CONV = 'conv-1';
+const CAPACITY_CONV = '00000000-0000-4000-8000-000000000001';
+const OTHER_CONV = '11111111-1111-4111-8111-111111111111';
 const MACHINE = '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b';
 
 type Route = (body: Record<string, unknown> | undefined) => [number, unknown];
@@ -1155,6 +1157,67 @@ describe('DmSocket', () => {
     socket.onclose?.();
     await expect(closed).rejects.toThrow('Socket closed');
     expect(dropped).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects only the matching DM send for a correlated capacity refusal', async () => {
+    let socket!: FakeSocket;
+    const dm = await DmSocket.open(
+      'ws://x',
+      () => (socket = new FakeSocket(() => undefined)),
+    );
+
+    const refused = dm
+      .send(CAPACITY_CONV, 'first', 1, 'nonce-refused')
+      .then(
+        value => ({ state: 'resolved' as const, value }),
+        error => ({ state: 'rejected' as const, error }),
+      );
+    const accepted = dm.send(OTHER_CONV, 'second', 1, 'nonce-accepted').then(
+      value => ({ state: 'resolved' as const, value }),
+      error => ({ state: 'rejected' as const, error }),
+    );
+    socket.emit('error', {
+      code: 'message_storage_capacity',
+      conversation_id: CAPACITY_CONV,
+      nonce: 'nonce-refused',
+    });
+    socket.emit('dm_message_ack', { nonce: 'nonce-accepted', id: 'accepted-id' });
+
+    const refusedResult = await refused;
+    expect(refusedResult.state).toBe('rejected');
+    if (refusedResult.state === 'rejected') {
+      expect(refusedResult.error).toMatchObject({
+        name: 'MessageStorageCapacityError',
+        message: 'The server has reached its message storage limit.',
+      });
+    }
+    await expect(accepted).resolves.toEqual({
+      state: 'resolved',
+      value: 'accepted-id',
+    });
+  });
+
+  it('keeps legacy code-only capacity refusals typed with the fixed copy', async () => {
+    let socket!: FakeSocket;
+    const dm = await DmSocket.open(
+      'ws://x',
+      () => (socket = new FakeSocket(() => undefined)),
+    );
+
+    const pending = dm.send(CAPACITY_CONV, 'ciphertext', 1, 'nonce-legacy').then(
+      value => ({ state: 'resolved' as const, value }),
+      error => ({ state: 'rejected' as const, error }),
+    );
+    socket.emit('error', { code: 'message_storage_capacity' });
+
+    const result = await pending;
+    expect(result.state).toBe('rejected');
+    if (result.state === 'rejected') {
+      expect(result.error).toMatchObject({
+        name: 'MessageStorageCapacityError',
+        message: 'The server has reached its message storage limit.',
+      });
+    }
   });
 
   it('settles every matching waiter and retains unrelated waiters', async () => {
