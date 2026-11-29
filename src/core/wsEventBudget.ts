@@ -91,6 +91,13 @@ export class WsReconnectCooldownError extends Error {
   }
 }
 
+export class MessageStorageCapacityError extends Error {
+  constructor() {
+    super('The server has reached its message storage limit.');
+    this.name = 'MessageStorageCapacityError';
+  }
+}
+
 export class WsRateLimitedError extends Error {
   constructor(
     readonly eventClass: WsEventClass,

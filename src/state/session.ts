@@ -18,6 +18,7 @@ import { Platform } from 'react-native';
 import { version as appVersion } from '../../package.json';
 import { nativeAttester } from '../ConcordAttest';
 import {
+  MessageStorageCapacityError,
   WsRateLimitedError,
   WsReconnectCooldownError,
 } from '../core/wsEventBudget';
@@ -148,6 +149,7 @@ export function describeError(error: unknown): string {
     return 'The server is busy. Wait a moment, then go back and reopen this conversation.';
   if (error instanceof WsRateLimitedError)
     return 'The server is busy. Try again later.';
+  if (error instanceof MessageStorageCapacityError) return error.message;
   if (error instanceof ApiError) return describeApiError(error);
   // No native code emits a password-specific case: a wrong password and a tampered key both
   // fail AES-GCM authentication. Any native crypto failure is a device-side failure, not a network one.
