@@ -26,6 +26,18 @@ export type DmMessage = {
 const optionalText = (v: unknown) =>
   typeof v === 'string' && v ? v : undefined;
 
+function isCapacityNonce(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 128) {
+    return false;
+  }
+  try {
+    // Each URI escape represents one UTF-8 byte.
+    return encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, 'x').length <= 128;
+  } catch {
+    return false;
+  }
+}
+
 type SendCorrelation = { conversationId: string; nonce: string };
 
 type Waiter<T> = {
@@ -260,9 +272,7 @@ export class DmSocket {
     const { nonce, conversation_id: conversationId } = data;
     if (
       'channel_id' in data ||
-      typeof nonce !== 'string' ||
-      nonce.length === 0 ||
-      nonce.length > 128 ||
+      !isCapacityNonce(nonce) ||
       typeof conversationId !== 'string'
     ) {
       return;

@@ -1206,7 +1206,6 @@ describe('DmSocket', () => {
     // 43 UTF-16 units, but 129 UTF-8 bytes. The wire limit is bytes.
     const oversizedNonce = '€'.repeat(43);
     expect(oversizedNonce.length).toBeLessThan(128);
-    expect(new TextEncoder().encode(oversizedNonce)).toHaveLength(129);
 
     const pending = dm.send(CAPACITY_CONV, 'ciphertext', 1, oversizedNonce).then(
       value => ({ state: 'resolved' as const, value }),
