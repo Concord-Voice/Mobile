@@ -1197,6 +1197,34 @@ describe('DmSocket', () => {
     });
   });
 
+  it('ignores a capacity correlation nonce exceeding 128 UTF-8 bytes', async () => {
+    let socket!: FakeSocket;
+    const dm = await DmSocket.open(
+      'ws://x',
+      () => (socket = new FakeSocket(() => undefined)),
+    );
+    // 43 UTF-16 units, but 129 UTF-8 bytes. The wire limit is bytes.
+    const oversizedNonce = '€'.repeat(43);
+    expect(oversizedNonce.length).toBeLessThan(128);
+    expect(new TextEncoder().encode(oversizedNonce)).toHaveLength(129);
+
+    const pending = dm.send(CAPACITY_CONV, 'ciphertext', 1, oversizedNonce).then(
+      value => ({ state: 'resolved' as const, value }),
+      error => ({ state: 'rejected' as const, error }),
+    );
+    socket.emit('error', {
+      code: 'message_storage_capacity',
+      conversation_id: CAPACITY_CONV,
+      nonce: oversizedNonce,
+    });
+    socket.emit('dm_message_ack', { nonce: oversizedNonce, id: 'ack-after-invalid-refusal' });
+
+    await expect(pending).resolves.toEqual({
+      state: 'resolved',
+      value: 'ack-after-invalid-refusal',
+    });
+  });
+
   it('keeps legacy code-only capacity refusals typed with the fixed copy', async () => {
     let socket!: FakeSocket;
     const dm = await DmSocket.open(
