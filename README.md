@@ -10,7 +10,7 @@
 
 [![AI Code Assurance](https://sonarcloud.io/api/project_badges/ai_code_assurance?project=Concord-Voice_Mobile)](https://sonarcloud.io/summary/new_code?id=Concord-Voice_Mobile)
 [![Dependabot](https://img.shields.io/badge/Dependabot-enabled-success?logo=dependabot)](./.github/dependabot.yml)
-[![license](https://img.shields.io/badge/license-CVSL%201.0-blue)](./LICENSE)
+[![license](https://img.shields.io/badge/license-CVSL%201.1-blue)](./LICENSE)
 [![security](https://img.shields.io/badge/security-policy-green)](https://github.com/Concord-Voice/.github/blob/main/SECURITY.md)
 [![status](https://img.shields.io/badge/status-pre--alpha-orange)](#not-built-yet)
 [![platforms](https://img.shields.io/badge/platforms-iOS%20%7C%20Android-blue)](#run)
