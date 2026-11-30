@@ -2,7 +2,7 @@
 
 Concord Voice Mobile is a React Native client for iOS and Android. It connects to the Concord Voice control plane. An existing account can read direct messages (DMs), send text replies, and open received attachments. The app has no calling screen or connection to the media plane.
 
-See the [system architecture](https://github.com/Concord-Voice/.github/blob/main/docs/architecture.md) for the server and desktop design.
+The [system guide for this revision](https://github.com/Concord-Voice/.github/blob/b34cc002e721b713df2d8bb729ff02699f733691/docs/architecture.md) describes the server and desktop design. The [architecture page](https://concordvoice.com/architecture/) links to the current overview.
 
 ## Components
 
