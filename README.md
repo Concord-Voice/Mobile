@@ -30,12 +30,11 @@ The Concord Voice mobile app for iOS and Android.
 Concord Voice is a privacy-first place to talk with your friends, your community, or your team. It gives you voice calls, video, screen sharing, and chat. Your device encrypts each message before it leaves, so our servers store your messages only as scrambled data that we cannot read. You can use our hosted service, or you can run the same software on your own hardware.
 
 This repository holds the mobile app. It is in early development, so it is not in the App Store or Google Play yet.
-iOS comes first, and Android follows.
 
 The app keeps the same promise as the desktop app: your phone encrypts your messages, and the server never sees them in plain text.
-The encryption code runs natively on both platforms, and private keys stay in the iOS Keychain or Android Keystore.
+Both platforms run the encryption code natively. iOS keeps the saved identity in the Keychain. On Android, a hardware-backed Keystore key protects the saved identity file.
 
-For guides and background, see the [Mobile wiki](https://github.com/Concord-Voice/Mobile/wiki).
+For the design and source map, see the [mobile architecture](docs/architecture.md). For usage and build guides, see the [Mobile wiki](https://github.com/Concord-Voice/Mobile/wiki).
 
 ---
 
@@ -47,7 +46,7 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
 
 - `App.tsx`: the app shell: sign-in, MFA, and Home (Messages and You tabs; Servers and
   Alerts are placeholders). Screens follow the internal design prototype's dark scheme.
-- `native/ConcordCrypto/`: the native message-crypto pod, which uses CryptoKit
+- `native/ConcordCrypto/`: the native message-crypto module for both platforms. Its iOS pod uses CryptoKit
   AES-256-GCM, Security.framework RSA-OAEP-4096, vendored reference Argon2id, and a
   biometry-bound Keychain. Keys stay native, and JS holds only opaque handles. JS can
   still ask for a channel key to be wrapped to any public key it passes, so the JS
@@ -76,9 +75,9 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   server's minimum-version check. A refusal (`CLIENT_VERSION_TOO_OLD`) asks the user to
   update. A failed version lookup is retried on the next request.
 - DM conversations (`src/state/conversation.ts`, `src/ui/Chat.tsx`): opening a
-  conversation loads the newest page, fetches and unwraps each key epoch it uses once
-  (`GET /e2ee/keys/:id?version=N`), decrypts natively, then follows new messages over
-  the DM socket. Sending encrypts under the current epoch and moves to a newer one once
+  conversation subscribes to the DM socket before requesting the newest page. It fetches
+  and unwraps each key epoch it uses (`GET /e2ee/keys/:id?version=N`) and decrypts each
+  message natively. Sending encrypts under the current epoch and moves to a newer one once
   a peer's message under it decrypts. The server is authoritative on epochs: a key
   served for another epoch than asked is refused, a refused epoch is not fetched again
   for 30 seconds, and a live label more than one past any epoch seen is not fetched at
@@ -217,7 +216,7 @@ The job then restores the committed lock, requires `pod install --deployment`
 without tracked toolchain/project changes, and builds the iOS simulator app in
 Release configuration. An outdated committed lock still fails this gate even
 when the candidate artifact uploaded successfully. The hosted Android job builds
-the existing unsigned Release target for arm64.
+the existing unsigned Release target for arm64-v8a and armeabi-v7a.
 
 After those normal builds, the workflow runs a separate test-only `ENTRY_FILE`
 variant (`scripts/native-runtime-probe/index.tsx`) on fresh owned devices. It
@@ -234,9 +233,9 @@ On the exact installed iOS runtime recorded in the report, it calls the producti
 encrypt/decrypt, and refuse authenticated tampering, wrong password, wrong key
 kind and a released handle. All native handles are released. The existing
 `ConcordCrypto-Unit-Tests` CocoaPods scheme must also report all 14 self-contained
-tests passed and the two reciprocal-vector tests explicitly skipped; no desktop
-vector evidence is claimed without those fixtures. This does not test Keychain
-persistence, biometrics, physical devices or the placeholder UI's user flows.
+tests passed and the two optional reciprocal-vector tests explicitly skipped. The native
+runner also checks the committed nonmedia vector corpus on both platforms. These checks
+exercise the crypto implementations. They do not exercise physical-device biometrics or the chat UI.
 
 Android uses a checked API 36 Google APIs x86_64 revision 7 image. Compile SDK 37
 and target SDK 36 stay unchanged; the guest is not Android 37 runtime evidence.
@@ -256,8 +255,8 @@ drop or a package manager exception on the fresh guest. The emulator is never
 restarted, and any `INSTALL_*` refusal fails at once.
 The disposable guest gets 4 GB of RAM and has install-time package verification
 turned off; nothing else about the guest is changed.
-The Android crypto module is still absent: the real adapter must refuse it with
-`Concord native crypto is unavailable`. No Android crypto success is claimed.
+The Android runtime probe requires the production crypto module. It checks identity unlock,
+conversation key wrapping, encrypted messages and failure cases through the same bridge as iOS.
 A copy of the runtime APK is signed with an isolated disposable test key, which
 supplies no production signing or trusted-install evidence.
 
@@ -314,8 +313,7 @@ Actions and the CI tool manifests. Exact pins are documented in
 
 - Servers, channels, alerts, voice and the rest of the prototype's screens.
 - WebAuthn (passkey) MFA.
-- An Android native crypto module.
-- Native build and store-release CI.
+- Store-release CI.
 
 Scanner workflows are ported from Alpha. The IOC-gated app checks run `npm ci`,
 `npm test`, `npm run lint` and `npm run typecheck` on pull requests. This new CI
