@@ -10,7 +10,7 @@
 
 [![AI Code Assurance](https://sonarcloud.io/api/project_badges/ai_code_assurance?project=Concord-Voice_Mobile)](https://sonarcloud.io/summary/new_code?id=Concord-Voice_Mobile)
 [![Dependabot](https://img.shields.io/badge/Dependabot-enabled-success?logo=dependabot)](./.github/dependabot.yml)
-[![license](https://img.shields.io/badge/license-CVSL%201.0-blue)](./LICENSE)
+[![license](https://img.shields.io/badge/license-CVSL%201.1-blue)](./LICENSE)
 [![security](https://img.shields.io/badge/security-policy-green)](https://github.com/Concord-Voice/.github/blob/main/SECURITY.md)
 [![status](https://img.shields.io/badge/status-pre--alpha-orange)](#not-built-yet)
 [![platforms](https://img.shields.io/badge/platforms-iOS%20%7C%20Android-blue)](#run)
@@ -19,7 +19,7 @@
 
 The Concord Voice mobile app for iOS and Android.
 
-**Website:** [www.concordvoice.com](https://www.concordvoice.com) | **Wiki:** [Mobile wiki](https://github.com/Concord-Voice/Mobile/wiki) | **Security:** security@concordvoice.com
+**Website:** [concordvoice.com](https://concordvoice.com) | **Wiki:** [Mobile wiki](https://github.com/Concord-Voice/Mobile/wiki) | **Security:** security@concordvoice.com
 
 [![sponsor](https://img.shields.io/badge/sponsor-Concord--Voice-pink?logo=github-sponsors)](https://github.com/sponsors/Concord-Voice)
 
@@ -392,7 +392,7 @@ We welcome help. Read the [contributing guide](https://github.com/Concord-Voice/
 
 ## License
 
-This repository uses the Concord Voice Source License 1.0 (CVSL 1.0). Anyone can read the source. Personal and non-profit use is free. Any use by a for-profit company or a government body needs a commercial license. Each version converts to AGPL-3.0-or-later on 2030-02-15 at the latest.
+This repository uses the Concord Voice Source License 1.1 (CVSL 1.1). Anyone can read the source. Personal and non-profit use is free. Any use by a for-profit company or a government body needs a commercial license. Anyone, including a business or government body, may run the unmodified Concord Voice apps to connect to Concord Voice or to a properly licensed server without one. Each version converts to AGPL-3.0-or-later on 2030-02-15 at the latest.
 
 See [LICENSE](./LICENSE) for the full terms.
 
@@ -400,7 +400,7 @@ See [LICENSE](./LICENSE) for the full terms.
 
 ## Contact
 
-- **Website:** [www.concordvoice.com](https://www.concordvoice.com)
+- **Website:** [concordvoice.com](https://concordvoice.com)
 - **Security:** security@concordvoice.com
 - **Privacy:** privacy@concordvoice.com
 - **General:** contact-us@concordvoice.com

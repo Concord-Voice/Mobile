@@ -97,7 +97,7 @@ CVSL application artifact families:
 - **${5:-1}** npm packages in the admin portal production bundle (\`client/admin\`),
   compiled by the admin-ui-builder stage.
 
-| License family | Share | Compatible with CVSL 1.0 + AGPL-3.0 |
+| License family | Share | Compatible with CVSL 1.1 + AGPL-3.0 |
 |---|---|---|
 | MIT | 75.0% (6) | ✓ |
 | Apache-2.0 | 12.5% (1) | ✓ |
@@ -546,7 +546,7 @@ expect "file is self-consistent after --apply" 0 --check
 
 # ---- Regression cases for the security review of PR #3208 -----------------
 
-# 19. The share table's third column asserts compatibility with CVSL 1.0 +
+# 19. The share table's third column asserts compatibility with CVSL 1.1 +
 #     AGPL-3.0. A licence outside the allowlist must ESCALATE, never receive a
 #     machine-written checkmark — certifying is a larger claim than naming, and
 #     the script already refuses to name.
@@ -615,7 +615,9 @@ PYX
     FAIL_DETAILS+=("licence allowlist drifted between script and workflow"$'\n'"  workflow: $WF_ALLOW"$'\n'"  script:   $PY_ALLOW")
   fi
 
-  if python3 - "$(dirname "$WF")/../tools/license-checker" "$WF" "$SRC" <<'PYX'; then
+  # Run first, test rc after: Semgrep's bash parser rejects a heredoc used as an `if` condition.
+  rc=0
+  python3 - "$(dirname "$WF")/../tools/license-checker" "$WF" "$SRC" <<'PYX' || rc=$?
 import json, re, sys
 from pathlib import Path
 root, workflow, source = map(Path, sys.argv[1:])
@@ -630,7 +632,7 @@ assert re.search(r'working-directory:\s*\.github/tools/license-checker', text), 
 assert re.search(r'npm ci --ignore-scripts --no-audit --no-fund', text), 'workflow uses frozen script-disabled install'
 assert 'LICENSE_CHECKER_VERSION' not in source.read_text(), 'generator must not duplicate manifest version'
 PYX
-  PASSES=$((PASSES + 1)); else
+  if [ "$rc" -eq 0 ]; then PASSES=$((PASSES + 1)); else
     FAILS=$((FAILS + 1))
     FAIL_DETAILS+=("locked license-tool manifest, integrity lockfile and npm-ci workflow contract")
   fi

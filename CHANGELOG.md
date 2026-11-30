@@ -41,6 +41,10 @@ encrypted direct messages.
 - **Messages:** Videos in direct messages play inline. Videos up to 64 MiB load once on screen and wait for you to press play. Larger ones, up to 256 MiB, wait for a tap to play. A video that fails to download says why and tries again on a tap, and one your phone can't play says so and names its format.
 - **Messages:** Hold any attachment up to 256 MiB for half a second to share or save it. For a video, hold its name above the player. On iPhone this opens the share sheet. On Android it offers "Share…" and "Save to phone…". A tap never opens the share sheet.
 
+### Changed
+
+- **Legal:** The app is now licensed under the Concord Voice Source License 1.1, effective November 30, 2026, and the add-on permission ships beside `LICENSE`.
+
 ### Fixed
 
 - **Sign-in:** An encryption problem on the device no longer shows up as "Could not reach the server", and the unlock button names your phone's biometric feature.
