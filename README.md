@@ -19,7 +19,7 @@
 
 The Concord Voice mobile app for iOS and Android.
 
-**Website:** [www.concordvoice.com](https://www.concordvoice.com) | **Wiki:** [Mobile wiki](https://github.com/Concord-Voice/Mobile/wiki) | **Security:** security@concordvoice.com
+**Website:** [concordvoice.com](https://concordvoice.com) | **Wiki:** [Mobile wiki](https://github.com/Concord-Voice/Mobile/wiki) | **Security:** security@concordvoice.com
 
 [![sponsor](https://img.shields.io/badge/sponsor-Concord--Voice-pink?logo=github-sponsors)](https://github.com/sponsors/Concord-Voice)
 
@@ -392,7 +392,7 @@ We welcome help. Read the [contributing guide](https://github.com/Concord-Voice/
 
 ## License
 
-This repository uses the Concord Voice Source License 1.0 (CVSL 1.0). Anyone can read the source. Personal and non-profit use is free. Any use by a for-profit company or a government body needs a commercial license. Each version converts to AGPL-3.0-or-later on 2030-02-15 at the latest.
+This repository uses the Concord Voice Source License 1.1 (CVSL 1.1). Anyone can read the source. Personal and non-profit use is free. Any use by a for-profit company or a government body needs a commercial license. Each version converts to AGPL-3.0-or-later on 2030-02-15 at the latest.
 
 See [LICENSE](./LICENSE) for the full terms.
 
@@ -400,7 +400,7 @@ See [LICENSE](./LICENSE) for the full terms.
 
 ## Contact
 
-- **Website:** [www.concordvoice.com](https://www.concordvoice.com)
+- **Website:** [concordvoice.com](https://concordvoice.com)
 - **Security:** security@concordvoice.com
 - **Privacy:** privacy@concordvoice.com
 - **General:** contact-us@concordvoice.com
