@@ -3,7 +3,7 @@
 This inventory covers the Mobile application's production npm dependencies,
 its locked CocoaPods components, its resolved Android runtime dependencies,
 and the reference Argon2 code vendored in the native crypto module.
-Development tools and other Concord applications are outside this inventory.
+The final section lists separately credited development tools.
 
 ## JavaScript dependencies
 
@@ -664,3 +664,5 @@ returned-object prototype poisoning. Copyright (c) 2012 James Halliday, Josh Duf
 and other contributors. The complete license is retained in
 `vendor/deepmerge/LICENSE`; source hashes, the exact patch and removal criteria
 are documented in `vendor/deepmerge/README.md`.
+
+This repository uses `ste-writing` to edit technical documentation. The skill adapts the [cure for AI slop writing kit](https://github.com/woosal1337/blog/tree/b912d5fa59f368253683af2ebfac64ad6d08312d/videos/ep01-the-cure-for-ai-slop). Copyright (c) 2026 Ege Çelebi, MIT License.
