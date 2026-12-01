@@ -447,7 +447,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | wrap-ansi | 6.2.0 | MIT | https://github.com/chalk/wrap-ansi |
 | wrap-ansi | 7.0.0 | MIT | https://github.com/chalk/wrap-ansi |
 | ws | 6.2.7 | MIT | https://github.com/websockets/ws |
-| ws | 7.5.13 | MIT | https://github.com/websockets/ws |
+| ws | 7.5.14 | MIT | https://github.com/websockets/ws |
 | xml-naming | 0.3.0 | MIT | https://github.com/NaturalIntelligence/xml-naming |
 | y18n | 4.0.3 | ISC | https://github.com/yargs/y18n |
 | y18n | 5.0.8 | ISC | https://github.com/yargs/y18n |
