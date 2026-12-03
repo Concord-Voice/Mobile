@@ -420,7 +420,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | supports-color | 7.2.0 | MIT | https://github.com/chalk/supports-color |
 | supports-color | 8.1.1 | MIT | https://github.com/chalk/supports-color |
 | supports-preserve-symlinks-flag | 1.0.0 | MIT | https://github.com/inspect-js/node-supports-preserve-symlinks-flag |
-| terser | 5.51.2 | BSD-2-Clause | https://github.com/terser/terser |
+| terser | 5.51.4 | BSD-2-Clause | https://github.com/terser/terser |
 | throat | 5.0.0 | MIT | https://github.com/ForbesLindesay/throat |
 | tinyglobby | 0.2.17 | MIT | https://github.com/SuperchupuDev/tinyglobby |
 | to-regex-range | 5.0.1 | MIT | https://github.com/micromatch/to-regex-range |
