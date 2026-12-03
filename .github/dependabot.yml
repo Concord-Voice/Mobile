@@ -2,6 +2,13 @@
 
 # Weekly runs on 2026-10-27/28 hit startup_failure (a GitHub billing problem,
 # not this file). Any merged edit here makes Dependabot re-check every entry.
+#
+# Noise policy (Mark, 2026-12-03): every ecosystem runs weekly with a 7-day
+# cooldown, and each entry folds minor + patch bumps into ONE grouped PR.
+# Majors stay as separate per-dependency PRs because they need real review.
+# Cooldown and schedule apply to version updates only: security updates open
+# as soon as a fixed advisory exists, so they are never delayed by this file.
+# Dependabot has no per-severity delay, so all severities open immediately.
 version: 2
 updates:
   # ─── GitHub Actions ────────────────────────────────────────────────
@@ -21,6 +28,7 @@ updates:
       - "area: ci-cd"
     groups:
       actions:
+        update-types: ["minor", "patch"]
         patterns:
           - "*"
 
@@ -39,10 +47,18 @@ updates:
     labels:
       - "area: deps"
       - "area: ci-cd"
+    groups:
+      go-tooling:
+        update-types: ["minor", "patch"]
+        patterns:
+          - "*"
 
-  # ─── CI license-checking tool ─────────────────────────────────────
+  # ─── CI npm tools (license checker + ESLint SARIF formatter) ──────
+  # One entry over both directories so their bumps land in one PR.
   - package-ecosystem: "npm"
-    directory: "/.github/tools/license-checker"
+    directories:
+      - "/.github/tools/license-checker"
+      - "/.github/tools/eslint-formatter"
     schedule:
       interval: "weekly"
       day: "tuesday"
@@ -55,6 +71,11 @@ updates:
     labels:
       - "area: deps"
       - "area: ci-cd"
+    groups:
+      ci-npm-tools:
+        update-types: ["minor", "patch"]
+        patterns:
+          - "*"
 
   # ─── Mobile Client (React Native) ──────────────────────────────────
   # The app lives at the repo root, so this block covers "/". No `area:`
@@ -88,6 +109,12 @@ updates:
           - "@react-native-community/*"
           - "@types/react"
           - "@types/react-test-renderer"
+      # Everything else: first matching group wins, so the react-native
+      # lockstep group above still claims its packages at every level.
+      npm-minor-patch:
+        update-types: ["minor", "patch"]
+        patterns:
+          - "*"
       react-native-security:
         # Required sibling: a group without `applies-to` is INVISIBLE to
         # security updates.
@@ -99,24 +126,6 @@ updates:
           - "@react-native/*"
           - "@react-native-community/*"
     versioning-strategy: increase
-
-  # ─── Media Plane (Node.js + mediasoup) ─────────────────────────────
-
-  # ─── ESLint SARIF formatter tool (N: Mobile-only CI tool) ──────────
-  - package-ecosystem: "npm"
-    directory: "/.github/tools/eslint-formatter"
-    schedule:
-      interval: "weekly"
-      day: "tuesday"
-      time: "05:00"
-      timezone: "Etc/UTC"
-    commit-message:
-      prefix: "chore"
-    cooldown:
-      default-days: 7
-    labels:
-      - "area: deps"
-      - "area: ci-cd"
 
   # ─── iOS toolchain gems (N: CocoaPods via Bundler) ─────────────────
   - package-ecosystem: "bundler"
@@ -133,10 +142,20 @@ updates:
     labels:
       - "area: deps"
     open-pull-requests-limit: 5
+    groups:
+      ios-gems:
+        update-types: ["minor", "patch"]
+        patterns:
+          - "*"
 
   # ─── Android build (N: Gradle plugins and native libraries) ────────
+  # /native/ConcordCrypto/android is listed too: android/settings.gradle points
+  # :concord-crypto there with projectDir, outside /android, so a scan of
+  # /android alone misses its build.gradle (androidx.biometric, junit).
   - package-ecosystem: "gradle"
-    directory: "/android"
+    directories:
+      - "/android"
+      - "/native/ConcordCrypto/android"
     schedule:
       interval: "weekly"
       day: "tuesday"
@@ -149,25 +168,11 @@ updates:
     labels:
       - "area: deps"
     open-pull-requests-limit: 5
-
-  # ─── Android native module (ConcordCrypto) ─────────────────────────
-  # android/settings.gradle points :concord-crypto at this directory with
-  # projectDir, which sits outside /android, so the entry above does not scan
-  # its build.gradle (androidx.biometric, junit).
-  - package-ecosystem: "gradle"
-    directory: "/native/ConcordCrypto/android"
-    schedule:
-      interval: "weekly"
-      day: "tuesday"
-      time: "05:00"
-      timezone: "Etc/UTC"
-    commit-message:
-      prefix: "chore"
-    cooldown:
-      default-days: 7
-    labels:
-      - "area: deps"
-    open-pull-requests-limit: 5
+    groups:
+      android-gradle:
+        update-types: ["minor", "patch"]
+        patterns:
+          - "*"
 
   # ─── Python (pre-commit / workflow tooling) ────────────────────────
   # .github/requirements-pyyaml.txt is consumed by pr-ci.yml,
@@ -193,5 +198,6 @@ updates:
     open-pull-requests-limit: 5
     groups:
       python-tooling:
+        update-types: ["minor", "patch"]
         patterns:
           - "*"
