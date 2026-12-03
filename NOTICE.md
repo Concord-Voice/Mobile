@@ -186,7 +186,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | convert-source-map | 2.0.0 | MIT | https://github.com/thlorenz/convert-source-map |
 | core-js-compat | 3.51.0 | MIT | https://github.com/zloirock/core-js |
 | cosmiconfig | 9.0.2 | MIT | https://github.com/cosmiconfig/cosmiconfig |
-| cross-spawn | 7.0.6 | MIT | https://github.com/moxystudio/node-cross-spawn |
+| cross-spawn | 7.1.2 | MIT | https://github.com/moxystudio/node-cross-spawn |
 | csstype | 3.2.3 | MIT | https://github.com/frenic/csstype |
 | dayjs | 1.11.23 | MIT | https://github.com/iamkun/dayjs |
 | debug | 2.6.9 | MIT | https://github.com/visionmedia/debug |
