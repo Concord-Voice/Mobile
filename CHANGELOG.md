@@ -47,6 +47,7 @@ encrypted direct messages.
 
 ### Fixed
 
+- **Messages:** A rejected direct message now reports when the server has reached its message storage limit and keeps your draft.
 - **Sign-in:** An encryption problem on the device no longer shows up as "Could not reach the server", and the unlock button names your phone's biometric feature.
 - **Messages:** Android no longer says "This version of the app is no longer supported". The app now tells the server it is the Android app and which version it is.
 - **Sign-in:** When fingerprint unlock can't be turned on, for example because no fingerprint is set up, the app now says why instead of silently signing you out next launch.

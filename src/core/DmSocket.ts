@@ -7,6 +7,7 @@ import { attachments, type Attachment } from './ConcordApi';
 import {
   parseBudgetError,
   parseWsRetryAfterMs,
+  MessageStorageCapacityError,
   WsRateLimitedError,
 } from './wsEventBudget';
 
@@ -25,7 +26,22 @@ export type DmMessage = {
 const optionalText = (v: unknown) =>
   typeof v === 'string' && v ? v : undefined;
 
+function isCapacityNonce(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 128) {
+    return false;
+  }
+  try {
+    // Each URI escape represents one UTF-8 byte.
+    return encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, 'x').length <= 128;
+  } catch {
+    return false;
+  }
+}
+
+type SendCorrelation = { conversationId: string; nonce: string };
+
 type Waiter<T> = {
+  send?: SendCorrelation;
   accept: (frame: Frame) => T | undefined;
   resolve: (value: T) => void;
   reject: (error: Error) => void;
@@ -134,6 +150,10 @@ export class DmSocket {
       if (frame.type === 'error') {
         const error = parseBudgetError(frame.data);
         if (!error) return;
+        if (error.code === 'message_storage_capacity') {
+          this.rejectCapacitySend(frame.data);
+          return;
+        }
         this.failAll(
           error.code === 'ws_rate_limited' &&
             error.event_class !== undefined &&
@@ -243,6 +263,31 @@ export class DmSocket {
     });
   }
 
+  private rejectCapacitySend(data: Frame['data']): void {
+    const capacityError = new MessageStorageCapacityError();
+    if (!('nonce' in data || 'conversation_id' in data || 'channel_id' in data)) {
+      this.failAll(capacityError);
+      return;
+    }
+    const { nonce, conversation_id: conversationId } = data;
+    if (
+      'channel_id' in data ||
+      !isCapacityNonce(nonce) ||
+      typeof conversationId !== 'string'
+    ) {
+      return;
+    }
+    const waiter = this.waiters.find(
+      entry =>
+        entry.send?.nonce === nonce &&
+        entry.send.conversationId === conversationId,
+    );
+    if (waiter) {
+      this.waiters = this.waiters.filter(entry => entry !== waiter);
+      waiter.reject(capacityError);
+    }
+  }
+
   private failAll(error: Error): void {
     const pending = this.waiters;
     this.waiters = [];
@@ -252,6 +297,7 @@ export class DmSocket {
   private wait<T>(
     accept: (frame: Frame) => T | undefined,
     label: string,
+    send?: SendCorrelation,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (!this.usable()) {
@@ -264,6 +310,7 @@ export class DmSocket {
       }, this.timeoutMs);
       const waiter: Waiter<T> = {
         accept,
+        send,
         resolve: v => {
           clearTimeout(timer);
           resolve(v);
@@ -316,6 +363,7 @@ export class DmSocket {
           ? f.data.id
           : undefined,
       'dm_message_ack',
+      { conversationId, nonce },
     );
   }
 
