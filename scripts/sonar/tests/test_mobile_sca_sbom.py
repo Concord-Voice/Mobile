@@ -23,7 +23,7 @@ class MobileScaSbomTests(unittest.TestCase):
             "pkg:maven/junit/junit@4.13.2",
             "pkg:maven/androidx.test/runner@1.7.0",
             "pkg:maven/androidx.test.ext/junit@1.3.0",
-            "pkg:pypi/pyyaml@6.0.3",
+            "pkg:pypi/pyyaml@6.0.4",
         })
 
     def test_malformed_lock_fails_closed(self):
