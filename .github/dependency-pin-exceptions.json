@@ -62,7 +62,7 @@
       "ecosystem": "npm",
       "workspace": ".",
       "package": "react-native-video",
-      "pinned": "6.19.3",
+      "pinned": "6.20.0",
       "reason": "Native module for video attachments: each version changes iOS and Android native code, the committed Podfile.lock and the NOTICE native tables, so a bump must arrive as a reviewable PR. Dependabot may propose version updates; this is not a hold against newer versions.",
       "authority": "Mobile attachment display design (video playback PR)",
       "recorded": "2026-11-05",

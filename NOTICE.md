@@ -16,8 +16,8 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | --- | --- | --- | --- |
 | @babel/code-frame | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/compat-data | 7.29.7 | MIT | https://github.com/babel/babel |
-| @babel/core | 7.29.13 | MIT | https://github.com/babel/babel |
-| @babel/generator | 7.29.15 | MIT | https://github.com/babel/babel |
+| @babel/core | 7.29.16 | MIT | https://github.com/babel/babel |
+| @babel/generator | 7.29.16 | MIT | https://github.com/babel/babel |
 | @babel/helper-annotate-as-pure | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/helper-compilation-targets | 7.29.13 | MIT | https://github.com/babel/babel |
 | @babel/helper-create-class-features-plugin | 7.29.7 | MIT | https://github.com/babel/babel |
@@ -26,7 +26,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @babel/helper-globals | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/helper-member-expression-to-functions | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/helper-module-imports | 7.29.7 | MIT | https://github.com/babel/babel |
-| @babel/helper-module-transforms | 7.29.14 | MIT | https://github.com/babel/babel |
+| @babel/helper-module-transforms | 7.29.16 | MIT | https://github.com/babel/babel |
 | @babel/helper-optimise-call-expression | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/helper-plugin-utils | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/helper-remap-async-to-generator | 7.29.7 | MIT | https://github.com/babel/babel |
@@ -36,7 +36,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @babel/helper-validator-identifier | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/helper-validator-option | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/helper-wrap-function | 7.29.7 | MIT | https://github.com/babel/babel |
-| @babel/helpers | 7.29.15 | MIT | https://github.com/babel/babel |
+| @babel/helpers | 7.29.16 | MIT | https://github.com/babel/babel |
 | @babel/parser | 7.29.15 | MIT | https://github.com/babel/babel |
 | @babel/plugin-proposal-export-default-from | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-syntax-dynamic-import | 7.8.3 | MIT | https://github.com/babel/babel/tree/master/packages/babel-plugin-syntax-dynamic-import |
@@ -69,9 +69,9 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @babel/plugin-transform-runtime | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-typescript | 7.29.9 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-unicode-regex | 7.29.7 | MIT | https://github.com/babel/babel |
-| @babel/runtime | 7.29.15 | MIT | https://github.com/babel/babel |
+| @babel/runtime | 7.29.16 | MIT | https://github.com/babel/babel |
 | @babel/template | 7.29.7 | MIT | https://github.com/babel/babel |
-| @babel/traverse | 7.29.15 | MIT | https://github.com/babel/babel |
+| @babel/traverse | 7.29.16 | MIT | https://github.com/babel/babel |
 | @babel/types | 7.29.15 | MIT | https://github.com/babel/babel |
 | @hapi/hoek | 9.3.0 | BSD-3-Clause | https://github.com/hapijs/hoek |
 | @hapi/topo | 5.1.0 | BSD-3-Clause | https://github.com/hapijs/topo |
@@ -365,7 +365,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | react-devtools-core | 6.1.5 | MIT | https://github.com/facebook/react |
 | react-is | 18.3.1 | MIT | https://github.com/facebook/react |
 | react-native-safe-area-context | 5.11.1 | MIT | https://github.com/appandflow/react-native-safe-area-context |
-| react-native-video | 6.19.3 | MIT | https://github.com/TheWidlarzGroup/react-native-video |
+| react-native-video | 6.20.0 | MIT | https://github.com/TheWidlarzGroup/react-native-video |
 | react-native | 0.88.1 | MIT | https://github.com/react/react-native |
 | react-refresh | 0.14.2 | MIT | https://github.com/facebook/react |
 | react | 19.3.1 | MIT | https://github.com/react/react |
@@ -483,7 +483,7 @@ are components of the same MIT-licensed React Native distribution.
 | SocketRocket | 0.7.1 | BSD-3-Clause | https://github.com/facebookincubator/SocketRocket |
 | Yoga | 0.0.0 pod version, React Native 0.88.0 source | MIT | https://github.com/facebook/yoga |
 | react-native-safe-area-context | 5.10.1 | MIT | https://github.com/appandflow/react-native-safe-area-context |
-| react-native-video | 6.19.3 | MIT | https://github.com/TheWidlarzGroup/react-native-video |
+| react-native-video | 6.20.0 | MIT | https://github.com/TheWidlarzGroup/react-native-video |
 
 ## Android runtime dependencies
 
@@ -491,7 +491,7 @@ The React Native Gradle plugin maps the app declarations to
 `com.facebook.react:react-android:0.88.0` and
 `com.facebook.hermes:hermes-android:260318099.0.4`. The app also declares
 `com.facebook.fresco:animated-gif:3.7.0`, React Native's Fresco version, so GIFs
-animate. `react-native-video` 6.19.3 brings media3 1.8.0 for video playback, with
+animate. `react-native-video` 6.20.0 brings media3 1.8.0 for video playback, with
 its DASH, HLS and SmoothStreaming modules turned off in `android/build.gradle`.
 Hermes is enabled; the optional JSC branch is not part of this inventory.
 
