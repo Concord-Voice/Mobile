@@ -78,6 +78,31 @@
           }
         ]
       }
+    },
+    {
+      "distribution": {
+        "url": "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip",
+        "checksumSource": "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip.sha256",
+        "sha256": "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b"
+      },
+      "evidence": {
+        "kind": "verified-distribution-archive",
+        "observedAt": "2026-12-10T21:09:22Z",
+        "strictHeaderFlagObserved": false,
+        "scope": "SHA-256-verified official archive. Version triples come from the big-endian .kotlin_module headers inside the listed JARs. Class-header strict flags and application runtime behavior were outside this receipt.",
+        "modules": [
+          {
+            "coordinate": "org.jetbrains.kotlin:kotlin-reflect:2.4.21",
+            "archiveEntry": "lib/kotlin-reflect-2.4.21.jar!/META-INF/kotlin-reflection.kotlin_module",
+            "metadataVersion": "2.4.0"
+          },
+          {
+            "coordinate": "org.jetbrains.kotlin:kotlin-stdlib:2.4.21",
+            "archiveEntry": "lib/kotlin-stdlib-2.4.21.jar!/META-INF/kotlin-stdlib.kotlin_module",
+            "metadataVersion": "2.4.0"
+          }
+        ]
+      }
     }
   ]
 }
