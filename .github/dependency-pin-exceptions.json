@@ -186,6 +186,18 @@
       "pinned": "3.1.0",
       "reason": "CI SARIF formatter for the ESLint Code Scanning upload uses a reviewed tool version and an integrity-locked dependency tree. Dependabot proposes version updates; this is not a hold against them.",
       "review_by": "2027-01-17"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "npm",
+      "workspace": ".",
+      "package": "@babel/*",
+      "pinned": "7.x",
+      "available": "8.1.5",
+      "reason": "@react-native/babel-preset 0.88 and @react-native/eslint-config require @babel/core 7; @babel/preset-env 8 needs @babel/core 8, so the major bump fails npm ci with ERESOLVE. Lift with the React Native upgrade that moves its Babel preset to Babel 8.",
+      "authority": "Mobile#140 (closed: Babel 8 blocked by React Native)",
+      "recorded": "2026-12-10",
+      "review_by": "2027-03-10"
     }
   ]
 }
