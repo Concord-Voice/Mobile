@@ -1430,7 +1430,7 @@ PODS:
     - ReactCommon/turbomodule/core
     - ReactNativeDependencies
     - Yoga
-  - react-native-video (6.19.3):
+  - react-native-video (6.20.0):
     - hermes-engine
     - RCTRequired
     - RCTTypeSafety
@@ -1444,7 +1444,7 @@ PODS:
     - React-graphics
     - React-ImageManager
     - React-jsi
-    - react-native-video/Video (= 6.19.3)
+    - react-native-video/Video (= 6.20.0)
     - React-NativeModulesApple
     - React-RCTFabric
     - React-renderercss
@@ -1454,7 +1454,7 @@ PODS:
     - ReactCommon/turbomodule/core
     - ReactNativeDependencies
     - Yoga
-  - react-native-video/Fabric (6.19.3):
+  - react-native-video/Fabric (6.20.0):
     - hermes-engine
     - RCTRequired
     - RCTTypeSafety
@@ -1477,7 +1477,7 @@ PODS:
     - ReactCommon/turbomodule/core
     - ReactNativeDependencies
     - Yoga
-  - react-native-video/Video (6.19.3):
+  - react-native-video/Video (6.20.0):
     - hermes-engine
     - RCTRequired
     - RCTTypeSafety
@@ -2222,7 +2222,7 @@ SPEC CHECKSUMS:
   React-microtasksnativemodule: 0207d6133274a7cbfc3d0dae326e3055c8cfcf9e
   React-mutationobservernativemodule: b97a67c29f724d18a92379e7390f24350acb433a
   react-native-safe-area-context: 56700b839169ce88ffcec68c40447916fe512462
-  react-native-video: 8260e0ba520f0518a062fcdfaea2a86d2aa8190a
+  react-native-video: 9644078c9b5707028822e60ae886d571e8ad0f0c
   React-NativeModulesApple: 8cfb2f308f48c48068c96b932e7f0e4297c23342
   React-networking: 3325cf73ecbdaacab0da91260b094baf36061a56
   React-oscompat: a776760fdfa152e12114f8c30d833963daac27e1
