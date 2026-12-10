@@ -99,6 +99,14 @@ updates:
     labels:
       - "area: deps"
     open-pull-requests-limit: 5
+    # Babel 8 is held back: @react-native/babel-preset 0.88 and
+    # @react-native/eslint-config need @babel/core 7, so any @babel 8 bump
+    # fails `npm ci` with ERESOLVE. Remove this when a React Native upgrade
+    # moves its Babel preset to Babel 8. Register entry:
+    # .github/dependency-pin-exceptions.json.
+    ignore:
+      - dependency-name: "@babel/*"
+        update-types: ["version-update:semver-major"]
     groups:
       react-native:
         patterns:
