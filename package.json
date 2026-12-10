@@ -43,11 +43,11 @@
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.5"
+      "minimatch": "11.0.12"
     },
     "deepmerge": "$deepmerge"
   },
-  "//overrides_security": "GHSA-g3hv-75wg-m249: pin only typescript-estree's named minimatch API to the patched release; legacy minimatch 3 callers retain their own API. Remove when the parent requests a patched major. npm test covers the actual project-service consumer and bounded amplification regression.",
+  "//overrides_security": "GHSA-g3hv-75wg-m249: pin only typescript-estree's named minimatch API to the patched release (11.0.12; the 2026-12 advisories GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4 and GHSA-3924-r96c-gp9w are fixed by 11.0.10); legacy minimatch 3 callers retain their own API. Remove when the parent requests a patched major. npm test covers the actual project-service consumer and bounded amplification regression.",
   "engines": {
     "node": ">= 22.11.0"
   }

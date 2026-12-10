@@ -216,8 +216,8 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | execa | 5.1.1 | MIT | https://github.com/sindresorhus/execa |
 | exponential-backoff | 3.1.3 | Apache-2.0 | https://github.com/coveooss/exponential-backoff |
 | fast-glob | 3.3.3 | MIT | https://github.com/mrmlnc/fast-glob |
-| fast-xml-builder | 1.3.1 | MIT | https://github.com/NaturalIntelligence/fast-xml-builder |
-| fast-xml-parser | 5.12.0 | MIT | https://github.com/NaturalIntelligence/fast-xml-parser |
+| fast-xml-builder | 1.3.2 | MIT | https://github.com/NaturalIntelligence/fast-xml-builder |
+| fast-xml-parser | 5.12.1 | MIT | https://github.com/NaturalIntelligence/fast-xml-parser |
 | fastq | 1.20.3 | ISC | https://github.com/mcollina/fastq |
 | fb-dotslash | 0.5.8 | (MIT OR Apache-2.0) | https://github.com/facebook/dotslash |
 | fb-watchman | 2.0.4 | MIT | https://github.com/facebook/watchman |
@@ -448,7 +448,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | wrap-ansi | 7.0.0 | MIT | https://github.com/chalk/wrap-ansi |
 | ws | 6.2.7 | MIT | https://github.com/websockets/ws |
 | ws | 7.5.14 | MIT | https://github.com/websockets/ws |
-| xml-naming | 0.3.0 | MIT | https://github.com/NaturalIntelligence/xml-naming |
+| xml-naming | 0.3.1 | MIT | https://github.com/NaturalIntelligence/xml-naming |
 | y18n | 4.0.3 | ISC | https://github.com/yargs/y18n |
 | y18n | 5.0.8 | ISC | https://github.com/yargs/y18n |
 | yallist | 3.1.1 | ISC | https://github.com/isaacs/yallist |
