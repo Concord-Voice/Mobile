@@ -7,24 +7,24 @@ on:
   workflow_call:
     inputs:
       trusted-source:
-        description: 'Load policy from the immutable protected workflow source'
+        description: "Load policy from the immutable protected workflow source"
         type: boolean
         required: false
         default: false
       enforcement-only:
-        description: 'Run only the scanner/build DAG owned by the protected verdict'
+        description: "Run only the scanner/build DAG owned by the protected verdict"
         type: boolean
         required: false
         default: false
     outputs:
       report-selection:
-        description: 'Protected scan selection JSON'
+        description: "Protected scan selection JSON"
         value: ${{ jobs.report.outputs.selection }}
       report-jobs:
-        description: 'Actual scanner and build job results'
+        description: "Actual scanner and build job results"
         value: ${{ jobs.report.outputs.jobs }}
       coverage-uploads:
-        description: 'Actual build coverage upload flags'
+        description: "Actual build coverage upload flags"
         value: ${{ jobs.report.outputs.coverage-uploads }}
   pull_request:
     types: [opened, synchronize, reopened, edited]
@@ -55,7 +55,7 @@ jobs:
       trusted-source: ${{ inputs.trusted-source == true }}
     permissions:
       contents: read
-      pull-requests: read # dorny/paths-filter lists changed files
+      pull-requests: read  # dorny/paths-filter lists changed files
 
   # PR scanners use the immutable-source enforcement contract when requested.
   # Sonar coverage producer. Only the protected run feeds the Sonar bridge, so
@@ -79,7 +79,7 @@ jobs:
       (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.scan-known != 'true' || fromJSON(needs.detect-changes.outputs.scan-selection).selected.semgrep_custom || fromJSON(needs.detect-changes.outputs.scan-selection).selected.semgrep_community || fromJSON(needs.detect-changes.outputs.scan-selection).selected.semgrep_canary)
     permissions:
       contents: read
-      pull-requests: write # findings summary comment
+      pull-requests: write  # findings summary comment
       security-events: write
       actions: read
     uses: ./.github/workflows/semgrep.yml
