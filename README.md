@@ -237,7 +237,7 @@ tests passed and the two optional reciprocal-vector tests explicitly skipped. Th
 runner also checks the committed nonmedia vector corpus on both platforms. These checks
 exercise the crypto implementations. They do not exercise physical-device biometrics or the chat UI.
 
-Android uses a checked API 36 Google APIs x86_64 revision 7 image. Compile SDK 37
+Android uses a checked API 36 Google APIs x86*64 revision 7 image. Compile SDK 37
 and target SDK 36 stay unchanged; the guest is not Android 37 runtime evidence.
 Hardware mode requires read/write access to `/dev/kvm`. The hosted runner exposes
 the device without granting the runner user access, so the workflow adds a udev
@@ -252,7 +252,7 @@ support is not proof that this API 36 image boots or performs adequately; the un
 positive runtime cases still decide, with no restart or timeout relaxation.
 The APK install alone is retried, at most twice and only after an adb transport
 drop or a package manager exception on the fresh guest. The emulator is never
-restarted, and any `INSTALL_*` refusal fails at once.
+restarted, and any `INSTALL*\*` refusal fails at once.
 The disposable guest gets 4 GB of RAM and has install-time package verification
 turned off; nothing else about the guest is changed.
 The Android runtime probe requires the production crypto module. It checks identity unlock,
@@ -306,8 +306,9 @@ Two hooks need tools that pre-commit does not install:
 - **TruffleHog** calls a local `trufflehog` binary (`brew install trufflehog`).
 
 Dependabot proposes weekly updates for npm, Bundler (CocoaPods), Gradle, GitHub
-Actions and the CI tool manifests. Exact pins are documented in
-`.github/dependency-pin-exceptions.json`.
+Actions and the CI tool manifests. Exact pins and Dependabot `ignore:` rules are
+documented in `.github/dependency-pin-exceptions.json`. PR CI fails when one has
+no entry there, so the check does not depend on local pre-commit hooks.
 
 ### Not built yet
 
