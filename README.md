@@ -306,8 +306,9 @@ Two hooks need tools that pre-commit does not install:
 - **TruffleHog** calls a local `trufflehog` binary (`brew install trufflehog`).
 
 Dependabot proposes weekly updates for npm, Bundler (CocoaPods), Gradle, GitHub
-Actions and the CI tool manifests. Exact pins are documented in
-`.github/dependency-pin-exceptions.json`.
+Actions and the CI tool manifests. Exact pins and Dependabot `ignore:` rules are
+documented in `.github/dependency-pin-exceptions.json`. PR CI fails when one has
+no entry there, so the check does not depend on local pre-commit hooks.
 
 ### Not built yet
 
