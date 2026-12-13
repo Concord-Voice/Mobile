@@ -183,6 +183,31 @@ assert_output() {
 
 # ---------------------------------------------------------------- cases
 
+# The metadata reader collapses repository subpaths. Recover only a matching
+# installed version, project and branch. Keep a different or unsafe URL out.
+python3 - "$TMP" <<'PYTEST'
+import importlib.util
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("notice", root / "scripts/update-notice-md.py")
+notice = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(notice)
+manifest = root / "node_modules/@org/pkg/package.json"
+manifest.parent.mkdir(parents=True)
+clone = "https://github.com/org/repo.git#main"
+source = "https://github.com/org/repo/tree/main/packages/pkg"
+for raw, expected in [(source, source), ({"url": source}, source),
+                      (source.replace("/main/", "/old/"), clone),
+                      (source.replace("/repo/", "/other/"), clone),
+                      (source + "/../other", clone)]:
+    manifest.write_text(json.dumps(dict(name="@org/pkg", version="1.0.0", repository=raw)))
+    assert notice.source_repository(root, "@org/pkg", "1.0.0", clone) == expected
+    assert notice.source_repository(root, "@org/pkg", "2.0.0", clone) == clone
+PYTEST
+
 # 1. A fixture matching its shims is clean.
 write_notice
 expect "clean fixture passes --check" 0 --check

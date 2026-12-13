@@ -1,0 +1,11 @@
+{
+  "name": "@concordvoice/glob-compat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Legacy glob calls for Mobile test and CI tools",
+  "main": "index.cjs",
+  "license": "UNLICENSED",
+  "peerDependencies": {
+    "glob-modern": "^14.0.7"
+  }
+}

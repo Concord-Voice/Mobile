@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "start": "react-native start",
     "test": "npm run test:dependency-compat && jest",
-    "test:dependency-compat": "node --test scripts/dependency-compat.test.cjs scripts/deepmerge-compat.test.cjs",
+    "test:dependency-compat": "node --test scripts/dependency-compat.test.cjs scripts/deepmerge-compat.test.cjs scripts/glob-compat.test.cjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -36,6 +36,8 @@
     "@types/react-test-renderer": "^19.3.1",
     "deepmerge": "file:vendor/deepmerge",
     "eslint": "^8.19.0",
+    "glob": "file:./vendor/glob-compat",
+    "glob-modern": "npm:glob@^14.0.7",
     "jest": "^29.6.3",
     "prettier": "3.10.1",
     "react-test-renderer": "19.3.1",
@@ -45,7 +47,8 @@
     "@typescript-eslint/typescript-estree": {
       "minimatch": "11.0.12"
     },
-    "deepmerge": "$deepmerge"
+    "deepmerge": "$deepmerge",
+    "glob@7": "$glob"
   },
   "//overrides_security": "GHSA-g3hv-75wg-m249: pin only typescript-estree's named minimatch API to the patched release (11.0.12; the 2026-12 advisories GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4 and GHSA-3924-r96c-gp9w are fixed by 11.0.10); legacy minimatch 3 callers retain their own API. Remove when the parent requests a patched major. npm test covers the actual project-service consumer and bounded amplification regression.",
   "engines": {
