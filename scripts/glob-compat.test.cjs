@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { test } = require('node:test');
-const semver = require('semver');
+const windowsMatches = require('../vendor/glob-compat/windows.cjs');
 
 const glob = require('glob');
 const ROOT = path.join(__dirname, '..');
@@ -52,6 +52,13 @@ test('legacy consumers resolve the root compatibility implementation', () => {
   }
 });
 
+// The adapter targets stable glob 14. Review its explicit API contract
+// before admitting a new major. Reject prereleases and missing versions.
+function isPatchedGlob(version) {
+  const match = /^14\.(\d+)\.(\d+)$/.exec(version);
+  return Boolean(match && (Number(match[1]) > 0 || Number(match[2]) >= 6));
+}
+
 test('all three lockfiles resolve only patched glob releases', () => {
   const roots = [
     ['package-lock.json', 'root'],
@@ -62,7 +69,7 @@ test('all three lockfiles resolve only patched glob releases', () => {
     const entries = resolvedGlobEntries(lockAt(lockPath));
     for (const [location, entry] of entries) {
       assert.ok(
-        semver.gte(entry.version, '14.0.6'),
+        isPatchedGlob(entry.version),
         `${label} retains vulnerable glob at ${location}: ${entry.version}`,
       );
     }
@@ -78,9 +85,7 @@ test('all three lockfiles resolve only patched glob releases', () => {
     root.packages['vendor/glob-compat']?.name,
     '@concordvoice/glob-compat',
   );
-  assert.ok(
-    semver.gte(root.packages['node_modules/glob-modern']?.version, '14.0.6'),
-  );
+  assert.ok(isPatchedGlob(root.packages['node_modules/glob-modern']?.version));
 
   const formatter = resolvedGlobEntries(
     lockAt('.github/tools/eslint-formatter/package-lock.json'),
@@ -93,7 +98,7 @@ test('all three lockfiles resolve only patched glob releases', () => {
 
   const license = lockAt('.github/tools/license-checker/package-lock.json');
   assert.ok(
-    semver.gte(license.packages['node_modules/glob']?.version, '14.0.6'),
+    isPatchedGlob(license.packages['node_modules/glob']?.version),
     'license checker must resolve its direct patched glob',
   );
 });
@@ -172,4 +177,73 @@ test('readme discovery options preserve nocase, mark and invalid-cwd errors', as
       code: 'ENOTDIR',
     });
   });
+});
+
+test('the supported version floor excludes vulnerable, prerelease and unreviewed versions', () => {
+  for (const version of [
+    '7.2.3',
+    '14.0.5',
+    '14.0.6-rc.1',
+    '15.0.0',
+    undefined,
+  ]) {
+    assert.equal(isPatchedGlob(version), false);
+  }
+  for (const version of ['14.0.6', '14.0.10', '14.1.0']) {
+    assert.equal(isPatchedGlob(version), true);
+  }
+});
+
+test('unsupported calls fail before returning partial results', async () => {
+  assert.throws(() => glob('*.js'), /requires a callback/);
+  assert.throws(() => glob.sync('*.js', []), /must be an object/);
+  assert.throws(() => glob.sync(['*.js']), /must be a string/);
+  await assert.rejects(
+    promisify(glob)('*.js', { absolute: true }),
+    /does not support option absolute/,
+  );
+});
+
+test('the callback receives filesystem errors exactly once', async t => {
+  await withFixture(async cwd => {
+    const error = Object.assign(new Error('fixture unavailable'), {
+      code: 'EACCES',
+    });
+    const stat = fs.promises.lstat;
+    t.mock.method(fs.promises, 'lstat', async (target, options) => {
+      if (target === cwd) throw error;
+      return stat(target, options);
+    });
+    const calls = [];
+    await new Promise(resolve =>
+      glob('**', { cwd }, (err, matches) => {
+        calls.push([err, matches]);
+        resolve();
+      }),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [[error, undefined]]);
+  });
+});
+
+test('nosort preserves the order returned by the glob walker', async t => {
+  const modern = require('glob-modern');
+  t.mock.method(modern, 'globSync', () => ['b', 'a']);
+  assert.deepEqual(glob.sync('*', { nosort: true }), ['b', 'a']);
+  assert.deepEqual(glob.sync('*'), ['a', 'b']);
+});
+
+test('Windows drive and UNC roots retain spelling and directory marks', () => {
+  assert.deepEqual(
+    windowsMatches(['C:\\Folder\\', 'relative\\file.js'], 'c:\\*', 'D:\\temp'),
+    ['c:/Folder/', 'relative/file.js'],
+  );
+  assert.deepEqual(
+    windowsMatches(
+      ['\\\\SERVER\\SHARE\\Mixed.js'],
+      '*.js',
+      '\\\\Server\\Share\\',
+    ),
+    ['//Server/Share/Mixed.js'],
+  );
 });

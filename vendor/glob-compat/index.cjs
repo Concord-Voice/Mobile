@@ -1,6 +1,7 @@
 'use strict';
 
 const modern = require('glob-modern');
+const windowsMatches = require('./windows.cjs');
 const nodeFs = require('node:fs');
 const nodePath = require('node:path');
 
@@ -135,25 +136,8 @@ function validatePattern(pattern) {
 }
 
 function finish(matches, options, pattern) {
-  // glob 7 exposes forward slashes, including directory marks and absolute
-  // drive/UNC paths. Preserve literal backslashes on POSIX filesystems.
   if (process.platform === 'win32') {
-    const inputRoot = nodePath.win32
-      .parse(
-        nodePath.win32.isAbsolute(pattern)
-          ? pattern
-          : (options.cwd ?? process.cwd()),
-      )
-      .root.replace(/\\/g, '/');
-    matches = matches.map(match => {
-      const outputRoot = nodePath.win32.parse(match).root.replace(/\\/g, '/');
-      const normalized = match.replace(/\\/g, '/');
-      // path-scurry uppercases drive/UNC roots. Retain the caller's spelling,
-      // as glob 7 does, without altering case-sensitive path components.
-      return outputRoot && outputRoot.toLowerCase() === inputRoot.toLowerCase()
-        ? inputRoot + normalized.slice(outputRoot.length)
-        : normalized;
-    });
+    matches = windowsMatches(matches, pattern, options.cwd ?? process.cwd());
   }
   return options.nosort
     ? matches

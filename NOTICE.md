@@ -39,12 +39,12 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @babel/helpers | 7.29.16 | MIT | https://github.com/babel/babel |
 | @babel/parser | 7.29.15 | MIT | https://github.com/babel/babel |
 | @babel/plugin-proposal-export-default-from | 7.29.7 | MIT | https://github.com/babel/babel |
-| @babel/plugin-syntax-dynamic-import | 7.8.3 | MIT | https://github.com/babel/babel.git#master |
+| @babel/plugin-syntax-dynamic-import | 7.8.3 | MIT | https://github.com/babel/babel/tree/master/packages/babel-plugin-syntax-dynamic-import |
 | @babel/plugin-syntax-export-default-from | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-syntax-flow | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-syntax-jsx | 7.29.7 | MIT | https://github.com/babel/babel |
-| @babel/plugin-syntax-nullish-coalescing-operator | 7.8.3 | MIT | https://github.com/babel/babel.git#master |
-| @babel/plugin-syntax-optional-chaining | 7.8.3 | MIT | https://github.com/babel/babel.git#master |
+| @babel/plugin-syntax-nullish-coalescing-operator | 7.8.3 | MIT | https://github.com/babel/babel/tree/master/packages/babel-plugin-syntax-nullish-coalescing-operator |
+| @babel/plugin-syntax-optional-chaining | 7.8.3 | MIT | https://github.com/babel/babel/tree/master/packages/babel-plugin-syntax-optional-chaining |
 | @babel/plugin-syntax-typescript | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-async-generator-functions | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-async-to-generator | 7.29.7 | MIT | https://github.com/babel/babel |
@@ -85,9 +85,9 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @jridgewell/sourcemap-codec | 1.6.0 | MIT | https://github.com/jridgewell/sourcemaps |
 | @jridgewell/trace-mapping | 0.3.31 | MIT | https://github.com/jridgewell/sourcemaps |
 | @nodable/entities | 3.1.0 | MIT | https://github.com/nodable/val-parsers |
-| @nodelib/fs.scandir | 2.1.5 | MIT | https://github.com/nodelib/nodelib.git#master |
-| @nodelib/fs.stat | 2.0.5 | MIT | https://github.com/nodelib/nodelib.git#master |
-| @nodelib/fs.walk | 1.2.8 | MIT | https://github.com/nodelib/nodelib.git#master |
+| @nodelib/fs.scandir | 2.1.5 | MIT | https://github.com/nodelib/nodelib/tree/master/packages/fs/fs.scandir |
+| @nodelib/fs.stat | 2.0.5 | MIT | https://github.com/nodelib/nodelib/tree/master/packages/fs/fs.stat |
+| @nodelib/fs.walk | 1.2.8 | MIT | https://github.com/nodelib/nodelib/tree/master/packages/fs/fs.walk |
 | @react-native-community/cli-clean | 21.0.0 | MIT | https://github.com/react-native-community/cli |
 | @react-native-community/cli-config-android | 21.0.0 | MIT | https://github.com/react-native-community/cli |
 | @react-native-community/cli-config-apple | 21.0.0 | MIT | https://github.com/react-native-community/cli |
@@ -372,7 +372,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | readable-stream | 3.6.2 | MIT | https://github.com/nodejs/readable-stream |
 | regenerate-unicode-properties | 10.3.0 | MIT | https://github.com/mathiasbynens/regenerate-unicode-properties |
 | regenerate | 1.5.0 | MIT | https://github.com/mathiasbynens/regenerate |
-| regenerator-runtime | 0.13.11 | MIT | https://github.com/facebook/regenerator.git#main |
+| regenerator-runtime | 0.13.11 | MIT | https://github.com/facebook/regenerator/tree/main/packages/runtime |
 | regexpu-core | 6.5.3 | MIT | https://github.com/mathiasbynens/regexpu-core |
 | regjsgen | 0.8.0 | MIT | https://github.com/bnjmnt4n/regjsgen |
 | regjsparser | 0.13.4 | BSD-2-Clause | https://github.com/jviereck/regjsparser |

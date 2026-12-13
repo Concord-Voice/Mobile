@@ -49,6 +49,7 @@ API, then remove the adapter when no caller needs it.
 The tool baselines record the three cross-major overrides described above.
 The root baseline records the existing typescript-estree minimatch override
 from PR #144, reproduced on the unchanged base. No audit entries are added.
-The metadata reader normalizes seven source URLs differently in NOTICE.
+The metadata reader shortens seven source URLs. Preserve each original
+GitHub tree link when its installed name, version, project and branch match.
 Compare the full production package, version and license inventory to the
 base when changing readers, then regenerate with scripts/update-mobile-notice.py.
