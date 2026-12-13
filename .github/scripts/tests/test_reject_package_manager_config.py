@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 GUARD = ROOT / 'scripts/security/reject-package-manager-config.sh'
-ALLOWED = ['package.json', 'vendor/deepmerge/package.json',
+ALLOWED = ['package.json', 'vendor/deepmerge/package.json', 'vendor/glob-compat/package.json',
            '.github/tools/eslint-formatter/package.json', '.github/tools/license-checker/package.json']
 
 
@@ -48,6 +48,7 @@ class RejectPackageManagerConfig(unittest.TestCase):
                      b'NPM-Shrinkwrap.JSON', b'scripts/node_modules/deepmerge/index.js',
                      b'x/Node_Modules/p/i.js', b'scripts/node_modules', b'scripts/package.json',
                      b'PACKAGE.JSON', b'Vendor/deepmerge/package.json',
+                     b'vendor/Glob-compat/package.json', b'vendor/glob-compat/nested/package.json',
                      'scripts/package.jſon'.encode(), 'npm-shrinKwrap.json'.encode(),
                      'src/node_moduleſ/x.js'.encode(), 'scripts/ſecurity/reject-package-manager-config.sh'.encode(),
                      b'bad\xff/.npmrc']:
