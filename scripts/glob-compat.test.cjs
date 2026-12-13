@@ -120,6 +120,19 @@ test('test-exclude preserves synchronous and callback glob behaviour', async () 
   });
 });
 
+test('absolute ignores remain effective in a directory with literal braces', async () => {
+  await withFixture(async root => {
+    const cwd = path.join(root, 'suite-{unit}');
+    fs.mkdirSync(cwd);
+    const omitted = path.join(cwd, 'omitted.js');
+    fs.writeFileSync(omitted, '');
+    fs.writeFileSync(path.join(cwd, 'chosen.js'), '');
+    const options = { cwd, ignore: [omitted.split(path.sep).join('/')] };
+    assert.deepEqual(glob.sync('*.js', options), ['chosen.js']);
+    assert.deepEqual(await promisify(glob)('*.js', options), ['chosen.js']);
+  });
+});
+
 test('rimraf keeps brace patterns and hasMagic for the legacy callable API', async () => {
   await withFixture(async root => {
     const rimraf = require('rimraf');

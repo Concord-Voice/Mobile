@@ -11,5 +11,6 @@
 5. Publish the PR with test evidence. Reconcile feedback against its final
    commit and stop for approval before merge.
 
-To roll back, revert the adapter, tests and all three dependency graphs
-together. Reverting will restore the original advisory exposure.
+To roll back, revert the full change together, including the adapter, guard,
+fixtures, override baselines, NOTICE and three dependency graphs. Reverting
+will restore the original advisory exposure.

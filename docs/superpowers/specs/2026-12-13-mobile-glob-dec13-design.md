@@ -1,8 +1,8 @@
 # Restore patched glob resolution for Mobile tooling
 
 [The scheduled OSV scan](https://github.com/Concord-Voice/Mobile/actions/runs/49104120000/job/151048794197) reports [GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g)
-in the root, the SARIF formatter and the license checker. Each lockfile resolves
-glob 7.2.3. These are development and CI dependencies. A successful Sonar upload
+in the root, the SARIF formatter and the license checker. On the scanned commit, all
+three lockfiles resolved glob 7.2.3. These are development and CI dependencies. A successful Sonar upload
 does not establish a passing native quality gate or identify the affected packages.
 
 ## Design
@@ -13,7 +13,9 @@ glob 14 on all consumers breaks the callable CommonJS API. Use one private
 adapter for the app's glob 7 requests. The app owns the patched glob 14
 development dependency under the glob-modern alias. The adapter declares
 that alias as a peer so the existing app lock, pin audit and Dependabot
-entry track the package that the tests actually load. Keep the modern package visible to the scanner in each lockfile.
+entry track the package that the tests actually load. The root and
+license-checker locks expose glob 14 to the scanner. The formatter no longer
+needs glob.
 
 Support the observed synchronous, callback, promisified and hasMagic calls,
 including ignored paths, brace patterns and filesystem errors. Use independent resolutions
@@ -28,8 +30,7 @@ and add only vendor/glob-compat/package.json.
   It retains the callback reader and calls glob via its promise API. Resolve
   that dependency to patched glob 14 and compare production license output.
 
-Leave
-the runtime dependency graph, scanner policies and accepted risks unchanged.
+Leave the runtime dependency graph, scanner policies and accepted risks unchanged.
 Remove each override when the respective consumers use a patched upstream
 API, then remove the adapter when no caller needs it.
 
