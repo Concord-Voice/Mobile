@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # narrow-security-profiles.sh — ADR-0017 / #1430
 #
-# Retires SonarCloud's redundant security-taint sensors for Concord-Voice-Alpha
+# Retires SonarCloud's redundant security-taint sensors for this repo's project
 # by deactivating the `injection`-tagged VULNERABILITY (taint) rules in custom
 # quality profiles. Per Sonar staff guidance (community thread 96503), the
 # JsSecuritySensor / Go security sensor skip their analysis entirely when no
@@ -25,7 +25,7 @@
 set -euo pipefail
 
 ORG="concord-voice"
-PROJECT="Concord-Voice-Alpha"
+PROJECT="Concord-Voice_Mobile"
 API="https://sonarcloud.io/api"
 LANGUAGES=("js" "ts" "go")
 APPLY=false

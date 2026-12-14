@@ -183,9 +183,9 @@ func TestVerifyProofRejectsBadProofs(t *testing.T) {
 		}},
 		{"sibling split repository", func(_ *testing.T, c map[string]any, _ *[]byte) *rsa.PrivateKey {
 			// The split repos share this verifier; a proof minted for another
-			// one (here Alpha, whose identity this file once pinned) must fail.
-			c["repository_id"] = "1158152129"
-			c["repository"] = "Concord-Voice/Concord-Voice-Alpha"
+			// one (here Desktop) must fail.
+			c["repository_id"] = "1425846887"
+			c["repository"] = "Concord-Voice/Desktop"
 			return f.key
 		}},
 		{"event", func(_ *testing.T, c map[string]any, _ *[]byte) *rsa.PrivateKey {

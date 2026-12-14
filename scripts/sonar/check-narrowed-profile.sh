@@ -12,7 +12,7 @@
 # the narrowing. This guard catches that regression.
 #
 # For EACH language (js, ts, go):
-#   1. Resolve the profile ASSIGNED to project Concord-Voice-Alpha and assert its
+#   1. Resolve the profile ASSIGNED to this repo's project and assert its
 #      name == "Concord way (<lang>) — ADR-0017 narrowed".
 #   2. Resolve that profile's key, then query rules/search SCOPED to that profile
 #      (qprofile=<key>&activation=true) for taint-class VULNERABILITY rules
@@ -42,7 +42,7 @@
 set -euo pipefail
 
 ORG="concord-voice"
-PROJECT="Concord-Voice-Alpha"
+PROJECT="Concord-Voice_Mobile"
 API="https://sonarcloud.io/api"
 LANGUAGES=("js" "ts" "go")
 

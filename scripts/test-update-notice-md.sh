@@ -331,7 +331,7 @@ expect "--apply --scope npm is rejected" 2 --apply --scope npm
 #     not tabulated. Its presence would inflate every count by one.
 write_notice
 "$TMP/scripts/update-notice-md.py" --apply >/dev/null 2>&1 || true
-if grep -q "Concord-Voice-Alpha/services/control-plane |" "$TMP/NOTICE.md"; then
+if grep -q "Concord-Voice/Mobile/services/control-plane |" "$TMP/NOTICE.md"; then
   FAILS=$((FAILS + 1)); FAIL_DETAILS+=("first-party Go module was tabulated")
 else
   PASSES=$((PASSES + 1))
