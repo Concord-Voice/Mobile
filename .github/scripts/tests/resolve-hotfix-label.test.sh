@@ -234,7 +234,7 @@ else
   echo "  ✓ missing SHA exits 1"; pass=$(( pass + 1 ))
 fi
 
-# D: Alpha main-ci wiring cases remain in Concord-Voice/Concord-Voice-Alpha.
+# D: main-ci wiring cases are not used in this repository.
 
 echo ""
 echo "─────────────────────────────────────────"
