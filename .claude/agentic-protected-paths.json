@@ -1,17 +1,9 @@
 {
   "paths": [
-    ".claude/agents/backend-developer.md",
-    ".claude/agents/code-reviewer.md",
     ".claude/agents/database-migration.md",
-    ".claude/agents/docs-reviewer.md",
-    ".claude/agents/docs-writer.md",
     ".claude/agents/feedback-analyst.md",
     ".claude/agents/fleet-migration-reviewer.md",
-    ".claude/agents/frontend-developer.md",
-    ".claude/agents/frontend-reviewer.md",
     ".claude/agents/migration-reviewer.md",
-    ".claude/agents/scope-reviewer.md",
-    ".claude/agents/security-reviewer.md",
     ".claude/rules/migrations.md",
     ".claude/rules/plugin-cache-customization.md",
     ".claude/skills/create-migration",
