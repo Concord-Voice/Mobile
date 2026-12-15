@@ -1,5 +1,5 @@
 # Mobile advanced CodeQL: JavaScript/TypeScript and Actions, no native build.
-# security-extended matches Alpha's query suite. PRs call via codeql-pr.yml;
+# security-extended matches the org query suite. PRs call via codeql-pr.yml;
 # scanner-baseline.yml analyzes main on pushes and daily, after IOC.
 name: CodeQL Advanced
 
@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        # first-party, SHA-pinned for Alpha Code Scanning Gate (#1431).
+        # first-party, SHA-pinned for the Code Scanning Gate (#1431).
         # Keep the trailing version comment bare: dependabot only rewrites that
         # exact shape, so an annotated one silently rots on every bump (#2309).
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -78,7 +78,7 @@ jobs:
             name: Mobile CodeQL config
 
       - name: Perform CodeQL Analysis
-        # first-party, SHA-pinned for Alpha Code Scanning Gate (#1431).
+        # first-party, SHA-pinned for the Code Scanning Gate (#1431).
         # Keep the trailing version comment bare: dependabot only rewrites that
         # exact shape, so an annotated one silently rots on every bump (#2309).
         id: analyze

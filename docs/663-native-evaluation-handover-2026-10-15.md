@@ -8,11 +8,11 @@
 
 ## Purpose and authority
 
-This record reconciles the framework assessment, approved native probes, failures, repairs, validation and operational recovery in the #663 continuation. It is an evaluation handover, not approval to ship a mobile client. The detailed historical records, experimental source, source lock and receipts were preserved in the private Concord-Voice-Alpha repository at evaluation checkpoint `8e32967ed` and are not published here. The exact SDK, dependency and artifact identities live in that source lock.
+This record reconciles the framework assessment, approved native probes, failures, repairs, validation and operational recovery in the #663 continuation. It is an evaluation handover, not approval to ship a mobile client. The detailed historical records, experimental source, source lock and receipts were preserved in a private repository at evaluation checkpoint `8e32967ed` and are not published here. The exact SDK, dependency and artifact identities live in that source lock.
 
 Use this record for current status. Earlier plans have unchecked tasks and point-in-time prose, including statements that Android lacked a Linux builder or an APK. Those were true at their checkpoints and are superseded by the AAR and native-test APK results below. Source-lock notes describing earlier iOS work are historical when they conflict with the later Android build record. Never turn a historical failure into a current pass, or a later build into earlier runtime evidence.
 
-> **Imported from Concord-Voice-Alpha.** This handover was written there and is published here with operational recovery detail removed. The experimental probe implementation stayed on a private branch; this document does not merge or approve it.
+> **Imported from the pre-split repository.** This handover was written there and is published here with operational recovery detail removed. The experimental probe implementation stayed on a private branch; this document does not merge or approve it.
 
 ## Decisions already made
 

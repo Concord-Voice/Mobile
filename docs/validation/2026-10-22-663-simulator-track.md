@@ -2,7 +2,7 @@
 
 **Scope:** simulator and emulator evidence only. It closes no dedicated-device gate, and it doesn't change [ADR-0047](../adr/0047-mobile-client-framework-and-native-boundaries.md) from Proposed.
 **Why:** dedicated Android and iPhone devices are still a while away. The project lead asked on 2026-10-21 for the iOS suites to run on iPhone simulators now and for the best way to simulate Android.
-**Inputs:** the frozen evaluated source (Concord-Voice-Alpha `8e32967ed`) and its preserved build artifacts. The source lock and receipts this record cites stay in that private repository. Nothing was rebuilt, no repository code changed, and no new branch was needed.
+**Inputs:** the frozen evaluated source (pre-split repository, `8e32967ed`) and its preserved build artifacts. The source lock and receipts this record cites stay in that private repository. Nothing was rebuilt, no repository code changed, and no new branch was needed.
 
 ## Host
 

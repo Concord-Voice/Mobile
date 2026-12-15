@@ -239,7 +239,7 @@ jobs:
         with:
           filters: ${{ inputs.trusted-source && 'policy/.github/ci/scan-relevance.yml' || '.github/ci/scan-relevance.yml' }}
           predicate-quantifier: some-with-excludes
-      # D: managed firewall routing remains in Concord-Voice/Concord-Voice-Alpha.
+      # D: managed firewall routing is not used in this repository.
       - name: Compose protected scan selection
         id: selection
         env:
@@ -427,7 +427,7 @@ jobs:
                   stream.write(f'{name}={json.dumps(value, separators=(",", ":"))}\n')
           PY
 
-  # N: app checks accepted by Mark on 2026-10-24; Alpha had no Mobile app CI.
+  # N: app checks accepted by Mark on 2026-10-24.
   app-checks:
     name: Mobile tests, lint and typecheck
     needs: [ioc]

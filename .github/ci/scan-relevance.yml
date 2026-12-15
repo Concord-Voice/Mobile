@@ -1,5 +1,5 @@
-# Mobile scanner path policy. Empty Alpha-only families preserve the shared helper schema.
-# D: product, deployment, credential and Sonar routing remains in Concord-Voice/Concord-Voice-Alpha.
+# Mobile scanner path policy. Empty families preserve the shared helper schema.
+# D: product, deployment, credential and Sonar routing is not used in this repository.
 
 all_changed:
   - '**'

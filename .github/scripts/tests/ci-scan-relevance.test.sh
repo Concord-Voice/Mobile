@@ -142,7 +142,7 @@ if (expectedText === 'all-scanners') {
 } else {
   assert.deepEqual(Object.fromEntries(scanners.map(key => [key, result.selected[key]])), Object.fromEntries(scanners.map(key => [key, expected.has(key)])), `${label}: exact scanner selection`);
 }
-// D: Alpha product/guard routing assertions remain in Concord-Voice/Concord-Voice-Alpha.
+// D: product/guard routing assertions are not used in this repository.
 
 if (label === 'docs-ordinary-push')
   assert.equal(result.selected.osv, false, 'ordinary docs push skips OSV');
@@ -185,7 +185,7 @@ if [[ ! -f "$POLICY" || ! -f "$HELPER" ]]; then
   exit 1
 fi
 
-# D: Alpha product, deployment, catalog and broker cases remain in Concord-Voice/Concord-Voice-Alpha.
+# D: product, deployment, catalog and broker cases are not used in this repository.
 # Match Mobile's live policy using the pinned action and real Git diffs.
 run_policy_case historical-docs semgrep_community README.md
 run_policy_case docs-ordinary-push semgrep_community docs/ordinary.md
@@ -444,4 +444,4 @@ NODE
 grep -qF "$BUNDLE_SHA" "$REPO_ROOT/.github/workflows/pr-ci.yml"
 
 
-# D: native broker routing/registration remains in Concord-Voice/Concord-Voice-Alpha.
+# D: native broker routing/registration is not used in this repository.

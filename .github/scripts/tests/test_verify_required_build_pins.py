@@ -321,7 +321,7 @@ class VerifyRequiredBuildPins(unittest.TestCase):
         self.assertEqual(self.run_check(text).returncode, 1)
 
     def test_reusable_workflow_from_another_repository_fails(self):
-        for owner_path in ("attacker/Concord-Voice-Alpha/.github/workflows",
+        for owner_path in ("attacker/Mobile/.github/workflows",
                            "Concord-Voice/Mobile.git/.github/workflows"):
             with self.subTest(owner_path=owner_path):
                 text = (f"jobs:\n  osv:\n    uses: {OURS}/osv-scanner.yml@{self.reviewed}\n"

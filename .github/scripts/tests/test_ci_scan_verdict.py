@@ -763,7 +763,7 @@ class ScanVerdictTests(unittest.TestCase):
         mutations = []
         bad = copy.deepcopy(pr); bad["base"]["ref"] = "release"
         mutations.append((run, bad, identical, POLICY, POLICY, POLICY))
-        bad = copy.deepcopy(pr); bad["base"]["repo"]["full_name"] = "attacker/Concord-Voice-Alpha"
+        bad = copy.deepcopy(pr); bad["base"]["repo"]["full_name"] = "attacker/Mobile"
         mutations.append((run, bad, identical, POLICY, POLICY, POLICY))
         bad_run = copy.deepcopy(run); bad_run["path"] = "Concord-Voice/Mobile/.github/workflows/required-pr-build.yml@refs/pull/3691/merge"
         mutations.append((bad_run, pr, identical, POLICY, POLICY, POLICY))
@@ -1933,7 +1933,7 @@ class StandaloneScanCollectionTests(unittest.TestCase):
                 self.assertTrue(any("Sonar" in reason for reason in reasons), reasons)
 
 
-# D: Alpha cutover canary/native-CodeQL migration cases remain in Concord-Voice/Concord-Voice-Alpha.
+# D: cutover canary/native-CodeQL migration cases are not used in this repository.
 
 if __name__ == "__main__":
     unittest.main()

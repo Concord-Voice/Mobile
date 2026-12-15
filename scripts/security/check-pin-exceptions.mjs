@@ -52,7 +52,6 @@ const DEPENDABOT = '.github/dependabot.yml';
 // break all nine ignore-rule cases on first run: minimal fixtures declared one npm
 // directory while this list named five, so `stale` fired on every case. Deriving
 // means a sixth workspace never breaks the suite — and never silently un-tests it.
-// D: desktop, server and worker workspaces remain in Concord-Voice/Concord-Voice-Alpha.
 export const WORKSPACES = [
   '.',
   '.github/tools/license-checker',
