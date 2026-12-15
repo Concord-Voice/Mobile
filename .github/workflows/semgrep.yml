@@ -77,6 +77,9 @@ jobs:
       # both the pip install step and the cache key so a future bump
       # only needs to change this one line.
       SEMGREP_VERSION: '1.121.0'
+      # Hash-locked install set for SEMGREP_VERSION. Trusted runs read the
+      # protected copy exported below, not the PR checkout.
+      SEMGREP_REQUIREMENTS: .github/requirements-semgrep.txt
       EXTERNAL_VERDICT: ${{ inputs.external-verdict }}
       TRUSTED_SOURCE: ${{ inputs.trusted-source }}
       SEMGREP_CUSTOM_RULES: .semgrep/
@@ -110,9 +113,11 @@ jobs:
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$WORKFLOW_SHA" ]] || exit 1
           mkdir "$RUNNER_TEMP/semgrep-policy"
-          git archive HEAD .semgrep .semgrepignore .github/scripts/prepare-protected-semgrep.py |
+          git archive HEAD .semgrep .semgrepignore .github/scripts/prepare-protected-semgrep.py \
+            .github/requirements-semgrep.txt |
             tar -x -C "$RUNNER_TEMP/semgrep-policy"
           echo "SEMGREP_CUSTOM_RULES=$RUNNER_TEMP/semgrep-policy/.semgrep/" >> "$GITHUB_ENV"
+          echo "SEMGREP_REQUIREMENTS=$RUNNER_TEMP/semgrep-policy/.github/requirements-semgrep.txt" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -164,7 +169,7 @@ jobs:
       - name: Install Semgrep
         if: inputs.run-custom || inputs.run-community || inputs.run-canary
         run: |
-          python3 -m pip install --user "semgrep==${SEMGREP_VERSION}"
+          python3 -m pip install --user --require-hashes -r "$SEMGREP_REQUIREMENTS"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Run Semgrep (custom rules)

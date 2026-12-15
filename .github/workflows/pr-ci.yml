@@ -30,13 +30,9 @@ on:
     types: [opened, synchronize, reopened, edited]
     branches: [main]
 
+# Read-only default. Every job declares the grants it needs.
 permissions:
   contents: read
-  pull-requests: write
-  actions: read
-  checks: read
-  packages: read
-  security-events: write
   # NO `environment: production` on any job — Invariant 2: PR runners cannot
   # resolve production-scoped secrets, so dry-run deploys hit staging only.
 
@@ -491,7 +487,7 @@ jobs:
           tar -xzf "/tmp/${TARBALL}" -C /tmp actionlint
           /tmp/actionlint -config-file=.actionlint.yaml
       - name: Install pinned Semgrep for adversarial policy tests
-        run: python3 -m pip install --user "semgrep==1.121.0"
+        run: python3 -m pip install --user --require-hashes -r .github/requirements-semgrep.txt
       # The caller-proof verifier is Go; pin the toolchain its go.mod names.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
