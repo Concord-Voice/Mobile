@@ -16,8 +16,11 @@
 #     reliability rules remain active. Quality Gate thresholds untouched.
 #
 # Usage:
-#   SONAR_TOKEN=<token> ./scripts/sonar/narrow-security-profiles.sh           # dry-run
-#   SONAR_TOKEN=<token> ./scripts/sonar/narrow-security-profiles.sh --apply   # mutate
+#   SONAR_TOKEN=<token> SONAR_PROJECT_KEY=<key> ./scripts/sonar/narrow-security-profiles.sh           # dry-run
+#   SONAR_TOKEN=<token> SONAR_PROJECT_KEY=<key> ./scripts/sonar/narrow-security-profiles.sh --apply   # mutate
+#
+# SONAR_PROJECT_KEY has no default. --apply assigns the narrowed profiles to that
+# project, so the operator names the project whose ADR-0017 narrowing they intend.
 #
 # Idempotent: re-running re-deactivates already-inactive rules (API no-op) and
 # reuses existing "Concord way" profiles.
@@ -25,11 +28,16 @@
 set -euo pipefail
 
 ORG="concord-voice"
-PROJECT="Concord-Voice_Mobile"
+PROJECT="${SONAR_PROJECT_KEY:-}"
 API="https://sonarcloud.io/api"
 LANGUAGES=("js" "ts" "go")
 APPLY=false
 [[ "${1:-}" == "--apply" ]] && APPLY=true
+
+if [[ -z "$PROJECT" ]]; then
+  echo "ERROR: SONAR_PROJECT_KEY must name the SonarCloud project to narrow (no default)." >&2
+  exit 1
+fi
 
 if [[ -z "${SONAR_TOKEN:-}" ]]; then
   echo "ERROR: SONAR_TOKEN must be set (SonarCloud user token with Administer Quality Profiles permission)." >&2

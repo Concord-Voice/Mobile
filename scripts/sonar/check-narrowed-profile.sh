@@ -35,7 +35,8 @@
 #   0 — narrowed/clean: every language's assigned profile is the narrowed one
 #       with zero active taint-class VULNERABILITY rules.
 #   1 — DRIFT: a wrong profile is assigned OR active taint rules were found.
-#       Remediation: re-run scripts/sonar/narrow-security-profiles.sh --apply.
+#       Remediation: re-run scripts/sonar/narrow-security-profiles.sh --apply
+#       with SONAR_PROJECT_KEY set to this project.
 #   3 — operational error: missing SONAR_TOKEN, or an HTTP/API failure. Kept
 #       distinct from drift so CI can tell a misconfigured run from real drift.
 
@@ -128,7 +129,7 @@ echo "────────────────────────�
 if [[ "${drift}" -ne 0 ]]; then
   echo "::error::DRIFT detected: the ADR-0017 narrowed SonarCloud profile has regressed." >&2
   echo "Remediation: re-run the human --apply op:" >&2
-  echo "  SONAR_TOKEN=<token> ./scripts/sonar/narrow-security-profiles.sh --apply" >&2
+  echo "  SONAR_TOKEN=<token> SONAR_PROJECT_KEY=${PROJECT} ./scripts/sonar/narrow-security-profiles.sh --apply" >&2
   echo "(See reference-documents/adr/0017-ci-scanning-result-hub.md and the FP register's drift-guard note.)" >&2
   exit 1
 fi
