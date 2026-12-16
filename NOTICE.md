@@ -275,7 +275,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | jest-worker | 29.7.0 | MIT | https://github.com/jestjs/jest |
 | joi | 17.13.9 | BSD-3-Clause | https://github.com/hapijs/joi |
 | js-tokens | 4.0.0 | MIT | https://github.com/lydell/js-tokens |
-| js-yaml | 4.3.2 | MIT | https://github.com/nodeca/js-yaml |
+| js-yaml | 4.3.3 | MIT | https://github.com/nodeca/js-yaml |
 | jsc-safe-url | 0.2.4 | 0BSD | https://github.com/robhogan/jsc-safe-url |
 | jsesc | 3.1.0 | MIT | https://github.com/mathiasbynens/jsesc |
 | json-parse-even-better-errors | 2.3.1 | MIT | https://github.com/npm/json-parse-even-better-errors |
