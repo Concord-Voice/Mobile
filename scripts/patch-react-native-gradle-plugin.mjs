@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// RN 0.88.1's included build selects Kotlin 2.2 (same catalog as 0.88.0),
+// RN 0.88.2's included build selects Kotlin 2.2 (same catalog as 0.88.0 and 0.88.1),
 // which cannot read Gradle 9.9.0's embedded Kotlin metadata. Keep the security-fixed Gradle distribution
 // and narrowly align the compiler. Reassess/remove this on every RN upgrade.
 const originalCatalogHash =
@@ -31,13 +31,13 @@ export async function patchReactNativeGradlePlugin(projectRoot) {
   ]);
   if (
     reactNative?.name !== 'react-native' ||
-    reactNative?.version !== '0.88.1'
+    reactNative?.version !== '0.88.2'
   ) {
     throw new Error('unsupported-react-native-package');
   }
   if (
     gradlePlugin?.name !== '@react-native/gradle-plugin' ||
-    gradlePlugin?.version !== '0.88.1'
+    gradlePlugin?.version !== '0.88.2'
   ) {
     throw new Error('unsupported-react-native-gradle-plugin-package');
   }
