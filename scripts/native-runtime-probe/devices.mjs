@@ -528,24 +528,34 @@ async function ios(output) {
     stage('ios-bootstatus');
     // Hosted macOS runners took 2.7 to 4.7 minutes to boot in Nov 2026, so 5 minutes failed often.
     // On a contended runner bootstatus can also give up by itself (after 300 s in Dec 2026):
-    // log a sanitized reason, shut the owned device down and boot it once more.
-    for (let attempt = 0; ; attempt++) {
+    // log a sanitized reason, shut the owned device down and boot it once more. A bootstatus
+    // our own 600 s timeout killed is not retried: a second wait could outrun the step's limit.
+    const report = (step, attempt) => failure => {
+      const record = iosObserveFailure(step, failure);
+      record.iosObserveFailure.attempt = attempt;
+      console.log(JSON.stringify(record));
+    };
+    for (let attempt = 1; ; attempt++) {
+      let gaveUp = false;
       try {
         await runCommand('xcrun', ['simctl', 'bootstatus', device, '-b'], {
           timeout: 600000,
-          onFailure: failure =>
-            console.log(
-              JSON.stringify(iosObserveFailure('bootstatus', failure)),
-            ),
+          onFailure: failure => {
+            gaveUp = !failure.timedOut;
+            report('bootstatus', attempt)(failure);
+          },
         });
         break;
       } catch (error) {
-        if (attempt || !(error instanceof ProbeFailure)) throw error;
+        if (attempt > 1 || !gaveUp || !(error instanceof ProbeFailure))
+          throw error;
         stage('ios-reboot');
         await runCommand('xcrun', ['simctl', 'shutdown', device], {
           timeout: 120000,
         }).catch(() => {});
-        await runCommand('xcrun', ['simctl', 'boot', device]);
+        await runCommand('xcrun', ['simctl', 'boot', device], {
+          onFailure: report('reboot', attempt),
+        });
       }
     }
     const project = 'ios/Pods/Pods.xcodeproj';

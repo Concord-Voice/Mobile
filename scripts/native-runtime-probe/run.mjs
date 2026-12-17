@@ -681,7 +681,8 @@ export async function observe(
       alive = async () => (await pidOf()) === pid;
       launch = async () => {};
     }
-    // Passing iOS runs log the verdict within about 30 s of launch, so 90 s is ample.
+    // In 20 passing iOS runs (Dec 2026) the whole observe stage, install included, took
+    // 21 to 57 s, so a 90 s window per launch still leaves a wide margin.
     // On a contended hosted runner the launch can hang with no output, or the log
     // stream can attach after the one-shot verdict: one relaunch recovers both.
     const result = await awaitVerdict(

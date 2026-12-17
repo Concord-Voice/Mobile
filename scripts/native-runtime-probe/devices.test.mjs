@@ -250,7 +250,7 @@ test('real failing XCTest subprocess records sanitized locations and still fails
 // boot path stops at scheme discovery; no native/runtime verdict is fabricated.
 // bootstatus fails every time; bootstatus-once fails once, then the reboot succeeds.
 for (const failure of ['boot', 'bootstatus', 'bootstatus-once', 'after-boot']) {
-  test(`iOS boot diagnostics distinguish ${failure} with owned cleanup`, async () => {
+  test(`iOS boot diagnostics distinguish ${failure} with owned cleanup`, { timeout: 60000 }, async () => {
     const owned = await mkdtemp(join(tmpdir(), 'native-ios-boot-stage-'));
     const device = '11111111-1111-4111-8111-111111111111';
     const hidden = 'synthetic-private-boot-diagnostic';
@@ -330,9 +330,11 @@ process.exit(65);
       assert.ok(stages.includes('Native runtime stage: ios-cleanup'));
       assert.equal(stages.includes('Native runtime stage: ios-reboot'), failure.startsWith('bootstatus'));
       if (failure.startsWith('bootstatus')) {
-        const record = childLog.split('\n').find(line => line.includes('iosObserveFailure'));
+        const records = childLog.split('\n').filter(line => line.includes('iosObserveFailure'));
+        assert.equal(records.length, failure === 'bootstatus' ? 2 : 1);
+        const record = records[0];
         assert.deepEqual(JSON.parse(record).iosObserveFailure, {
-          step: 'bootstatus', timedOut: false, exitCode: 65, emptyOutput: false,
+          step: 'bootstatus', timedOut: false, exitCode: 65, emptyOutput: false, attempt: 1,
         });
       }
       assert.equal(stages.includes('Native runtime stage: ios-native-tests'), false);
