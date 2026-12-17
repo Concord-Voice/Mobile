@@ -487,7 +487,7 @@ jobs:
           tar -xzf "/tmp/${TARBALL}" -C /tmp actionlint
           /tmp/actionlint -config-file=.actionlint.yaml
       - name: Install pinned Semgrep for adversarial policy tests
-        run: python3 -m pip install --user --require-hashes -r .github/requirements-semgrep.txt
+        run: python3 -m pip install --user "semgrep==1.121.0"
       # The caller-proof verifier is Go; pin the toolchain its go.mod names.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

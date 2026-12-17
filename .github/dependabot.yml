@@ -189,9 +189,6 @@ updates:
   # carries the cp312-cp314 x86_64 wheel hashes. It appears in the CycloneDX
   # SBOM as the sole pkg:pypi component, so it was the one ecosystem in the
   # SBOM with no dependabot coverage at all.
-  # .github/requirements-semgrep.txt is the hash-locked Semgrep install for
-  # semgrep.yml and pr-ci.yml, compiled for Python 3.12 on linux x86_64 with
-  # `uv pip compile --generate-hashes`. This entry keeps both files current.
   - package-ecosystem: 'pip'
     directory: '/.github'
     schedule:
