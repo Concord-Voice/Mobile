@@ -49,13 +49,13 @@ async function project(t) {
     writeFile(catalog, pristine),
     writeFile(
       rnPackage,
-      JSON.stringify({ name: 'react-native', version: '0.88.1' }),
+      JSON.stringify({ name: 'react-native', version: '0.88.2' }),
     ),
     writeFile(
       pluginPackage,
       JSON.stringify({
         name: '@react-native/gradle-plugin',
-        version: '0.88.1',
+        version: '0.88.2',
       }),
     ),
     writeFile(script, await readFile(sourceURL)),
@@ -124,11 +124,11 @@ test('patch preserves every catalog byte except the one approved Kotlin version'
   );
   assert.deepEqual(JSON.parse(await readFile(fixture.rnPackage, 'utf8')), {
     name: 'react-native',
-    version: '0.88.1',
+    version: '0.88.2',
   });
   assert.deepEqual(JSON.parse(await readFile(fixture.pluginPackage, 'utf8')), {
     name: '@react-native/gradle-plugin',
-    version: '0.88.1',
+    version: '0.88.2',
   });
 });
 
