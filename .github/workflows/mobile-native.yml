@@ -238,6 +238,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The committed gradle-wrapper.jar must match a published Gradle checksum
+      # before ./gradlew runs it.
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       # Before any npm command: a tracked .npmrc or node_modules file would
       # change what npm ci runs. See pr-ci.yml app-checks.
       - name: Reject tracked package-manager config

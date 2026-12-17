@@ -184,11 +184,11 @@ updates:
 
   # ─── Python (pre-commit / workflow tooling) ────────────────────────
   # .github/requirements-pyyaml.txt is consumed by pr-ci.yml,
-  # workflow-validate.yml and the pin check in required-pr-build.yml, which
-  # installs it on the runner's system Python, so it
-  # carries the cp312-cp314 x86_64 wheel hashes. It is the repo's only pip manifest and appears
-  # in the CycloneDX SBOM as the sole pkg:pypi component, so it was the one
-  # ecosystem in the SBOM with no dependabot coverage at all.
+  # workflow-validate.yml, ioc-scanning.yml and the pin check in
+  # required-pr-build.yml, which install it on the runner's system Python, so it
+  # carries the cp312-cp314 x86_64 wheel hashes. It appears in the CycloneDX
+  # SBOM as the sole pkg:pypi component, so it was the one ecosystem in the
+  # SBOM with no dependabot coverage at all.
   - package-ecosystem: "pip"
     directory: "/.github"
     schedule:
