@@ -74,6 +74,8 @@ jobs:
         working-directory: .
     env:
       BUNDLE_FROZEN: 'true'
+      # The runner has 3 vCPU; devices.mjs reads this for its builds too.
+      CONCORD_XCODE_JOBS: '3'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,8 +92,11 @@ jobs:
         with:
           node-version: 24.20.0
           package-manager-cache: false
-      - name: Configure an isolated Bundler install path
-        run: printf 'BUNDLE_PATH=%s/mobile-bundle\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Configure an isolated Bundler install path and shared derivedData
+        # One derivedData serves the build below and both devices.mjs builds.
+        run: |
+          printf 'BUNDLE_PATH=%s/mobile-bundle\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'CONCORD_IOS_DERIVED_DATA=%s/mobile-ios-derived\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Set up the locked Ruby and Bundler versions
         uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
@@ -100,11 +105,22 @@ jobs:
           bundler-cache: false
           working-directory: .
       - name: Install locked JavaScript and CocoaPods toolchains
+        id: toolchains
         run: |
           sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
           npm ci
           bundle install --jobs 2 --retry 3
           xcodebuild -version
+          printf 'xcode=%s\n' "$(xcodebuild -version | tr -s '[:space:]' '-')" >> "$GITHUB_OUTPUT"
+      # Download cache only: ios/Pods is rebuilt, so pod install, the frozen
+      # lock gate and the tripwire below still check every file.
+      - name: Restore the CocoaPods download cache
+        timeout-minutes: 10
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: cocoapods-${{ runner.os }}-${{ hashFiles('ios/Podfile.lock') }}
+          restore-keys: cocoapods-${{ runner.os }}-
       - name: Generate a candidate native lock for review
         working-directory: ios
         env:
@@ -154,12 +170,24 @@ jobs:
       - name: Supply-chain post-install tripwire (npm and Pods)
         working-directory: .
         run: scripts/security/scan-supply-chain-iocs.sh --include-node-modules --working-tree-only
+      # pull_request caches are scoped to their PR: other PRs reuse one only
+      # after a main-branch run saves it.
+      - name: Restore the iOS derivedData cache
+        timeout-minutes: 10
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/mobile-ios-derived
+            !${{ runner.temp }}/mobile-ios-derived/Logs
+          key: ios-derived-${{ runner.os }}-${{ steps.toolchains.outputs.xcode }}${{ hashFiles('ios/Podfile.lock', 'package-lock.json') }}
+          restore-keys: ios-derived-${{ runner.os }}-${{ steps.toolchains.outputs.xcode }}
       - name: Build the actual iOS simulator application
         run: |
           xcodebuild -workspace ios/ConcordVoice.xcworkspace \
             -scheme ConcordVoice -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/mobile-ios-derived" -jobs 2 build
+            -derivedDataPath "$CONCORD_IOS_DERIVED_DATA" -jobs "$CONCORD_XCODE_JOBS" build
+          du -sh "$CONCORD_IOS_DERIVED_DATA"
       - name: Exercise real Hermes, native layout and the production iOS crypto adapter
         timeout-minutes: 40
         env:
