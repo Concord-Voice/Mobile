@@ -88,32 +88,32 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @nodelib/fs.scandir | 2.1.5 | MIT | https://github.com/nodelib/nodelib/tree/master/packages/fs/fs.scandir |
 | @nodelib/fs.stat | 2.0.5 | MIT | https://github.com/nodelib/nodelib/tree/master/packages/fs/fs.stat |
 | @nodelib/fs.walk | 1.2.8 | MIT | https://github.com/nodelib/nodelib/tree/master/packages/fs/fs.walk |
-| @react-native-community/cli-clean | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native-community/cli-config-android | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native-community/cli-config-apple | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native-community/cli-config | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native-community/cli-doctor | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native-community/cli-platform-android | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native-community/cli-platform-apple | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native-community/cli-platform-ios | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native-community/cli-server-api | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native-community/cli-tools | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native-community/cli-types | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native-community/cli | 21.0.0 | MIT | https://github.com/react-native-community/cli |
-| @react-native/asset-utils | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/babel-plugin-codegen | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/babel-preset | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/codegen | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/community-cli-plugin | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/debugger-frontend | 0.88.1 | BSD-3-Clause | https://github.com/react/react-native |
-| @react-native/debugger-shell | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/dev-middleware | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/gradle-plugin | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/js-polyfills | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/metro-babel-transformer | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/metro-config | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/normalize-colors | 0.88.1 | MIT | https://github.com/react/react-native |
-| @react-native/virtualized-lists | 0.88.1 | MIT | https://github.com/react/react-native |
+| @react-native-community/cli-clean | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native-community/cli-config-android | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native-community/cli-config-apple | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native-community/cli-config | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native-community/cli-doctor | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native-community/cli-platform-android | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native-community/cli-platform-apple | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native-community/cli-platform-ios | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native-community/cli-server-api | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native-community/cli-tools | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native-community/cli-types | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native-community/cli | 21.1.2 | MIT | https://github.com/react-native-community/cli |
+| @react-native/asset-utils | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/babel-plugin-codegen | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/babel-preset | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/codegen | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/community-cli-plugin | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/debugger-frontend | 0.88.2 | BSD-3-Clause | https://github.com/react/react-native |
+| @react-native/debugger-shell | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/dev-middleware | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/gradle-plugin | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/js-polyfills | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/metro-babel-transformer | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/metro-config | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/normalize-colors | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/virtualized-lists | 0.88.2 | MIT | https://github.com/react/react-native |
 | @sideway/address | 4.1.5 | BSD-3-Clause | https://github.com/sideway/address |
 | @sideway/formula | 3.0.1 | BSD-3-Clause | https://github.com/sideway/formula |
 | @sideway/pinpoint | 2.0.0 | BSD-3-Clause | https://github.com/sideway/pinpoint |
@@ -126,7 +126,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @types/yargs-parser | 21.0.3 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/yargs | 17.0.35 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @vscode/sudo-prompt | 9.3.2 | MIT | https://github.com/microsoft/vscode-sudo-prompt |
-| accepts | 1.3.8 | MIT | https://github.com/jshttp/accepts |
+| accepts | 1.3.9 | MIT | https://github.com/jshttp/accepts |
 | accepts | 2.0.0 | MIT | https://github.com/jshttp/accepts |
 | acorn | 8.19.0 | MIT | https://github.com/acornjs/acorn |
 | agent-base | 7.1.4 | MIT | https://github.com/TooTallNate/proxy-agents |
@@ -275,7 +275,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | jest-worker | 29.7.0 | MIT | https://github.com/jestjs/jest |
 | joi | 17.13.9 | BSD-3-Clause | https://github.com/hapijs/joi |
 | js-tokens | 4.0.0 | MIT | https://github.com/lydell/js-tokens |
-| js-yaml | 4.3.2 | MIT | https://github.com/nodeca/js-yaml |
+| js-yaml | 4.3.3 | MIT | https://github.com/nodeca/js-yaml |
 | jsc-safe-url | 0.2.4 | 0BSD | https://github.com/robhogan/jsc-safe-url |
 | jsesc | 3.1.0 | MIT | https://github.com/mathiasbynens/jsesc |
 | json-parse-even-better-errors | 2.3.1 | MIT | https://github.com/npm/json-parse-even-better-errors |
@@ -322,13 +322,12 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | mimic-fn | 2.1.0 | MIT | https://github.com/sindresorhus/mimic-fn |
 | ms | 2.0.0 | MIT | https://github.com/zeit/ms |
 | ms | 2.1.3 | MIT | https://github.com/vercel/ms |
-| negotiator | 0.6.3 | MIT | https://github.com/jshttp/negotiator |
-| negotiator | 0.6.4 | MIT | https://github.com/jshttp/negotiator |
+| negotiator | 0.6.5 | MIT | https://github.com/jshttp/negotiator |
 | negotiator | 1.1.0 | MIT | https://github.com/jshttp/negotiator |
 | nocache | 3.0.4 | MIT | https://github.com/helmetjs/nocache |
 | node-int64 | 0.4.0 | MIT | https://github.com/broofa/node-int64 |
 | node-releases | 2.0.60 | MIT | https://github.com/chicoxyzzy/node-releases |
-| node-stream-zip | 1.16.0 | MIT | https://github.com/antelle/node-stream-zip |
+| node-stream-zip | 1.17.0 | MIT | https://github.com/antelle/node-stream-zip |
 | npm-run-path | 4.0.1 | MIT | https://github.com/sindresorhus/npm-run-path |
 | nullthrows | 1.1.1 | MIT | https://github.com/zertosh/nullthrows |
 | ob1 | 0.87.1 | MIT | https://github.com/react/metro |
@@ -366,7 +365,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | react-is | 18.3.1 | MIT | https://github.com/facebook/react |
 | react-native-safe-area-context | 5.11.1 | MIT | https://github.com/appandflow/react-native-safe-area-context |
 | react-native-video | 6.20.0 | MIT | https://github.com/TheWidlarzGroup/react-native-video |
-| react-native | 0.88.1 | MIT | https://github.com/react/react-native |
+| react-native | 0.88.2 | MIT | https://github.com/react/react-native |
 | react-refresh | 0.14.2 | MIT | https://github.com/facebook/react |
 | react | 19.3.1 | MIT | https://github.com/react/react |
 | readable-stream | 3.6.2 | MIT | https://github.com/nodejs/readable-stream |
@@ -465,38 +464,38 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 ## iOS dependencies
 
 Versions come from `ios/Podfile.lock`; license declarations come from the
-corresponding React Native 0.88.0 podspecs and upstream license files.
+corresponding React Native 0.88.2 podspecs and upstream license files.
 React Native's React, RCT, FBLazyVector, ReactCommon and generated bridge pods
 are components of the same MIT-licensed React Native distribution.
 
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
-| React Native and its React/RCT bridge pods | 0.88.0 | MIT | https://github.com/facebook/react-native |
-| ReactNativeDependencies | 0.88.0 | MIT wrapper; component licenses below | https://github.com/facebook/react-native |
+| React Native and its React/RCT bridge pods | 0.88.2 | MIT | https://github.com/facebook/react-native |
+| ReactNativeDependencies | 0.88.2 | MIT wrapper; component licenses below | https://github.com/facebook/react-native |
 | Boost | 1.84.0 | BSL-1.0 | https://www.boost.org/LICENSE_1_0.txt |
 | DoubleConversion | 1.1.6 | BSD-3-Clause | https://github.com/google/double-conversion/blob/v1.1.6/LICENSE |
 | fast_float | 8.0.0 | MIT | https://github.com/fastfloat/fast_float |
 | fmt | 12.1.0 | MIT | https://github.com/fmtlib/fmt |
 | glog | 0.3.5 | BSD-3-Clause | https://github.com/google/glog |
-| Hermes | 260318099.0.4 | MIT | https://github.com/facebook/hermes |
+| Hermes | 260318099.0.5 | MIT | https://github.com/facebook/hermes |
 | RCT-Folly | 2024.11.18.00 | Apache-2.0 | https://github.com/facebook/folly |
 | SocketRocket | 0.7.1 | BSD-3-Clause | https://github.com/facebookincubator/SocketRocket |
-| Yoga | 0.0.0 pod version, React Native 0.88.0 source | MIT | https://github.com/facebook/yoga |
-| react-native-safe-area-context | 5.10.1 | MIT | https://github.com/appandflow/react-native-safe-area-context |
+| Yoga | 0.0.0 pod version, React Native 0.88.2 source | MIT | https://github.com/facebook/yoga |
+| react-native-safe-area-context | 5.11.1 | MIT | https://github.com/appandflow/react-native-safe-area-context |
 | react-native-video | 6.20.0 | MIT | https://github.com/TheWidlarzGroup/react-native-video |
 
 ## Android runtime dependencies
 
 The React Native Gradle plugin maps the app declarations to
-`com.facebook.react:react-android:0.88.0` and
-`com.facebook.hermes:hermes-android:260318099.0.4`. The app also declares
+`com.facebook.react:react-android:0.88.2` and
+`com.facebook.hermes:hermes-android:260318099.0.5`. The app also declares
 `com.facebook.fresco:animated-gif:3.7.0`, React Native's Fresco version, so GIFs
 animate. `react-native-video` 6.20.0 brings media3 1.8.0 for video playback, with
 its DASH, HLS and SmoothStreaming modules turned off in `android/build.gradle`.
 Hermes is enabled; the optional JSC branch is not part of this inventory.
 
 The table records 119 resolved runtime library components, including transitive
-dependencies. They are what Gradle 9.9.0 resolves for the app's
+dependencies. They are what Gradle 9.9.3 resolves for the app's
 `releaseRuntimeClasspath`, with the app's Kotlin 2.4.21 declaration. The
 coroutines and Kotlin BOMs are dependency metadata, so they are omitted from the
 code attribution table. License names and links come from the resolved upstream POMs;
@@ -600,16 +599,16 @@ This metadata inventory does not claim a built or signed release artifact.
 | com.facebook.fresco:vito-provider | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
 | com.facebook.fresco:vito-renderer | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
 | com.facebook.fresco:vito-source | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.hermes:hermes-android | 260318099.0.4 | [MIT License](https://github.com/facebook/hermes/blob/HEAD/LICENSE) |
+| com.facebook.hermes:hermes-android | 260318099.0.5 | [MIT License](https://github.com/facebook/hermes/blob/HEAD/LICENSE) |
 | com.facebook.infer.annotation:infer-annotation | 0.18.0 | [MIT license](https://github.com/facebook/infer/blob/master/LICENSE) |
-| com.facebook.react:react-android | 0.88.0 | [MIT License](https://github.com/facebook/react-native/blob/HEAD/LICENSE) |
+| com.facebook.react:react-android | 0.88.2 | [MIT License](https://github.com/facebook/react-native/blob/HEAD/LICENSE) |
 | com.facebook.soloader:annotation | 0.12.1 | [Apache-2](https://github.com/facebook/soloader/blob/main/LICENSE) |
 | com.facebook.soloader:nativeloader | 0.12.1 | [Apache-2](https://github.com/facebook/soloader/blob/main/LICENSE) |
 | com.facebook.soloader:soloader | 0.12.1 | [Apache-2](https://github.com/facebook/soloader/blob/main/LICENSE) |
 | com.facebook.yoga:proguard-annotations | 1.19.0 | [MIT License](https://github.com/facebook/yoga/blob/master/LICENSE) |
 | com.google.code.findbugs:jsr305 | 3.0.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| com.google.guava:failureaccess | 1.0.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| com.google.guava:guava | 33.3.1-android | [Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| com.google.guava:failureaccess | 1.0.3 | [Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| com.google.guava:guava | 33.8.0-android | [Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | com.google.guava:listenablefuture | 9999.0-empty-to-avoid-conflict-with-guava | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | com.parse.bolts:bolts-tasks | 1.4.0 | [BSD License](https://github.com/BoltsFramework/Bolts-Android/blob/master/LICENSE) |
 | com.squareup.okhttp3:okhttp-urlconnection | 4.9.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
@@ -626,7 +625,7 @@ This metadata inventory does not claim a built or signed release artifact.
 | org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm | 1.8.1 | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.jetbrains.kotlinx:kotlinx-coroutines-core | 1.8.1 | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.jetbrains:annotations | 23.0.0 | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
-| org.jspecify:jspecify | 1.0.0 | [The Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| org.jspecify:jspecify | 1.0.1 | [The Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 
 <!-- mobile-android:end -->
 
