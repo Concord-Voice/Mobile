@@ -12,70 +12,70 @@
 version: 2
 updates:
   # ─── GitHub Actions ────────────────────────────────────────────────
-  - package-ecosystem: 'github-actions'
-    directory: '/'
+  - package-ecosystem: "github-actions"
+    directory: "/"
     schedule:
-      interval: 'weekly'
-      day: 'tuesday'
-      time: '05:00'
-      timezone: 'Etc/UTC'
+      interval: "weekly"
+      day: "tuesday"
+      time: "05:00"
+      timezone: "Etc/UTC"
     commit-message:
-      prefix: 'chore'
+      prefix: "chore"
     cooldown:
       default-days: 7
     labels:
-      - 'area: deps'
-      - 'area: ci-cd'
+      - "area: deps"
+      - "area: ci-cd"
     groups:
       actions:
-        update-types: ['minor', 'patch']
+        update-types: ["minor", "patch"]
         patterns:
-          - '*'
+          - "*"
 
   # ─── Protected Sonar caller proof ─────────────────────────────────
-  - package-ecosystem: 'gomod'
-    directory: '/tools/sonar-caller-proof'
+  - package-ecosystem: "gomod"
+    directory: "/tools/sonar-caller-proof"
     schedule:
-      interval: 'weekly'
-      day: 'tuesday'
-      time: '05:00'
-      timezone: 'Etc/UTC'
+      interval: "weekly"
+      day: "tuesday"
+      time: "05:00"
+      timezone: "Etc/UTC"
     commit-message:
-      prefix: 'chore'
+      prefix: "chore"
     cooldown:
       default-days: 7
     labels:
-      - 'area: deps'
-      - 'area: ci-cd'
+      - "area: deps"
+      - "area: ci-cd"
     groups:
       go-tooling:
-        update-types: ['minor', 'patch']
+        update-types: ["minor", "patch"]
         patterns:
-          - '*'
+          - "*"
 
   # ─── CI npm tools (license checker + ESLint SARIF formatter) ──────
   # One entry over both directories so their bumps land in one PR.
-  - package-ecosystem: 'npm'
+  - package-ecosystem: "npm"
     directories:
-      - '/.github/tools/license-checker'
-      - '/.github/tools/eslint-formatter'
+      - "/.github/tools/license-checker"
+      - "/.github/tools/eslint-formatter"
     schedule:
-      interval: 'weekly'
-      day: 'tuesday'
-      time: '05:00'
-      timezone: 'Etc/UTC'
+      interval: "weekly"
+      day: "tuesday"
+      time: "05:00"
+      timezone: "Etc/UTC"
     commit-message:
-      prefix: 'chore'
+      prefix: "chore"
     cooldown:
       default-days: 7
     labels:
-      - 'area: deps'
-      - 'area: ci-cd'
+      - "area: deps"
+      - "area: ci-cd"
     groups:
       ci-npm-tools:
-        update-types: ['minor', 'patch']
+        update-types: ["minor", "patch"]
         patterns:
-          - '*'
+          - "*"
 
   # ─── Mobile Client (React Native) ──────────────────────────────────
   # The app lives at the repo root, so this block covers "/". No `area:`
@@ -85,19 +85,19 @@ updates:
   # EXACTLY to each other (react = react-test-renderer, react-native =
   # @react-native/*), so a split bump fails `npm ci`. The security sibling
   # below is required for the same reason.
-  - package-ecosystem: 'npm'
-    directory: '/'
+  - package-ecosystem: "npm"
+    directory: "/"
     schedule:
-      interval: 'weekly'
-      day: 'tuesday'
-      time: '05:00'
-      timezone: 'Etc/UTC'
+      interval: "weekly"
+      day: "tuesday"
+      time: "05:00"
+      timezone: "Etc/UTC"
     commit-message:
-      prefix: 'chore'
+      prefix: "chore"
     cooldown:
       default-days: 7
     labels:
-      - 'area: deps'
+      - "area: deps"
     open-pull-requests-limit: 5
     # Babel 8 is held back: @react-native/babel-preset 0.88 and
     # @react-native/eslint-config need @babel/core 7, so any @babel 8 bump
@@ -105,82 +105,82 @@ updates:
     # moves its Babel preset to Babel 8. Register entry:
     # .github/dependency-pin-exceptions.json.
     ignore:
-      - dependency-name: '@babel/*'
-        update-types: ['version-update:semver-major']
+      - dependency-name: "@babel/*"
+        update-types: ["version-update:semver-major"]
     groups:
       react-native:
         patterns:
-          - 'react'
-          - 'react-test-renderer'
-          - 'react-native'
-          - '@react-native/*'
-          - '@react-native-community/*'
-          - '@types/react'
-          - '@types/react-test-renderer'
+          - "react"
+          - "react-test-renderer"
+          - "react-native"
+          - "@react-native/*"
+          - "@react-native-community/*"
+          - "@types/react"
+          - "@types/react-test-renderer"
       # Everything else: first matching group wins, so the react-native
       # lockstep group above still claims its packages at every level.
       npm-minor-patch:
-        update-types: ['minor', 'patch']
+        update-types: ["minor", "patch"]
         patterns:
-          - '*'
+          - "*"
       react-native-security:
         # Required sibling: a group without `applies-to` is INVISIBLE to
         # security updates.
         applies-to: security-updates
         patterns:
-          - 'react'
-          - 'react-test-renderer'
-          - 'react-native'
-          - '@react-native/*'
-          - '@react-native-community/*'
+          - "react"
+          - "react-test-renderer"
+          - "react-native"
+          - "@react-native/*"
+          - "@react-native-community/*"
     versioning-strategy: increase
 
   # ─── iOS toolchain gems (N: CocoaPods via Bundler) ─────────────────
-  - package-ecosystem: 'bundler'
-    directory: '/'
+  - package-ecosystem: "bundler"
+    directory: "/"
     schedule:
-      interval: 'weekly'
-      day: 'tuesday'
-      time: '05:00'
-      timezone: 'Etc/UTC'
+      interval: "weekly"
+      day: "tuesday"
+      time: "05:00"
+      timezone: "Etc/UTC"
     commit-message:
-      prefix: 'chore'
+      prefix: "chore"
     cooldown:
       default-days: 7
     labels:
-      - 'area: deps'
+      - "area: deps"
     open-pull-requests-limit: 5
     groups:
       ios-gems:
-        update-types: ['minor', 'patch']
+        update-types: ["minor", "patch"]
         patterns:
-          - '*'
+          - "*"
 
   # ─── Android build (N: Gradle plugins and native libraries) ────────
   # /native/ConcordCrypto/android is listed too: android/settings.gradle points
   # :concord-crypto there with projectDir, outside /android, so a scan of
   # /android alone misses its build.gradle (androidx.biometric, junit).
-  - package-ecosystem: 'gradle'
+  - package-ecosystem: "gradle"
     directories:
-      - '/android'
-      - '/native/ConcordCrypto/android'
+      - "/android"
+      - "/native/ConcordCrypto/android"
     schedule:
-      interval: 'weekly'
-      day: 'tuesday'
-      time: '05:00'
-      timezone: 'Etc/UTC'
+      interval: "weekly"
+      day: "tuesday"
+      time: "05:00"
+      timezone: "Etc/UTC"
     commit-message:
-      prefix: 'chore'
+      prefix: "chore"
     cooldown:
       default-days: 7
     labels:
-      - 'area: deps'
+      - "area: deps"
     open-pull-requests-limit: 5
     groups:
       android-gradle:
-        update-types: ['minor', 'patch']
+        update-types: ["minor", "patch"]
         patterns:
-          - '*'
+          - "*"
 
   # ─── Python (pre-commit / workflow tooling) ────────────────────────
   # .github/requirements-pyyaml.txt is consumed by pr-ci.yml,
@@ -189,23 +189,23 @@ updates:
   # carries the cp312-cp314 x86_64 wheel hashes. It appears in the CycloneDX
   # SBOM as the sole pkg:pypi component, so it was the one ecosystem in the
   # SBOM with no dependabot coverage at all.
-  - package-ecosystem: 'pip'
-    directory: '/.github'
+  - package-ecosystem: "pip"
+    directory: "/.github"
     schedule:
-      interval: 'weekly'
-      day: 'tuesday'
-      time: '05:00'
-      timezone: 'Etc/UTC'
+      interval: "weekly"
+      day: "tuesday"
+      time: "05:00"
+      timezone: "Etc/UTC"
     commit-message:
-      prefix: 'chore'
+      prefix: "chore"
     cooldown:
       default-days: 7
     labels:
-      - 'area: deps'
-      - 'area: ci-cd'
+      - "area: deps"
+      - "area: ci-cd"
     open-pull-requests-limit: 5
     groups:
       python-tooling:
-        update-types: ['minor', 'patch']
+        update-types: ["minor", "patch"]
         patterns:
-          - '*'
+          - "*"
