@@ -1,6 +1,6 @@
 name: Scanner baseline
 
-# Restore Alpha's default-branch/periodic CodeQL and Scorecard coverage.
+# Restore default-branch/periodic CodeQL and Scorecard coverage.
 # PR analysis stays in codeql-pr.yml; all scanner installs follow IOC.
 on:
   push:

@@ -5,5 +5,13 @@
   "description": "Pinned license checker used by CI",
   "devDependencies": {
     "license-checker": "25.0.1"
+  },
+  "overrides": {
+    "read-installed@4.0.3": {
+      "read-package-json": {
+        ".": "^7.0.1",
+        "glob": "^14.0.7"
+      }
+    }
   }
 }

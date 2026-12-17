@@ -125,6 +125,7 @@ import csv
 import datetime
 import difflib
 import io
+import json
 import re
 import subprocess
 import sys
@@ -244,6 +245,28 @@ def run(cmd: list[str], cwd: Path) -> str:
 # ---------------------------------------------------------------- collectors
 
 
+def source_repository(workspace: Path, name: str, version: str, reported: str) -> str:
+    """Recover monorepo tree URLs normalized to a clone URL by read-package-json 7."""
+    match = re.fullmatch(r'(https://github[.]com/[\w.-]+/[\w.-]+)[.]git#([\w.-]+)', reported)
+    if not match or not re.fullmatch(r'(?:@[\w-][\w.-]*/)?[\w-][\w.-]*', name):
+        return reported
+    modules = (workspace / "node_modules").resolve()
+    manifest = (modules / name / "package.json").resolve()
+    if not manifest.is_relative_to(modules) or not manifest.is_file():
+        return reported
+    package = json.loads(manifest.read_text(encoding="utf-8"))
+    if package.get("name") != name or package.get("version") != version:
+        return reported
+    repository = package.get("repository")
+    url = repository.get("url") if isinstance(repository, dict) else repository
+    prefix = f"{match[1]}/tree/{match[2]}/"
+    if isinstance(url, str) and url.startswith(prefix):
+        parts = url[len(prefix):].split("/")
+        if all(part not in (".", "..") and re.fullmatch(r'[A-Za-z0-9_@.-]+', part) for part in parts):
+            return url
+    return reported
+
+
 def npm_rows(workspace: str) -> list[str]:
     """Rows for one npm bundle, in license-checker's own CSV order.
 
@@ -288,6 +311,7 @@ def npm_rows(workspace: str) -> list[str]:
         if licence == "UNKNOWN" or licence.startswith("Custom:"):
             unidentified.append(f"{name}@{version} -> {licence!r}")
             continue
+        rec["repository"] = source_repository(ws, name, version, rec.get("repository") or "")
         reject_delimiters(f"{workspace} package {name}@{version}",
                           licence=licence, name=name,
                           repository=rec.get("repository", ""))

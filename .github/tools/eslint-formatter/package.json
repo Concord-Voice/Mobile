@@ -1,1 +1,16 @@
-{"name":"mobile-eslint-formatter","private":true,"version":"1.0.0","dependencies":{"@microsoft/eslint-formatter-sarif":"3.1.0"}}
+{
+  "name": "mobile-eslint-formatter",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@microsoft/eslint-formatter-sarif": "3.1.0"
+  },
+  "overrides": {
+    "file-entry-cache@6.0.1": {
+      "flat-cache": "^4.0.1"
+    },
+    "ajv@6.15.0": {
+      "uri-js": "npm:fast-uri@^3.1.9"
+    }
+  }
+}

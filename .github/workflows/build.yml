@@ -1,8 +1,7 @@
 # Mobile app tests with coverage, for SonarCloud. Called by pr-ci.yml (PR and
 # protected ruleset runs) and sonar-main.yml (daily main analysis).
 #
-# N: Alpha's build.yml has no Mobile lane. This is the Mobile equivalent of its
-# desktop coverage producer. The shared selection and verifier contracts key
+# N: This is the Mobile equivalent of the desktop coverage producer. The shared selection and verifier contracts key
 # app coverage as `desktop`, so the artifact keeps the `desktop-coverage` name
 # (verify-pr-scan-results.py derives `<component>-coverage`), and the job name
 # is the producer prepare-protected-pr-analysis.py expects.
@@ -31,7 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm

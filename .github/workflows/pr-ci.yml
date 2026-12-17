@@ -239,7 +239,7 @@ jobs:
         with:
           filters: ${{ inputs.trusted-source && 'policy/.github/ci/scan-relevance.yml' || '.github/ci/scan-relevance.yml' }}
           predicate-quantifier: some-with-excludes
-      # D: managed firewall routing remains in Concord-Voice/Concord-Voice-Alpha.
+      # D: managed firewall routing is not used in this repository.
       - name: Compose protected scan selection
         id: selection
         env:
@@ -427,7 +427,7 @@ jobs:
                   stream.write(f'{name}={json.dumps(value, separators=(",", ":"))}\n')
           PY
 
-  # N: app checks accepted by Mark on 2026-10-24; Alpha had no Mobile app CI.
+  # N: app checks accepted by Mark on 2026-10-24.
   app-checks:
     name: Mobile tests, lint and typecheck
     needs: [ioc]
@@ -450,7 +450,7 @@ jobs:
         run: |
           guard=$(git show HEAD:scripts/security/reject-package-manager-config.sh)
           bash -c "$guard"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -519,6 +519,14 @@ jobs:
           bash .github/scripts/tests/promote-unreleased-changelog.test.sh
           bash scripts/test-sync-native-version.sh
           node scripts/sync-native-version.mjs --check
+      # Every exact pin and Dependabot ignore: rule needs an entry in
+      # .github/dependency-pin-exceptions.json. The pre-commit hooks check this
+      # only where a contributor installed them; this step enforces it on every PR.
+      - name: Dependency pin-exception register
+        run: |
+          set -euo pipefail
+          bash scripts/security/test-check-pin-exceptions.sh
+          node scripts/security/check-pin-exceptions.mjs .
       # Ported from Desktop's pr-ci with the same rules (#1857). `!cancelled()`
       # keeps it independent of the steps above, so one run reports every
       # failure. The script filters paths itself and fast-exits when nothing

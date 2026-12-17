@@ -19,6 +19,7 @@ export LC_ALL=C
 ALLOWED_PACKAGE_JSON=(
   package.json
   vendor/deepmerge/package.json
+  vendor/glob-compat/package.json
   .github/tools/eslint-formatter/package.json
   .github/tools/license-checker/package.json
 )
