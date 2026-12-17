@@ -12,6 +12,8 @@ import {
   sdkAdb,
   androidObserveFailure,
   iosObserveFailure,
+  awaitVerdict,
+  ProbeFailure,
 } from './run.mjs';
 
 const expected = {
@@ -383,4 +385,58 @@ test('reports only a sanitized category for a failed adb step', () => {
   const other = androidObserveFailure('launch', 'token=abc123 secret path');
   assert.equal(other.androidObserveFailure.category, 'command-failed');
   assert.ok(!JSON.stringify(other).includes('abc123'));
+});
+
+test('awaitVerdict relaunches once after a stuck launch or a missed verdict, then fails', async () => {
+  const opts = {
+    window: 20,
+    relaunches: 1,
+    wait: () => new Promise(r => setTimeout(r, 2)),
+  };
+  const stuck = attempt => {
+    if (attempt === 0) throw new ProbeFailure('platform-command-failed');
+  };
+  assert.equal(await awaitVerdict(stuck, async () => 'ok', opts), 'ok');
+
+  // The first launch's verdict never reaches the log stream; the relaunch's does.
+  let launched;
+  const verdict = await awaitVerdict(
+    async attempt => {
+      launched = attempt;
+    },
+    async () => (launched === 1 ? 'ok' : null),
+    opts,
+  );
+  assert.equal(verdict, 'ok');
+
+  await assert.rejects(
+    awaitVerdict(
+      async () => {},
+      async () => null,
+      opts,
+    ),
+    { message: 'runtime-verdict-timeout' },
+  );
+  await assert.rejects(
+    awaitVerdict(
+      async () => {},
+      async () => null,
+      { ...opts, relaunches: 0 },
+    ),
+    { message: 'runtime-verdict-timeout' },
+  );
+  let calls = 0;
+  await assert.rejects(
+    awaitVerdict(
+      async () => {
+        calls++;
+      },
+      async () => {
+        throw new ProbeFailure('application-exited');
+      },
+      opts,
+    ),
+    { message: 'application-exited' },
+  );
+  assert.equal(calls, 1);
 });
