@@ -262,7 +262,11 @@ supplies no production signing or trusted-install evidence.
 
 The host runners bound simulator boot to 10 minutes, emulator boot to 5 minutes,
 runtime observation to 3 minutes, native XCTest to 10 minutes and each runtime
-build to 20 minutes. Only the isolated XCTest action enables module testability
+build to 20 minutes. On iOS, a simulator whose bootstatus gives up by itself is
+shut down and booted once more, which can double the boot bound. The app is
+terminated and launched once more after a failed launch or no verdict within
+90 seconds, so iOS observation is bounded to about 5.5 minutes. Any other
+failure fails at once. Only the isolated XCTest action enables module testability
 for its Release product copy;
 ordinary Release application builds keep their existing settings. They stop/delete
 only the simulator/emulator, AVD and test key they created. Uploaded artifacts are
