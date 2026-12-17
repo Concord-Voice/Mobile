@@ -647,6 +647,26 @@ test_runner_linter_superci_route_not_allowlisted_fails() {
   expect_linter 1 'missing from allowlist: superci/cpu=16/ram=32'
 }
 
+# queue=protected labels are opaque strings like any other: the test's own
+# allowlist decides. (The real allowlist carries no protected label.)
+test_runner_linter_superci_route_protected_queue_allowlisted_passes() {
+  local tmpdir label='superci/cpu=4/ram=8/queue=protected'
+  tmpdir=$(route_workflow db8dfcc3f94f4b702d5aed6d6d5e8d4ca4a7c663 "$label" \
+    | setup_inline_workflow_repo "$label")
+  trap "rm -rf $tmpdir" RETURN
+  cd "$tmpdir"
+  expect_linter 0
+}
+
+test_runner_linter_superci_route_protected_queue_not_allowlisted_fails() {
+  local tmpdir
+  tmpdir=$(route_workflow db8dfcc3f94f4b702d5aed6d6d5e8d4ca4a7c663 'superci/cpu=4/ram=8/queue=protected' \
+    | setup_inline_workflow_repo "$SUPERCI_LABEL")
+  trap "rm -rf $tmpdir" RETURN
+  cd "$tmpdir"
+  expect_linter 1 'missing from allowlist: superci/cpu=4/ram=8/queue=protected'
+}
+
 test_runner_linter_superci_route_unpinned_fails() {
   local tmpdir
   tmpdir=$(route_workflow v0.25.0 "$SUPERCI_LABEL" | setup_inline_workflow_repo "$SUPERCI_LABEL")
