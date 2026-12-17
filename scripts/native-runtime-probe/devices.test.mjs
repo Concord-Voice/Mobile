@@ -13,8 +13,10 @@ import {
   guestAvdName,
   androidVectorSummary,
   androidVectorDiagnostics,
+  iosBuildPlan,
+  removeNativeTestOutput,
 } from './devices.mjs';
-import { mkdir, mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1066,4 +1068,36 @@ test('reads the current AVD-name property and falls back to the old one', () => 
   assert.equal(guestAvdName('concord_a', ''), 'concord_a');
   assert.equal(guestAvdName('', 'concord_b'), 'concord_b');
   assert.equal(guestAvdName('', ''), '');
+});
+
+test('iOS builds share CI derivedData and keep only build products after native tests', async () => {
+  const local = iosBuildPlan('/out', {});
+  assert.deepEqual(local, {
+    shared: false,
+    nativeDerived: '/out/native-tests-derived',
+    runtimeDerived: '/out/runtime-derived',
+    jobs: '2',
+  });
+  assert.equal(iosBuildPlan('/out', { CONCORD_XCODE_JOBS: '3; rm' }).jobs, '2');
+
+  const root = await mkdtemp(join(tmpdir(), 'ios-derived-'));
+  try {
+    const plan = iosBuildPlan('/out', {
+      CONCORD_IOS_DERIVED_DATA: root,
+      CONCORD_XCODE_JOBS: '3',
+    });
+    assert.equal(plan.nativeDerived, root);
+    assert.equal(plan.runtimeDerived, root);
+    assert.equal(plan.jobs, '3');
+    const app = join(root, 'Build/Products/Release-iphonesimulator/ConcordVoice.app');
+    await mkdir(app, { recursive: true });
+    await mkdir(join(root, 'Logs/Test/run.xcresult'), { recursive: true });
+    await mkdir(join(root, 'stray.xcresult'));
+    await removeNativeTestOutput(plan);
+    await access(app);
+    await assert.rejects(access(join(root, 'Logs')), { code: 'ENOENT' });
+    await assert.rejects(access(join(root, 'stray.xcresult')), { code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
