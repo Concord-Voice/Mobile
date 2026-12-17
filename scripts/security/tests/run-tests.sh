@@ -675,6 +675,15 @@ test_runner_linter_superci_route_unpinned_fails() {
   expect_linter 1 'pinned to a 40-hex SHA'
 }
 
+test_runner_linter_superci_route_unreviewed_sha_fails() {
+  local tmpdir
+  tmpdir=$(route_workflow 0123456789abcdef0123456789abcdef01234567 "$SUPERCI_LABEL" \
+    | setup_inline_workflow_repo "$SUPERCI_LABEL")
+  trap "rm -rf $tmpdir" RETURN
+  cd "$tmpdir"
+  expect_linter 1 'unreviewed SHA'
+}
+
 test_runner_linter_superci_fork_ternary() {
   local tmpdir wf
   # shellcheck disable=SC2016  # literal GitHub expression
@@ -715,6 +724,7 @@ test_runner_linter_superci_bypass_shapes_fail() {
     "SuperCI/cpu=64/ram=256"
     "{group: build-pool}"
     "[self-hosted, \"\${{ matrix.x }}\"]"
+    "ſuperci/cpu=64/ram=256"
   )
   for ro in "${shapes[@]}"; do
     wf=$(printf 'on: push\njobs:\n  b:\n    runs-on: %s\n    steps: [{run: echo}]\n' "$ro")

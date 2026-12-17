@@ -6,8 +6,9 @@
 # every label in it appears in the allowlist. SuperCI labels (superci/...)
 # count as self-hosted. A SuperCI route-job expression
 # (fromJSON(needs.<job>.outputs.runs-on)...) is resolved through the
-# referenced job, which must call the SuperCI route.yml pinned to a 40-hex
-# SHA; every label in its with.jobs block must be allowlisted. Each literal
+# referenced job, which must call the SuperCI route.yml pinned to a reviewed
+# SHA (TRUSTED_ROUTE_SHAS); every label in its with.jobs block must be
+# allowlisted. Non-ASCII runner labels fail. Each literal
 # of a fork-fallback ternary (${{ cond && 'a' || 'b' }}) is checked.
 #
 # Exit codes:
@@ -58,7 +59,14 @@ if not isinstance(doc, dict):
 jobs = doc.get("jobs") or {}
 expr_re = re.compile(r"\$\{\{.*?\}\}")
 # SuperCI route jobs must call the reusable route workflow pinned to a full SHA.
-route_re = re.compile(r"^supercorp-ai/superci/\.github/workflows/route\.yml@[0-9a-f]{40}$")
+route_re = re.compile(r"^supercorp-ai/superci/\.github/workflows/route\.yml@([0-9a-f]{40})$")
+# Reviewed route.yml commits. Any 40-hex pin is not enough: GitHub serves a
+# fork's commit under the parent repository's path, so an unreviewed SHA
+# could carry a route that emits arbitrary labels. Bumping SuperCI means
+# adding its SHA here (this file is CODEOWNERS security-reviewed).
+TRUSTED_ROUTE_SHAS = {
+    "db8dfcc3f94f4b702d5aed6d6d5e8d4ca4a7c663",  # v0.25.0
+}
 # An unresolved expression only warns when it cannot plausibly name a SuperCI
 # or job-output label; anything that could build or relay one fails closed.
 risky_re = re.compile(r"superci|\bneeds\b|\b(?:format|join|fromjson|tojson)\s*\(", re.I)
@@ -71,6 +79,12 @@ route_expr_re = re.compile(
 
 
 def emit(job, payload):
+    # Labels are compared after ASCII lowercasing; non-ASCII text could fold
+    # differently on GitHub's side (e.g. U+017F long s), so it fails closed.
+    if not (isinstance(payload, dict) and payload.get("expr")) and \
+            not json.dumps(payload, ensure_ascii=False).isascii():
+        payload = {"expr": True, "raw": json.dumps(payload, ensure_ascii=False),
+                   "fail": True, "why": "non-ASCII runner label"}
     print(f"{path}\t{job}\t{json.dumps(payload)}")
 
 
@@ -91,8 +105,11 @@ def route_labels(name):
     ref = jobs.get(name)
     if not isinstance(ref, dict):
         return f"needs.{name} is not a job in this workflow"
-    if not route_re.match(str(ref.get("uses", "")).strip()):
+    pin = route_re.match(str(ref.get("uses", "")).strip())
+    if not pin:
         return f"job {name} is not supercorp-ai/superci/.github/workflows/route.yml pinned to a 40-hex SHA"
+    if pin.group(1) not in TRUSTED_ROUTE_SHAS:
+        return f"job {name} pins route.yml to an unreviewed SHA {pin.group(1)}"
     block = (ref.get("with") or {}).get("jobs")
     if isinstance(block, str):
         try:
