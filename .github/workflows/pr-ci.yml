@@ -30,13 +30,9 @@ on:
     types: [opened, synchronize, reopened, edited]
     branches: [main]
 
+# Read-only default. Every job declares the grants it needs.
 permissions:
   contents: read
-  pull-requests: write
-  actions: read
-  checks: read
-  packages: read
-  security-events: write
   # NO `environment: production` on any job — Invariant 2: PR runners cannot
   # resolve production-scoped secrets, so dry-run deploys hit staging only.
 
