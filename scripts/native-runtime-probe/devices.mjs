@@ -7,6 +7,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -145,6 +146,34 @@ export function androidVectorSummary(log) {
   )
     refuse('android-vector-result-incomplete');
   return { tests: 2, vectors: 672, rejecting: 132, passed: true };
+}
+
+// CI shares one derivedData across the workflow build, the native tests and the
+// probe build, so each reuses the last one's products. Unset keeps per-call dirs.
+export function iosBuildPlan(output, env = process.env) {
+  const shared = env.CONCORD_IOS_DERIVED_DATA;
+  const jobs = /^[1-9][0-9]?$/.test(env.CONCORD_XCODE_JOBS ?? '')
+    ? env.CONCORD_XCODE_JOBS
+    : '2';
+  return {
+    shared: Boolean(shared),
+    nativeDerived: shared || join(output, 'native-tests-derived'),
+    runtimeDerived: shared || join(output, 'runtime-derived'),
+    jobs,
+  };
+}
+
+// XCTest writes raw xcresult and log files. A private dir goes entirely; a
+// shared one keeps its build products and loses only those files.
+export async function removeNativeTestOutput(plan) {
+  if (!plan.shared) {
+    await rm(plan.nativeDerived, { recursive: true, force: true });
+    return;
+  }
+  await rm(join(plan.nativeDerived, 'Logs'), { recursive: true, force: true });
+  const entries = await readdir(plan.nativeDerived).catch(() => []);
+  for (const name of entries.filter(entry => entry.endsWith('.xcresult')))
+    await rm(join(plan.nativeDerived, name), { recursive: true, force: true });
 }
 
 export function chooseSimulator(runtimes, types) {
@@ -501,7 +530,8 @@ async function ios(output) {
     if (!list.project?.schemes?.includes(scheme))
       refuse('native-test-scheme-missing');
     stage('ios-native-tests');
-    const nativeDerived = join(output, 'native-tests-derived');
+    const plan = iosBuildPlan(output);
+    const nativeDerived = plan.nativeDerived;
     const recordNativeFailure = async log => {
       const evidence = nativeTestFailure(log);
       await writeFile(
@@ -529,7 +559,7 @@ async function ios(output) {
           '-parallel-testing-enabled',
           'NO',
           '-jobs',
-          '2',
+          plan.jobs,
           'ENABLE_TESTABILITY=YES',
           'test',
         ],
@@ -560,9 +590,9 @@ async function ios(output) {
       console.log(JSON.stringify({ iosVectors: vectorTests }));
     } finally {
       // XCTest owns raw xcresult/log files here; retain only the sanitized test matrix.
-      await rm(nativeDerived, { recursive: true, force: true });
+      await removeNativeTestOutput(plan);
     }
-    const derived = join(output, 'runtime-derived');
+    const derived = plan.runtimeDerived;
     stage('ios-runtime-build');
     await runCommand(
       'xcodebuild',
@@ -580,7 +610,7 @@ async function ios(output) {
         '-derivedDataPath',
         derived,
         '-jobs',
-        '2',
+        plan.jobs,
         'build',
       ],
       {
