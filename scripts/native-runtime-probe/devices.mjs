@@ -30,6 +30,15 @@ const refuse = code => {
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const stage = name => console.log(`Native runtime stage: ${name}`);
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+// CI sets CONCORD_GRADLE_MAX_WORKERS so these builds reuse the daemon the
+// release build left warm. Local runs keep the cold, two-worker build.
+const gradleWorkers = process.env.CONCORD_GRADLE_MAX_WORKERS;
+if (gradleWorkers !== undefined && !/^[1-9]\d?$/.test(gradleWorkers)) {
+  throw new Error('CONCORD_GRADLE_MAX_WORKERS must be an integer from 1 to 99');
+}
+const gradleFlags = gradleWorkers
+  ? [`--max-workers=${gradleWorkers}`]
+  : ['--no-daemon', '--max-workers=2'];
 const passedNative = [
   'Argon2idMatchesDesktopHashWasmOutput',
   'Argon2idRejectsShortSalt',
@@ -886,8 +895,7 @@ async function android(output) {
       './gradlew',
       [
         ':app:assembleRelease',
-        '--no-daemon',
-        '--max-workers=2',
+        ...gradleFlags,
         '-PreactNativeArchitectures=x86_64',
       ],
       {
@@ -911,8 +919,7 @@ async function android(output) {
         'releaseRuntimeClasspath',
         '--dependency',
         'hermes-android',
-        '--no-daemon',
-        '--max-workers=2',
+        ...gradleFlags,
       ],
       { cwd: join(mobile, 'android'), timeout: 180000 },
     );
@@ -999,8 +1006,7 @@ async function android(output) {
       './gradlew',
       [
         ':concord-crypto:assembleDebugAndroidTest',
-        '--no-daemon',
-        '--max-workers=2',
+        ...gradleFlags,
         '-PreactNativeArchitectures=x86_64',
       ],
       { cwd: join(mobile, 'android'), timeout: 1200000 },

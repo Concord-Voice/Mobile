@@ -23,6 +23,28 @@ on:
       - '.github/workflows/mobile-native.yml'
       - '.github/workflows/ioc-scanning.yml'
       - 'scripts/security/**'
+  # Runs on main save the Gradle, CocoaPods and DerivedData caches that every
+  # PR can restore; caches saved by a PR run serve only that PR. Same paths as above.
+  push:
+    branches: [main]
+    paths:
+      - 'App.tsx'
+      - 'index.js'
+      - 'app.json'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'Gemfile'
+      - 'Gemfile.lock'
+      - 'babel.config.js'
+      - 'metro.config.js'
+      - 'src/**'
+      - 'ios/**'
+      - 'android/**'
+      - 'native/**'
+      - 'scripts/native-runtime-probe/**'
+      - '.github/workflows/mobile-native.yml'
+      - '.github/workflows/ioc-scanning.yml'
+      - 'scripts/security/**'
   workflow_dispatch:
 
 permissions:
@@ -30,7 +52,8 @@ permissions:
 
 concurrency:
   group: mobile-native-${{ github.ref }}
-  cancel-in-progress: true
+  # A cancelled main run would save no cache, so only PR runs replace each other.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # ADR-0018: dependency installs must wait for the existing IOC verdict.
@@ -195,6 +218,10 @@ jobs:
     needs: [ioc]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # The hosted runner has 4 vCPUs. The release build and the runtime
+      # probe's builds share one warm Gradle daemon at this worker count.
+      CONCORD_GRADLE_MAX_WORKERS: '4'
     defaults:
       run:
         shell: bash
@@ -227,6 +254,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          # Restores ~/.gradle/caches and the wrapper. The key covers the React
+          # Native Gradle plugin through package-lock.json, since node_modules
+          # isn't installed yet when this step runs.
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle
+            android/gradle.properties
+            android/gradle/wrapper/gradle-wrapper.properties
+            native/ConcordCrypto/android/build.gradle
+            package-lock.json
       - name: Install locked JavaScript dependencies
         run: npm ci
       - name: Supply-chain post-install tripwire
@@ -240,7 +277,7 @@ jobs:
       - name: Build the existing unsigned release target
         working-directory: android
         # The crypto JVM tests run first. armeabi-v7a is built because 32-bit-only phones are supported.
-        run: ./gradlew :concord-crypto:testDebugUnitTest :app:assembleRelease --no-daemon --max-workers=2 -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+        run: ./gradlew :concord-crypto:testDebugUnitTest :app:assembleRelease --max-workers="$CONCORD_GRADLE_MAX_WORKERS" -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
       # `emulator -version` execs qemu-system-x86_64, which links system libraries
       # the launcher does not (libpulse.so.0 among them). In a clean ubuntu:24.04
       # container, these packages supply the version query's host libraries;
