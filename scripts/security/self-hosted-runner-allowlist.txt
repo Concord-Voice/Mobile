@@ -8,4 +8,7 @@
 # CODEOWNERS requires security review on every edit. Include a comment
 # group-heading per runner pool with rationale and onboarding date.
 #
-# (Initially empty — no self-hosted runners in use.)
+# SuperCI pool (self-hosted runners), onboarded 2026-12-17 (#165).
+# Reached only through the SHA-pinned SuperCI route job. android-native's
+# native build needs more than 4 vCPU.
+superci/cpu=8/ram=16/disk=40/queue=docker

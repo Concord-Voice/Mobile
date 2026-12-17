@@ -567,6 +567,158 @@ test_runner_linter_missing_pyyaml_refuses_clean() {
   echo "$output" | grep -q 'refusing to report clean' || { echo "expected refusal line, got: $output" >&2; return 1; }
 }
 
+# SuperCI cases: the workflow comes from stdin, the allowlist from $1.
+SUPERCI_LABEL='superci/cpu=8/ram=16/disk=40/queue=docker'
+setup_inline_workflow_repo() {
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  mkdir -p "$tmpdir/.github/workflows" "$tmpdir/scripts/security"
+  cat > "$tmpdir/.github/workflows/fixture.yml"
+  printf '%s\n' "$1" > "$tmpdir/scripts/security/self-hosted-runner-allowlist.txt"
+  echo "$tmpdir"
+}
+
+# expect_linter <exit code> <grep pattern or empty> — runs the linter in $PWD.
+expect_linter() {
+  local output exit_code=0
+  output=$("$RUNNER_LINTER" 2>&1) || exit_code=$?
+  [[ $exit_code -eq $1 ]] || { echo "expected exit $1, got $exit_code: $output" >&2; return 1; }
+  [[ -z "${2:-}" ]] || echo "$output" | grep -q -- "$2" || { echo "expected '$2' in: $output" >&2; return 1; }
+}
+
+ROUTE_WORKFLOW_TEMPLATE='name: SuperCI route
+on: push
+jobs:
+  superci:
+    uses: supercorp-ai/superci/.github/workflows/route.yml@ROUTE_REF
+    with:
+      jobs: |
+        android-native: ROUTE_LABEL
+        test: { runs-on: ROUTE_LABEL, count: 5 }
+  android-native:
+    needs: superci
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on)['"'"'android-native'"'"'] }}
+    steps:
+      - run: echo ok
+  test:
+    needs: superci
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).test[strategy.job-index] }}
+    steps:
+      - run: echo ok'
+
+route_workflow() {  # <route ref> <label>
+  local wf="${ROUTE_WORKFLOW_TEMPLATE//ROUTE_REF/$1}"
+  printf '%s\n' "${wf//ROUTE_LABEL/$2}"
+}
+
+test_runner_linter_superci_static_allowlisted_passes() {
+  local tmpdir
+  tmpdir=$(printf 'on: push\njobs:\n  b:\n    runs-on: %s\n    steps: [{run: echo}]\n' "$SUPERCI_LABEL" \
+    | setup_inline_workflow_repo "$SUPERCI_LABEL")
+  trap "rm -rf $tmpdir" RETURN
+  cd "$tmpdir"
+  expect_linter 0
+}
+
+test_runner_linter_superci_static_not_allowlisted_fails() {
+  local tmpdir
+  tmpdir=$(printf 'on: push\njobs:\n  b:\n    runs-on: superci/cpu=64/ram=256\n    steps: [{run: echo}]\n' \
+    | setup_inline_workflow_repo "$SUPERCI_LABEL")
+  trap "rm -rf $tmpdir" RETURN
+  cd "$tmpdir"
+  expect_linter 1 'missing from allowlist: superci/cpu=64/ram=256'
+}
+
+test_runner_linter_superci_route_allowlisted_passes() {
+  local tmpdir
+  tmpdir=$(route_workflow db8dfcc3f94f4b702d5aed6d6d5e8d4ca4a7c663 "$SUPERCI_LABEL" \
+    | setup_inline_workflow_repo "$SUPERCI_LABEL")
+  trap "rm -rf $tmpdir" RETURN
+  cd "$tmpdir"
+  expect_linter 0
+}
+
+test_runner_linter_superci_route_not_allowlisted_fails() {
+  local tmpdir
+  tmpdir=$(route_workflow db8dfcc3f94f4b702d5aed6d6d5e8d4ca4a7c663 'superci/cpu=16/ram=32' \
+    | setup_inline_workflow_repo "$SUPERCI_LABEL")
+  trap "rm -rf $tmpdir" RETURN
+  cd "$tmpdir"
+  expect_linter 1 'missing from allowlist: superci/cpu=16/ram=32'
+}
+
+test_runner_linter_superci_route_unpinned_fails() {
+  local tmpdir
+  tmpdir=$(route_workflow v0.25.0 "$SUPERCI_LABEL" | setup_inline_workflow_repo "$SUPERCI_LABEL")
+  trap "rm -rf $tmpdir" RETURN
+  cd "$tmpdir"
+  expect_linter 1 'pinned to a 40-hex SHA'
+}
+
+test_runner_linter_superci_fork_ternary() {
+  local tmpdir wf
+  # shellcheck disable=SC2016  # literal GitHub expression
+  wf='on: pull_request
+jobs:
+  b:
+    runs-on: ${{ github.event.pull_request.head.repo.fork && '"'"'ubuntu-24.04'"'"' || '"'"'LABEL'"'"' }}
+    steps: [{run: echo}]'
+  tmpdir=$(printf '%s\n' "${wf//LABEL/$SUPERCI_LABEL}" | setup_inline_workflow_repo "$SUPERCI_LABEL")
+  trap "rm -rf $tmpdir" RETURN
+  cd "$tmpdir"
+  expect_linter 0 || return 1
+  : > scripts/security/self-hosted-runner-allowlist.txt
+  expect_linter 1 "missing from allowlist: $SUPERCI_LABEL"
+}
+
+test_runner_linter_superci_unresolved_expression_fails() {
+  local tmpdir
+  # shellcheck disable=SC2016  # literal GitHub expression
+  tmpdir=$(printf 'on: push\njobs:\n  b:\n    runs-on: ${{ inputs.superci-runner }}\n    steps: [{run: echo}]\n' \
+    | setup_inline_workflow_repo "$SUPERCI_LABEL")
+  trap "rm -rf $tmpdir" RETURN
+  cd "$tmpdir"
+  expect_linter 1 'SuperCI runs-on expression is unresolved'
+}
+
+test_runner_linter_superci_bypass_shapes_fail() {
+  # Each runs-on shape below could land on a non-allowlisted self-hosted pool.
+  local tmpdir ro wf
+  # shellcheck disable=SC2016  # literal GitHub expressions
+  local shapes=(
+    "\${{ null }}superci/cpu=64/ram=256\${{ false && '' || '' }}"
+    "\${{ fromJSON(needs['route'].outputs['runs-on'])['build'] }}"
+    "\${{ format('super{0}', 'ci/cpu=64') }}"
+    "\${{ 'super' }}ci/cpu=64"
+    "\${{ needs.pick.outputs.label }}"
+    "[Self-Hosted, linux]"
+    "SuperCI/cpu=64/ram=256"
+    "{group: build-pool}"
+    "[self-hosted, \"\${{ matrix.x }}\"]"
+  )
+  for ro in "${shapes[@]}"; do
+    wf=$(printf 'on: push\njobs:\n  b:\n    runs-on: %s\n    steps: [{run: echo}]\n' "$ro")
+    tmpdir=$(printf '%s\n' "$wf" | setup_inline_workflow_repo "$SUPERCI_LABEL")
+    ( cd "$tmpdir" && expect_linter 1 ) || { echo "shape not blocked: $ro" >&2; rm -rf "$tmpdir"; return 1; }
+    rm -rf "$tmpdir"
+  done
+  # A route job whose with.jobs label is an expression must fail too.
+  wf=$(route_workflow db8dfcc3f94f4b702d5aed6d6d5e8d4ca4a7c663 "$SUPERCI_LABEL" \
+    | sed '/count: 5/d; s|android-native: superci/.*|android-native: ${{ inputs.label }}|')
+  tmpdir=$(printf '%s\n' "$wf" | setup_inline_workflow_repo "$SUPERCI_LABEL")
+  ( cd "$tmpdir" && expect_linter 1 'expression in a with.jobs' ) || { rm -rf "$tmpdir"; return 1; }
+  rm -rf "$tmpdir"
+}
+
+test_runner_linter_superci_allowlist_case_insensitive() {
+  local tmpdir
+  tmpdir=$(printf 'on: push\njobs:\n  b:\n    runs-on: SUPERCI/CPU=8/RAM=16/DISK=40/QUEUE=DOCKER\n    steps: [{run: echo}]\n' \
+    | setup_inline_workflow_repo "$SUPERCI_LABEL")
+  trap "rm -rf $tmpdir" RETURN
+  cd "$tmpdir"
+  expect_linter 0
+}
+
 test_regenerate_produces_sorted_deduped_list() {
   local tmpdir
   tmpdir=$(mktemp -d)
