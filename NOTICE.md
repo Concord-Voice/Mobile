@@ -385,8 +385,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | safe-buffer | 5.2.1 | MIT | https://github.com/feross/safe-buffer |
 | safer-buffer | 2.1.2 | MIT | https://github.com/ChALkeR/safer-buffer |
 | scheduler | 0.28.0 | MIT | https://github.com/react/react |
-| semver | 6.3.1 | ISC | https://github.com/npm/node-semver |
-| semver | 7.8.5 | ISC | https://github.com/npm/node-semver |
+| semver | 6.3.2 | ISC | https://github.com/npm/node-semver |
 | semver | 7.8.6 | ISC | https://github.com/npm/node-semver |
 | send | 0.19.2 | MIT | https://github.com/pillarjs/send |
 | serialize-error | 2.1.0 | MIT | https://github.com/sindresorhus/serialize-error |
