@@ -469,6 +469,42 @@ async function artifacts(platform, app, expected) {
   };
 }
 
+// Launches the app and polls for its verdict for `window` ms. The app logs its verdict
+// once, so a verdict missed by a late log stream never comes back, and a stuck
+// simctl launch never ends on its own: up to `relaunches` more launches follow either.
+export async function awaitVerdict(
+  launch,
+  check,
+  {
+    window,
+    relaunches = 0,
+    wait = () => new Promise(resolveWait => setTimeout(resolveWait, 1000)),
+  },
+) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await launch(attempt);
+      const deadline = Date.now() + window;
+      while (Date.now() < deadline) {
+        const result = await check();
+        if (result) return result;
+        await wait();
+      }
+      refuse('runtime-verdict-timeout');
+    } catch (error) {
+      const retryable =
+        error instanceof ProbeFailure &&
+        ['platform-command-failed', 'runtime-verdict-timeout'].includes(
+          error.message,
+        );
+      if (!retryable || attempt >= relaunches) throw error;
+      console.log(
+        JSON.stringify({ relaunch: attempt + 1, after: error.message }),
+      );
+    }
+  }
+}
+
 export async function observe(
   platform,
   device,
@@ -482,7 +518,7 @@ export async function observe(
     refuse('invalid-manifest');
   const binding = await artifacts(platform, app, expected);
   const bundleId = 'com.concordvoice.mobile';
-  let pid, logs, alive;
+  let pid, logs, alive, launch;
   let collector;
   let primary;
   try {
@@ -513,14 +549,24 @@ export async function observe(
       // Allow the live consumer to start before the app. Only a matching positive report can pass.
       await new Promise(resolveReady => setTimeout(resolveReady, 1000));
       collector.read();
-      // A cold Release launch on a slow hosted runner can outlast the 15 s default,
-      // which surfaced as platform-command-failed about 37 s into this stage.
-      const launched = await runCommand(
-        'xcrun',
-        ['simctl', 'launch', device, bundleId],
-        { timeout: 60000, onFailure: reportFailure('launch') },
-      );
-      pid = Number(launched.match(/com\.concordvoice\.mobile:\s*(\d+)/)?.[1]);
+      launch = async attempt => {
+        // Stop whatever a stuck or silent earlier launch left running.
+        if (attempt)
+          await runCommand('xcrun', [
+            'simctl',
+            'terminate',
+            device,
+            bundleId,
+          ]).catch(() => {});
+        // A cold Release launch on a slow hosted runner can outlast the 15 s default,
+        // which surfaced as platform-command-failed about 37 s into this stage.
+        const launched = await runCommand(
+          'xcrun',
+          ['simctl', 'launch', device, bundleId],
+          { timeout: 60000, onFailure: reportFailure('launch') },
+        );
+        pid = Number(launched.match(/com\.concordvoice\.mobile:\s*(\d+)/)?.[1]);
+      };
       logs = async () => collector.read();
       alive = async () => {
         try {
@@ -633,33 +679,39 @@ export async function observe(
           '*:S',
         ]);
       alive = async () => (await pidOf()) === pid;
+      launch = async () => {};
     }
-    if (!Number.isSafeInteger(pid) || pid <= 0)
-      refuse('application-not-running');
-    const deadline = Date.now() + 180000;
-    while (Date.now() < deadline) {
-      if (!(await alive())) refuse('application-exited');
-      const result = extractVerdict(await logs(), expected, pid);
-      if (result) {
+    // In 20 passing iOS runs (Dec 2026) the whole observe stage, install included, took
+    // 21 to 57 s, so a 90 s window per launch still leaves a wide margin.
+    // On a contended hosted runner the launch can hang with no output, or the log
+    // stream can attach after the one-shot verdict: one relaunch recovers both.
+    const result = await awaitVerdict(
+      launch,
+      async () => {
+        if (!Number.isSafeInteger(pid) || pid <= 0)
+          refuse('application-not-running');
         if (!(await alive())) refuse('application-exited');
-        const report = {
-          ...result,
-          pid,
-          checkoutCommit: expected.checkoutCommit,
-          runId: expected.runId,
-          ...binding,
-          platformEvidence,
-        };
-        await writeFile(output, JSON.stringify(report, null, 2) + '\n', {
-          mode: 0o600,
-          flag: 'wx',
-        });
-        console.log(JSON.stringify(report));
-        return;
-      }
-      await new Promise(resolveWait => setTimeout(resolveWait, 1000));
-    }
-    refuse('runtime-verdict-timeout');
+        const found = extractVerdict(await logs(), expected, pid);
+        if (found && !(await alive())) refuse('application-exited');
+        return found;
+      },
+      platform === 'ios'
+        ? { window: 90000, relaunches: 1 }
+        : { window: 180000 },
+    );
+    const report = {
+      ...result,
+      pid,
+      checkoutCommit: expected.checkoutCommit,
+      runId: expected.runId,
+      ...binding,
+      platformEvidence,
+    };
+    await writeFile(output, JSON.stringify(report, null, 2) + '\n', {
+      mode: 0o600,
+      flag: 'wx',
+    });
+    console.log(JSON.stringify(report));
   } catch (error) {
     primary = error;
     throw error;

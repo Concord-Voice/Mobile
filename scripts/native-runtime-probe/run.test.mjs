@@ -12,6 +12,8 @@ import {
   sdkAdb,
   androidObserveFailure,
   iosObserveFailure,
+  awaitVerdict,
+  ProbeFailure,
 } from './run.mjs';
 
 const expected = {
@@ -384,3 +386,96 @@ test('reports only a sanitized category for a failed adb step', () => {
   assert.equal(other.androidObserveFailure.category, 'command-failed');
   assert.ok(!JSON.stringify(other).includes('abc123'));
 });
+
+test(
+  'awaitVerdict relaunches once after a stuck launch or a missed verdict, then fails',
+  { timeout: 5000 },
+  async () => {
+    const opts = {
+      window: 20,
+      relaunches: 1,
+      wait: () => new Promise(r => setTimeout(r, 2)),
+    };
+    const stuck = attempt => {
+      if (attempt === 0) throw new ProbeFailure('platform-command-failed');
+    };
+    assert.equal(await awaitVerdict(stuck, async () => 'ok', opts), 'ok');
+
+    // The first launch's verdict never reaches the log stream; the relaunch's does.
+    let launched;
+    const verdict = await awaitVerdict(
+      async attempt => {
+        launched = attempt;
+      },
+      async () => (launched === 1 ? 'ok' : null),
+      opts,
+    );
+    assert.equal(verdict, 'ok');
+
+    // Exactly one relaunch, never more; none when relaunches is 0.
+    for (const [relaunches, expected] of [
+      [1, [0, 1]],
+      [0, [0]],
+    ]) {
+      const attempts = [];
+      await assert.rejects(
+        awaitVerdict(
+          async attempt => {
+            attempts.push(attempt);
+          },
+          async () => null,
+          { ...opts, relaunches },
+        ),
+        { message: 'runtime-verdict-timeout' },
+      );
+      assert.deepEqual(attempts, expected);
+    }
+    // Two stuck launches fail with the launch failure, not a timeout.
+    const stuckTwice = [];
+    await assert.rejects(
+      awaitVerdict(
+        async attempt => {
+          stuckTwice.push(attempt);
+          throw new ProbeFailure('platform-command-failed');
+        },
+        async () => 'ok',
+        opts,
+      ),
+      { message: 'platform-command-failed' },
+    );
+    assert.deepEqual(stuckTwice, [0, 1]);
+    // Only the two listed codes are retried, whether launch or check raises the failure.
+    for (const failure of [
+      new ProbeFailure('application-not-running'),
+      new Error('unexpected'),
+    ]) {
+      let launches = 0;
+      await assert.rejects(
+        awaitVerdict(
+          async () => {
+            launches++;
+            throw failure;
+          },
+          async () => 'ok',
+          opts,
+        ),
+        failure,
+      );
+      assert.equal(launches, 1);
+    }
+    let calls = 0;
+    await assert.rejects(
+      awaitVerdict(
+        async () => {
+          calls++;
+        },
+        async () => {
+          throw new ProbeFailure('application-exited');
+        },
+        opts,
+      ),
+      { message: 'application-exited' },
+    );
+    assert.equal(calls, 1);
+  },
+);
