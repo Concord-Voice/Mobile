@@ -20,9 +20,9 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.16",
-    "@babel/preset-env": "^7.25.3",
-    "@babel/runtime": "^7.29.16",
+    "@babel/core": "^7.29.17",
+    "@babel/preset-env": "^7.29.17",
+    "@babel/runtime": "^7.29.17",
     "@react-native-community/cli": "21.1.2",
     "@react-native-community/cli-platform-android": "21.1.2",
     "@react-native-community/cli-platform-ios": "21.1.2",
@@ -39,7 +39,7 @@
     "glob": "file:./vendor/glob-compat",
     "glob-modern": "npm:glob@^14.0.7",
     "jest": "^29.6.3",
-    "prettier": "3.10.1",
+    "prettier": "3.10.2",
     "react-test-renderer": "19.3.1",
     "typescript": "^6.0.3"
   },
