@@ -198,6 +198,30 @@
       "authority": "Mobile#140 (closed: Babel 8 blocked by React Native)",
       "recorded": "2026-12-10",
       "review_by": "2027-03-10"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "gradle",
+      "workspace": "android",
+      "package": "com.facebook.fresco:*",
+      "pinned": "3.7.0",
+      "available": "3.10.0",
+      "reason": "The app declares com.facebook.fresco:animated-gif at React Native's Fresco version (react-native/gradle/libs.versions.toml, 3.7.0 in React Native 0.88). Fresco 3.10.0 raises minSdk to 23 and changes the ImagePipeline ABI. Lift with the React Native upgrade that moves its Fresco version.",
+      "authority": "Mobile#175 (Fresco reverted to React Native's version)",
+      "recorded": "2026-12-21",
+      "review_by": "2027-03-21"
+    },
+    {
+      "kind": "held-back",
+      "ecosystem": "gradle",
+      "workspace": "native/ConcordCrypto/android",
+      "package": "com.facebook.fresco:*",
+      "pinned": "3.7.0",
+      "available": "3.10.0",
+      "reason": "The app declares com.facebook.fresco:animated-gif at React Native's Fresco version (react-native/gradle/libs.versions.toml, 3.7.0 in React Native 0.88). Fresco 3.10.0 raises minSdk to 23 and changes the ImagePipeline ABI. Lift with the React Native upgrade that moves its Fresco version.",
+      "authority": "Mobile#175 (Fresco reverted to React Native's version)",
+      "recorded": "2026-12-21",
+      "review_by": "2027-03-21"
     }
   ]
 }
