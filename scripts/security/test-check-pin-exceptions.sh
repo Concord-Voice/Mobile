@@ -251,7 +251,7 @@ D=$(mkroot heldignore "$ONE_HELD" "$IGN_APP")
 run "a held-back entry does satisfy an ignore rule"      "$D" 0 "accounted for"
 
 # ── 13. Tool manifests must be read as well as the root app.
-# P: retain Alpha #3292 scope-drift coverage using Mobile's formatter workspace.
+# P: cover scope drift into tool manifests using Mobile's formatter workspace.
 TOOL_WS='.github/tools/eslint-formatter'
 D=$(mkroot workerpin "$EMPTY_REG" "$NO_IGNORES")
 mkdir -p "$D/$TOOL_WS"
