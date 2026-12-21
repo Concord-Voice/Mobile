@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Use Alpha's locked npm license reader for the standalone app's NOTICE table."""
+"""Use the repository's locked npm license reader for the standalone app's NOTICE table."""
 import argparse
 import importlib.util
 from pathlib import Path
