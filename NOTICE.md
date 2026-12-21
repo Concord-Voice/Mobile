@@ -493,8 +493,8 @@ animate. `react-native-video` 6.20.0 brings media3 1.8.0 for video playback, wit
 its DASH, HLS and SmoothStreaming modules turned off in `android/build.gradle`.
 Hermes is enabled; the optional JSC branch is not part of this inventory.
 
-The table records 119 resolved runtime library components, including transitive
-dependencies. They are what Gradle 9.9.3 resolves for the app's
+The table records 125 resolved runtime library components, including transitive
+dependencies. They are what Gradle 9.9.4 resolves for the app's
 `releaseRuntimeClasspath`, with the app's Kotlin 2.4.21 declaration. The
 coroutines and Kotlin BOMs are dependency metadata, so they are omitted from the
 code attribution table. License names and links come from the resolved upstream POMs;
@@ -516,7 +516,7 @@ This metadata inventory does not claim a built or signed release artifact.
 | androidx.arch.core:core-common | 2.2.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.arch.core:core-runtime | 2.2.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.autofill:autofill | 1.3.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.biometric:biometric | 1.1.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.biometric:biometric | 1.4.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.collection:collection-jvm | 1.4.4 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.collection:collection | 1.4.4 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.concurrent:concurrent-futures | 1.1.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
@@ -529,17 +529,23 @@ This metadata inventory does not claim a built or signed release artifact.
 | androidx.emoji2:emoji2-views-helper | 1.3.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.emoji2:emoji2 | 1.3.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.exifinterface:exifinterface | 1.3.6 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.fragment:fragment | 1.5.4 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.fragment:fragment | 1.6.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.interpolator:interpolator | 1.0.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.lifecycle:lifecycle-common | 2.6.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.lifecycle:lifecycle-livedata-core | 2.6.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.lifecycle:lifecycle-livedata | 2.6.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.lifecycle:lifecycle-process | 2.6.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.lifecycle:lifecycle-runtime-ktx | 2.6.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.lifecycle:lifecycle-runtime | 2.6.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.lifecycle:lifecycle-viewmodel-ktx | 2.6.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.lifecycle:lifecycle-viewmodel-savedstate | 2.6.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.lifecycle:lifecycle-viewmodel | 2.6.2 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-common-java8 | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-common-jvm | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-common | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-livedata-core-ktx | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-livedata-core | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-livedata | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-process | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-runtime-android | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-runtime-ktx-android | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-runtime-ktx | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-runtime | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-viewmodel-android | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-viewmodel-ktx | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-viewmodel-savedstate | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.lifecycle:lifecycle-viewmodel | 2.8.7 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.loader:loader | 1.0.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.media3:media3-common | 1.8.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.media3:media3-container | 1.8.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
@@ -625,7 +631,6 @@ This metadata inventory does not claim a built or signed release artifact.
 | org.jetbrains.kotlinx:kotlinx-coroutines-core | 1.8.1 | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.jetbrains:annotations | 23.0.0 | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.jspecify:jspecify | 1.0.1 | [The Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-
 <!-- mobile-android:end -->
 
 React Native's Android native sources also incorporate the following components,

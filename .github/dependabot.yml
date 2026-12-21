@@ -181,6 +181,10 @@ updates:
         update-types: ["minor", "patch"]
         patterns:
           - "*"
+    ignore:
+      # Fresco stays at React Native's version (react-native/gradle/libs.versions.toml)
+      # and moves with a react-native bump, never on its own.
+      - dependency-name: "com.facebook.fresco:*"
 
   # ─── Python (pre-commit / workflow tooling) ────────────────────────
   # .github/requirements-pyyaml.txt is consumed by pr-ci.yml,
