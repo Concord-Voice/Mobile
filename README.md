@@ -57,7 +57,7 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   Android tests both check against it.
 - `src/ConcordCrypto.ts`: the typed JS bridge to that module.
 - `native/ConcordCrypto/Sources/ConcordAttest*.swift` and `src/ConcordAttest.ts`:
-  Apple App Attest for the control plane's client attestation (Alpha ADR-0010 D17).
+  Apple App Attest for the control plane's client attestation.
   The key stays in the Secure Enclave; its id is kept in a device-only Keychain item.
   `ConcordApi` attests only when the server refuses a request with
   `ATTESTATION_MISSING`, `EXPIRED` or `INVALID`: it asserts with the stored key, makes
@@ -320,9 +320,10 @@ no entry there, so the check does not depend on local pre-commit hooks.
 - WebAuthn (passkey) MFA.
 - Store-release CI.
 
-Scanner workflows are ported from Alpha. The IOC-gated app checks run `npm ci`,
-`npm test`, `npm run lint` and `npm run typecheck` on pull requests. This new CI
-job was accepted on 2026-10-24; Alpha had no Mobile app-level CI.
+Scanner workflows are shared with the server repositories. The IOC-gated app
+checks run `npm ci`, `npm test`, `npm run lint` and `npm run typecheck` on pull
+requests. This CI job was accepted on 2026-10-24; before it, Mobile had no
+app-level CI.
 Before `npm ci`, app checks and both native jobs run
 `scripts/security/reject-package-manager-config.sh`, which fails on any tracked
 `.npmrc` or `.yarnrc`, `npm-shrinkwrap.json`, `node_modules` path, symlink or

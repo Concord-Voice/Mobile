@@ -35,7 +35,7 @@ COMPONENTS = {
     "media_plane": ("media-plane-coverage", "lcov.info", "services/media-plane/coverage/lcov.info", "services/media-plane"),
     "admin": ("admin-coverage", "lcov.info", "client/admin/coverage/lcov.info", "client/admin"),
 }
-# Mobile has no concord-bridge component; Alpha's bridge coverage stays there.
+# Mobile has no concord-bridge component, so no bridge coverage is collected.
 REPORT_PATHS = {spec[2] for spec in COMPONENTS.values()}
 SOURCE_DIRS = ("src/", "__tests__/")
 SELECTION_KEYS = {"codeql_actions", "codeql_go", "codeql_js", "eslint", "govulncheck", "osv",
