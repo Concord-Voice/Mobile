@@ -16,8 +16,8 @@
 #      on a workflow-shaped file, breaking the custom-rules scan on every PR.
 #   2. It MUST stay under `.semgrep/tests/`, which .semgrepignore excludes.
 #      That exclusion is what keeps the deliberately-mutable refs below out of
-#      the repo-wide community scan and therefore out of the Alpha Code
-#      Scanning Gate — the #2399 failure mode. The canary step still reaches
+#      the repo-wide community scan and therefore out of the Mobile Code
+#      Scanning Gate ruleset, where they would otherwise fail every PR. The canary step still reaches
 #      them because .semgrepignore suppresses directory walks, not explicitly
 #      named file paths.
 name: action-ref-canary

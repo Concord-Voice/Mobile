@@ -720,8 +720,8 @@ out=$(node "$LINT" --dir "$D" --update-baseline 2>&1); got=$?
 assert "baselines the still-required nested containment" "$got" 0 "$out" "wrote 1 accepted"
 run_stale_strict "does not expire containment while one optional parent still needs it" "$D" 0 "1 baselined"
 
-# Alpha's configured-command coverage (pre-commit, Worker CI and build floor
-# commands) is dropped: Mobile carries none of those configs.
+# No configured-command cases (pre-commit, Worker CI and build floor
+# commands): Mobile carries none of those configs.
 
 echo
 echo "override-range-lint tests: $pass passed, $fail failed"
