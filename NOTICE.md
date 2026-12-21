@@ -7,7 +7,7 @@ The final section lists separately credited development tools.
 
 ## JavaScript dependencies
 
-Generated from the installed production graph using Alpha's pinned license-checker.
+Generated from the installed production graph using the repository's pinned license-checker.
 Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 
 <!-- mobile-npm:start -->
