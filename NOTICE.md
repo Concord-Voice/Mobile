@@ -16,8 +16,8 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | --- | --- | --- | --- |
 | @babel/code-frame | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/compat-data | 7.29.17 | MIT | https://github.com/babel/babel |
-| @babel/core | 7.29.17 | MIT | https://github.com/babel/babel |
-| @babel/generator | 7.29.17 | MIT | https://github.com/babel/babel |
+| @babel/core | 7.29.19 | MIT | https://github.com/babel/babel |
+| @babel/generator | 7.29.19 | MIT | https://github.com/babel/babel |
 | @babel/helper-annotate-as-pure | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/helper-compilation-targets | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/helper-create-class-features-plugin | 7.29.18 | MIT | https://github.com/babel/babel |
@@ -36,8 +36,8 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @babel/helper-validator-identifier | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/helper-validator-option | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/helper-wrap-function | 7.29.18 | MIT | https://github.com/babel/babel |
-| @babel/helpers | 7.29.17 | MIT | https://github.com/babel/babel |
-| @babel/parser | 7.29.18 | MIT | https://github.com/babel/babel |
+| @babel/helpers | 7.29.19 | MIT | https://github.com/babel/babel |
+| @babel/parser | 7.29.19 | MIT | https://github.com/babel/babel |
 | @babel/plugin-proposal-export-default-from | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-syntax-dynamic-import | 7.8.3 | MIT | https://github.com/babel/babel/tree/master/packages/babel-plugin-syntax-dynamic-import |
 | @babel/plugin-syntax-export-default-from | 7.29.7 | MIT | https://github.com/babel/babel |
@@ -69,7 +69,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @babel/plugin-transform-runtime | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-typescript | 7.29.9 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-unicode-regex | 7.29.17 | MIT | https://github.com/babel/babel |
-| @babel/runtime | 7.29.17 | MIT | https://github.com/babel/babel |
+| @babel/runtime | 7.29.19 | MIT | https://github.com/babel/babel |
 | @babel/template | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/traverse | 7.29.18 | MIT | https://github.com/babel/babel |
 | @babel/types | 7.29.18 | MIT | https://github.com/babel/babel |
