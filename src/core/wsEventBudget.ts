@@ -108,7 +108,7 @@ export class WsRateLimitedError extends Error {
   }
 }
 
-// RN 0.88 installs this native monotonic clock, but its globals omit the type.
+// React Native installs this native monotonic clock, but its globals omit the type.
 // Keep the assertion local instead of adding DOM globals or a wall-clock fallback.
 const monotonicNow = () =>
   (

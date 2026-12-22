@@ -160,22 +160,15 @@ npm run ios                                         # or: npm run android
 
 `bundle install` needs Ruby 3.2 or newer, so install one with Homebrew or rbenv first; macOS's system Ruby 2.6 is too old.
 
-`npm ci` also applies a bounded Android build compatibility patch: React Native
-0.88.2's included Gradle build selects Kotlin 2.2.0, which cannot read Gradle
-9.9.4's embedded Kotlin 2.4 metadata. The postinstall script requires the exact
-RN/plugin versions and catalog bytes, changes only the Kotlin selection to
-2.4.21, and refuses unexpected dependency changes. The app uses the same Kotlin
-version. Gradle stays at 9.9.4 with its official distribution checksum: reverting
-to the template's 9.4.1 would restore vulnerabilities
+React Native 0.89's included Gradle build selects Kotlin 2.3.21, which can read
+Gradle 9.9.4's embedded Kotlin 2.4 metadata, so the earlier Kotlin patch is gone.
+The app uses the same Kotlin version. Keep Gradle at 9.9.4 or later with its
+official distribution checksum: the template's older Gradle would restore vulnerabilities
 [GHSA-j5m7-59rp-24f5](https://github.com/gradle/gradle/security/advisories/GHSA-j5m7-59rp-24f5),
 [GHSA-xwqc-3h47-hg64](https://github.com/gradle/gradle/security/advisories/GHSA-xwqc-3h47-hg64)
 and [GHSA-mvvg-497x-hmj8](https://github.com/gradle/gradle/security/advisories/GHSA-mvvg-497x-hmj8).
-Reassess this patch on each RN upgrade; remove it when the upstream included
-build reads the secure wrapper's metadata and the settings-plugin compilation
-and full Android build pass without it. The metadata compatibility regression
-test alone does not establish native build or runtime compatibility.
-
-The secret-scan baseline records the two public Gradle-plugin catalog SHA-256 pins as audited false positives. Both are reproduced from the pristine catalog fixture and its Kotlin-only replacement; detector rules and filters remain unchanged.
+Before you raise Gradle, check that React Native's Kotlin can read the metadata
+in the new version. `android-toolchain.test.mjs` compares the two.
 
 The repository refuses keystore files, so Android debug builds need a local one:
 
@@ -197,7 +190,7 @@ accounts can unlock; a legacy key-derivation account is refused with a distinct 
 ### Native validation
 
 Use Node 22.13 or later in the 22.x line, Node 24.3 or later in the 24.x
-line, or Node 26 or later, as required by React Native 0.88.
+line, or Node 26 or later, as required by React Native 0.89.
 
 After a React Native upgrade, run `bundle exec pod install` on macOS and commit
 the generated `ios/Podfile.lock` before merging. Validate iOS and Android builds
@@ -238,7 +231,7 @@ runner also checks the committed nonmedia vector corpus on both platforms. These
 exercise the crypto implementations. They do not exercise physical-device biometrics or the chat UI.
 
 Android uses a checked API 36 Google APIs x86_64 revision 7 image. Compile SDK 37
-and target SDK 36 stay unchanged; the guest is not Android 37 runtime evidence.
+and target SDK 36 are set in `android/build.gradle`; the guest is not Android 37 runtime evidence.
 Hardware mode requires read/write access to `/dev/kvm`. The hosted runner exposes
 the device without granting the runner user access, so the workflow adds a udev
 rule on that disposable runner before the probe. The probe itself never changes
