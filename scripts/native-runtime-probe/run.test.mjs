@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import test from 'node:test';
 import {
   validateVerdict,
@@ -13,6 +16,7 @@ import {
   androidObserveFailure,
   iosObserveFailure,
   awaitVerdict,
+  observe,
   ProbeFailure,
 } from './run.mjs';
 
@@ -477,5 +481,79 @@ test(
       { message: 'application-exited' },
     );
     assert.equal(calls, 1);
+  },
+);
+
+test(
+  'iOS observe survives a first simctl launch that hangs until its timeout',
+  { timeout: 30000 },
+  async () => {
+    const owned = await mkdtemp(join(tmpdir(), 'native-ios-observe-'));
+    const path = process.env.PATH;
+    try {
+      const app = join(owned, 'ConcordVoice.app');
+      const framework = join(app, 'Frameworks/hermesvm.framework');
+      const bin = join(owned, 'bin');
+      const calls = join(owned, 'calls');
+      const manifest = join(owned, 'manifest.json');
+      const output = join(owned, 'runtime.json');
+      await mkdir(framework, { recursive: true });
+      await mkdir(bin);
+      const bytes = Buffer.alloc(12);
+      bytes.writeBigUInt64LE(0x1f1903c103bc1fc6n);
+      bytes.writeUInt32LE(expected.hbcVersion, 8);
+      await writeFile(join(app, 'main.jsbundle'), bytes);
+      await writeFile(join(framework, 'hermesvm'), 'synthetic');
+      await writeFile(manifest, JSON.stringify(expected));
+      // The launched "app" is this test process, so its pid is alive. The first
+      // launch hangs; the log stream carries the verdict only after the second.
+      const row = JSON.stringify({
+        processID: process.pid,
+        eventMessage: prefix + JSON.stringify(verdict()),
+      });
+      await writeFile(
+        join(bin, 'xcrun'),
+        `#!/usr/bin/env node
+const fs=require('node:fs');
+const calls=${JSON.stringify(calls)};
+const command=process.argv[3];
+const launches=()=>fs.readFileSync(calls,'utf8').split('\\n').filter(c=>c==='launch').length;
+fs.appendFileSync(calls,command+'\\n');
+if(command==='launch'){
+  if(launches()===1)setInterval(()=>{},1000);
+  else console.log('com.concordvoice.mobile: ${process.pid}');
+}else if(command==='spawn'){
+  const poll=setInterval(()=>{
+    if(launches()<2)return;
+    clearInterval(poll);
+    console.log(${JSON.stringify(row)});
+    setInterval(()=>{},1000);
+  },20);
+}
+`,
+        { mode: 0o700 },
+      );
+      process.env.PATH = `${bin}${delimiter}${path}`;
+      await observe(
+        'ios',
+        '11111111-1111-4111-8111-111111111111',
+        app,
+        manifest,
+        output,
+        {},
+        { launchTimeout: 2000 },
+      );
+      assert.equal(JSON.parse(await readFile(output, 'utf8')).passed, true);
+      assert.deepEqual((await readFile(calls, 'utf8')).trim().split('\n'), [
+        'install',
+        'spawn',
+        'launch',
+        'terminate',
+        'launch',
+      ]);
+    } finally {
+      process.env.PATH = path;
+      await rm(owned, { recursive: true, force: true });
+    }
   },
 );

@@ -260,12 +260,14 @@ conversation key wrapping, encrypted messages and failure cases through the same
 A copy of the runtime APK is signed with an isolated disposable test key, which
 supplies no production signing or trusted-install evidence.
 
-The host runners bound simulator boot to 10 minutes, emulator boot to 5 minutes,
-runtime observation to 3 minutes, native XCTest to 10 minutes and each runtime
-build to 20 minutes. On iOS, a simulator whose bootstatus gives up by itself is
-shut down and booted once more, which can double the boot bound. The app is
-terminated and launched once more after a failed launch or no verdict within
-90 seconds, so iOS observation is bounded to about 5.5 minutes. Any other
+The host runners bound `simctl boot` to 2 minutes, the wait for a booted
+simulator to 10 minutes, emulator boot to 5 minutes, runtime observation to 3
+minutes, native XCTest to 10 minutes and each runtime build to 20 minutes. On
+iOS, a simulator whose bootstatus gives up by itself is shut down and booted once
+more, which can slightly more than double the combined boot and wait bound. The
+app is terminated and launched once more after a failed launch or no verdict
+within 90 seconds, so iOS observation is bounded to about 5.5 minutes after the
+install, which has its own 2-minute bound. Any other
 failure fails at once. Only the isolated XCTest action enables module testability
 for its Release product copy;
 ordinary Release application builds keep their existing settings. They stop/delete
