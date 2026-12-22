@@ -161,7 +161,7 @@
       "ecosystem": "npm",
       "workspace": ".",
       "package": "prettier",
-      "pinned": "3.10.1",
+      "pinned": "3.10.3",
       "reason": "Exact pin inherited from the React Native app template, which shipped prettier 2.8.8 to match @react-native/eslint-config. Dependabot proposes bumps; this is not a hold against newer versions.",
       "authority": "#4084 (mobile client scaffold); .github/dependabot.yml root npm block",
       "recorded": "2026-10-29",
