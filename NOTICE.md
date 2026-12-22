@@ -53,21 +53,17 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @babel/plugin-transform-classes | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-destructuring | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-flow-strip-types | 7.29.7 | MIT | https://github.com/babel/babel |
-| @babel/plugin-transform-for-of | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-modules-commonjs | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-named-capturing-groups-regex | 7.29.17 | MIT | https://github.com/babel/babel |
-| @babel/plugin-transform-nullish-coalescing-operator | 7.29.17 | MIT | https://github.com/babel/babel |
-| @babel/plugin-transform-optional-catch-binding | 7.29.17 | MIT | https://github.com/babel/babel |
-| @babel/plugin-transform-optional-chaining | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-private-methods | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-private-property-in-object | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-react-display-name | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-react-jsx-self | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-react-jsx-source | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-react-jsx | 7.29.7 | MIT | https://github.com/babel/babel |
-| @babel/plugin-transform-regenerator | 7.29.18 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-runtime | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-typescript | 7.29.9 | MIT | https://github.com/babel/babel |
+| @babel/plugin-transform-unicode-property-regex | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/plugin-transform-unicode-regex | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/runtime | 7.29.19 | MIT | https://github.com/babel/babel |
 | @babel/template | 7.29.17 | MIT | https://github.com/babel/babel |
@@ -100,29 +96,36 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @react-native-community/cli-tools | 21.1.2 | MIT | https://github.com/react-native-community/cli |
 | @react-native-community/cli-types | 21.1.2 | MIT | https://github.com/react-native-community/cli |
 | @react-native-community/cli | 21.1.2 | MIT | https://github.com/react-native-community/cli |
-| @react-native/asset-utils | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/babel-plugin-codegen | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/babel-preset | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/codegen | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/community-cli-plugin | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/debugger-frontend | 0.88.2 | BSD-3-Clause | https://github.com/react/react-native |
-| @react-native/debugger-shell | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/dev-middleware | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/gradle-plugin | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/js-polyfills | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/metro-babel-transformer | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/metro-config | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/normalize-colors | 0.88.2 | MIT | https://github.com/react/react-native |
-| @react-native/virtualized-lists | 0.88.2 | MIT | https://github.com/react/react-native |
+| @react-native/asset-utils | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/babel-plugin-codegen | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/babel-preset | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/codegen | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/community-cli-plugin | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/debugger-frontend | 0.89.1 | BSD-3-Clause | https://github.com/react/react-native |
+| @react-native/debugger-shell | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/dev-middleware | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/gradle-plugin | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/js-polyfills | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/metro-babel-transformer | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/metro-config | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/normalize-colors | 0.89.1 | MIT | https://github.com/react/react-native |
+| @react-native/virtualized-lists | 0.89.1 | MIT | https://github.com/react/react-native |
 | @sideway/address | 4.1.5 | BSD-3-Clause | https://github.com/sideway/address |
 | @sideway/formula | 3.0.1 | BSD-3-Clause | https://github.com/sideway/formula |
 | @sideway/pinpoint | 2.0.0 | BSD-3-Clause | https://github.com/sideway/pinpoint |
 | @sinclair/typebox | 0.27.12 | MIT | https://github.com/sinclairzx81/sinclair-typebox |
+| @types/babel__core | 7.20.5 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
+| @types/babel__generator | 7.27.0 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
+| @types/babel__template | 7.4.4 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
+| @types/babel__traverse | 7.28.0 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
+| @types/connect | 3.4.38 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/istanbul-lib-coverage | 2.0.6 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/istanbul-lib-report | 3.0.3 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/istanbul-reports | 3.0.4 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/node | 26.6.5 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/react | 19.3.3 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
+| @types/source-map | 0.5.2 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
+| @types/ws | 7.4.7 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/yargs-parser | 21.0.3 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/yargs | 17.0.35 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @vscode/sudo-prompt | 9.3.2 | MIT | https://github.com/microsoft/vscode-sudo-prompt |
@@ -227,10 +230,10 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | find-up | 4.1.0 | MIT | https://github.com/sindresorhus/find-up |
 | find-up | 5.0.0 | MIT | https://github.com/sindresorhus/find-up |
 | flow-enums-runtime | 0.0.6 | MIT | https://github.com/facebook/flow |
-| flow-estree | 0.327.0 | MIT | https://github.com/facebook/flow |
-| flow-estree | 0.331.0 | MIT | https://github.com/facebook/flow |
-| flow-parser | 0.327.0 | MIT | https://github.com/facebook/flow |
-| flow-parser | 0.331.0 | MIT | https://github.com/facebook/flow |
+| flow-estree | 0.336.0 | MIT | https://github.com/facebook/flow |
+| flow-estree | 0.340.0 | MIT | https://github.com/meta/flow |
+| flow-parser | 0.336.0 | MIT | https://github.com/facebook/flow |
+| flow-parser | 0.340.0 | MIT | https://github.com/meta/flow |
 | fresh | 0.5.2 | MIT | https://github.com/jshttp/fresh |
 | fs-extra | 8.1.0 | MIT | https://github.com/jprichardson/node-fs-extra |
 | function-bind | 1.1.2 | MIT | https://github.com/Raynos/function-bind |
@@ -245,7 +248,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | has-flag | 4.0.0 | MIT | https://github.com/sindresorhus/has-flag |
 | has-symbols | 1.1.0 | MIT | https://github.com/inspect-js/has-symbols |
 | hasown | 2.0.4 | MIT | https://github.com/inspect-js/hasOwn |
-| hermes-compiler | 260318099.0.5 | MIT | https://github.com/facebook/hermes |
+| hermes-compiler | 260318099.0.9 | MIT | https://github.com/meta/hermes |
 | http-errors | 2.0.1 | MIT | https://github.com/jshttp/http-errors |
 | https-proxy-agent | 7.0.6 | MIT | https://github.com/TooTallNate/proxy-agents |
 | human-signals | 2.1.0 | Apache-2.0 | https://github.com/ehmicky/human-signals |
@@ -288,30 +291,29 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | locate-path | 5.0.0 | MIT | https://github.com/sindresorhus/locate-path |
 | locate-path | 6.0.0 | MIT | https://github.com/sindresorhus/locate-path |
 | lodash.debounce | 4.0.8 | MIT | https://github.com/lodash/lodash |
-| lodash.throttle | 4.1.1 | MIT | https://github.com/lodash/lodash |
 | log-symbols | 4.1.0 | MIT | https://github.com/sindresorhus/log-symbols |
 | logkitty | 0.7.1 | MIT | https://github.com/zamotany/logkitty |
 | loose-envify | 1.4.0 | MIT | https://github.com/zertosh/loose-envify |
 | lru-cache | 5.1.1 | ISC | https://github.com/isaacs/node-lru-cache |
 | math-intrinsics | 1.1.0 | MIT | https://github.com/es-shims/math-intrinsics |
 | media-typer | 1.1.1 | MIT | https://github.com/jshttp/media-typer |
-| memoize-one | 5.2.1 | MIT | https://github.com/alexreardon/memoize-one |
+| memoize-one | 6.0.0 | MIT | https://github.com/alexreardon/memoize-one |
 | merge-stream | 2.0.0 | MIT | https://github.com/grncdr/merge-stream |
 | merge2 | 1.4.1 | MIT | https://github.com/teambition/merge2 |
-| metro-babel-transformer | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-cache-key | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-cache | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-config | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-core | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-file-map | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-minify-terser | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-resolver | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-runtime | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-source-map | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-symbolicate | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-transform-plugins | 0.87.1 | MIT | https://github.com/react/metro |
-| metro-transform-worker | 0.87.1 | MIT | https://github.com/react/metro |
-| metro | 0.87.1 | MIT | https://github.com/react/metro |
+| metro-babel-transformer | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-cache-key | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-cache | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-config | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-core | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-file-map | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-minify-terser | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-resolver | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-runtime | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-source-map | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-symbolicate | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-transform-plugins | 0.88.2 | MIT | https://github.com/react/metro |
+| metro-transform-worker | 0.88.2 | MIT | https://github.com/react/metro |
+| metro | 0.88.2 | MIT | https://github.com/react/metro |
 | micromatch | 4.0.8 | MIT | https://github.com/micromatch/micromatch |
 | mime-db | 1.52.0 | MIT | https://github.com/jshttp/mime-db |
 | mime-db | 1.54.0 | MIT | https://github.com/jshttp/mime-db |
@@ -330,7 +332,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | node-stream-zip | 1.17.0 | MIT | https://github.com/antelle/node-stream-zip |
 | npm-run-path | 4.0.1 | MIT | https://github.com/sindresorhus/npm-run-path |
 | nullthrows | 1.1.1 | MIT | https://github.com/zertosh/nullthrows |
-| ob1 | 0.87.1 | MIT | https://github.com/react/metro |
+| ob1 | 0.88.2 | MIT | https://github.com/react/metro |
 | object-inspect | 1.13.4 | MIT | https://github.com/inspect-js/object-inspect |
 | on-finished | 2.3.0 | MIT | https://github.com/jshttp/on-finished |
 | on-finished | 2.4.2 | MIT | https://github.com/jshttp/on-finished |
@@ -361,11 +363,11 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | queue-microtask | 1.2.3 | MIT | https://github.com/feross/queue-microtask |
 | range-parser | 1.2.1 | MIT | https://github.com/jshttp/range-parser |
 | raw-body | 3.0.2 | MIT | https://github.com/stream-utils/raw-body |
-| react-devtools-core | 6.1.5 | MIT | https://github.com/facebook/react |
+| react-devtools-core | 8.0.1 | MIT | https://github.com/react/react |
 | react-is | 18.3.1 | MIT | https://github.com/facebook/react |
 | react-native-safe-area-context | 5.11.1 | MIT | https://github.com/appandflow/react-native-safe-area-context |
 | react-native-video | 6.20.0 | MIT | https://github.com/TheWidlarzGroup/react-native-video |
-| react-native | 0.88.2 | MIT | https://github.com/react/react-native |
+| react-native | 0.89.1 | MIT | https://github.com/react/react-native |
 | react-refresh | 0.14.2 | MIT | https://github.com/facebook/react |
 | react | 19.3.1 | MIT | https://github.com/react/react |
 | readable-stream | 3.6.2 | MIT | https://github.com/nodejs/readable-stream |
@@ -446,6 +448,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | wrap-ansi | 7.0.0 | MIT | https://github.com/chalk/wrap-ansi |
 | ws | 6.2.7 | MIT | https://github.com/websockets/ws |
 | ws | 7.5.14 | MIT | https://github.com/websockets/ws |
+| ws | 7.5.16 | MIT | https://github.com/websockets/ws |
 | xml-naming | 0.3.1 | MIT | https://github.com/NaturalIntelligence/xml-naming |
 | y18n | 4.0.3 | ISC | https://github.com/yargs/y18n |
 | y18n | 5.0.8 | ISC | https://github.com/yargs/y18n |
@@ -463,39 +466,39 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 ## iOS dependencies
 
 Versions come from `ios/Podfile.lock`; license declarations come from the
-corresponding React Native 0.88.2 podspecs and upstream license files.
+corresponding React Native 0.89.1 podspecs and upstream license files.
 React Native's React, RCT, FBLazyVector, ReactCommon and generated bridge pods
 are components of the same MIT-licensed React Native distribution.
 
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
-| React Native and its React/RCT bridge pods | 0.88.2 | MIT | https://github.com/facebook/react-native |
-| ReactNativeDependencies | 0.88.2 | MIT wrapper; component licenses below | https://github.com/facebook/react-native |
+| React Native and its React/RCT bridge pods | 0.89.1 | MIT | https://github.com/facebook/react-native |
+| ReactNativeDependencies | 0.89.1 | MIT wrapper; component licenses below | https://github.com/facebook/react-native |
 | Boost | 1.84.0 | BSL-1.0 | https://www.boost.org/LICENSE_1_0.txt |
 | DoubleConversion | 1.1.6 | BSD-3-Clause | https://github.com/google/double-conversion/blob/v1.1.6/LICENSE |
 | fast_float | 8.0.0 | MIT | https://github.com/fastfloat/fast_float |
 | fmt | 12.1.0 | MIT | https://github.com/fmtlib/fmt |
 | glog | 0.3.5 | BSD-3-Clause | https://github.com/google/glog |
-| Hermes | 260318099.0.5 | MIT | https://github.com/facebook/hermes |
+| Hermes | 260318099.0.9 | MIT | https://github.com/facebook/hermes |
 | RCT-Folly | 2024.11.18.00 | Apache-2.0 | https://github.com/facebook/folly |
 | SocketRocket | 0.7.1 | BSD-3-Clause | https://github.com/facebookincubator/SocketRocket |
-| Yoga | 0.0.0 pod version, React Native 0.88.2 source | MIT | https://github.com/facebook/yoga |
+| Yoga | 0.0.0 pod version, React Native 0.89.1 source | MIT | https://github.com/facebook/yoga |
 | react-native-safe-area-context | 5.11.1 | MIT | https://github.com/appandflow/react-native-safe-area-context |
 | react-native-video | 6.20.0 | MIT | https://github.com/TheWidlarzGroup/react-native-video |
 
 ## Android runtime dependencies
 
 The React Native Gradle plugin maps the app declarations to
-`com.facebook.react:react-android:0.88.2` and
-`com.facebook.hermes:hermes-android:260318099.0.5`. The app also declares
-`com.facebook.fresco:animated-gif:3.7.0`, React Native's Fresco version, so GIFs
+`com.facebook.react:react-android:0.89.1` and
+`com.facebook.hermes:hermes-android:260318099.0.9`. The app also declares
+`com.facebook.fresco:animated-gif:3.9.0`, React Native's Fresco version, so GIFs
 animate. `react-native-video` 6.20.0 brings media3 1.8.0 for video playback, with
 its DASH, HLS and SmoothStreaming modules turned off in `android/build.gradle`.
 Hermes is enabled; the optional JSC branch is not part of this inventory.
 
-The table records 125 resolved runtime library components, including transitive
+The table records 126 resolved runtime library components, including transitive
 dependencies. They are what Gradle 9.9.4 resolves for the app's
-`releaseRuntimeClasspath`, with the app's Kotlin 2.4.21 declaration. The
+`releaseRuntimeClasspath`, with the app's Kotlin 2.3.21 declaration. The
 coroutines and Kotlin BOMs are dependency metadata, so they are omitted from the
 code attribution table. License names and links come from the resolved upstream POMs;
 `javax.inject:1` has no POM license declaration, so its Apache-2.0 attribution was
@@ -506,8 +509,8 @@ This metadata inventory does not claim a built or signed release artifact.
 
 | Maven library | Resolved version | Upstream license |
 | --- | --- | --- |
-| androidx.activity:activity-ktx | 1.9.3 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.activity:activity | 1.9.3 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.activity:activity-ktx | 1.10.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.activity:activity | 1.10.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.annotation:annotation-experimental | 1.4.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.annotation:annotation-jvm | 1.9.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.annotation:annotation | 1.9.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
@@ -521,6 +524,7 @@ This metadata inventory does not claim a built or signed release artifact.
 | androidx.collection:collection | 1.4.4 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.concurrent:concurrent-futures | 1.1.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.core:core-ktx | 1.13.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.core:core-viewtree | 1.0.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.core:core | 1.13.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.cursoradapter:cursoradapter | 1.0.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.customview:customview-poolingcontainer | 1.0.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
@@ -558,7 +562,7 @@ This metadata inventory does not claim a built or signed release artifact.
 | androidx.media3:media3-session | 1.8.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.media3:media3-ui | 1.8.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.media:media | 1.7.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| androidx.profileinstaller:profileinstaller | 1.3.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| androidx.profileinstaller:profileinstaller | 1.4.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.recyclerview:recyclerview | 1.3.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.resourceinspection:resourceinspection-annotation | 1.0.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.savedstate:savedstate-ktx | 1.2.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
@@ -573,40 +577,40 @@ This metadata inventory does not claim a built or signed release artifact.
 | androidx.window:window-core-android | 1.5.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.window:window-core | 1.5.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | androidx.window:window | 1.5.1 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| com.facebook.fbjni:fbjni | 0.7.0 | [APACHE-2](https://github.com/facebookincubator/fbjni/blob/main/LICENSE) |
-| com.facebook.fresco:animated-base | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:animated-drawable | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:animated-gif-lite | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:animated-gif | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:drawee | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:fbcore | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:fresco | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:imagepipeline-base | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:imagepipeline-native | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:imagepipeline-okhttp3 | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:imagepipeline | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:memory-type-ashmem | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:memory-type-java | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:memory-type-native | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:middleware | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:nativeimagefilters | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:nativeimagetranscoder | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:soloader | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:ui-common | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:ui-core | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:urimod | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:vito-core-common-impl | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:vito-core-impl | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:vito-core-java-impl | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:vito-core | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:vito-drawee-support | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:vito-options | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:vito-provider | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:vito-renderer | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.fresco:vito-source | 3.7.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
-| com.facebook.hermes:hermes-android | 260318099.0.5 | [MIT License](https://github.com/facebook/hermes/blob/HEAD/LICENSE) |
+| com.facebook.fbjni:fbjni | 0.8.1 | [APACHE-2](https://github.com/facebookincubator/fbjni/blob/main/LICENSE) |
+| com.facebook.fresco:animated-base | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:animated-drawable | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:animated-gif-lite | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:animated-gif | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:drawee | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:fbcore | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:fresco | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:imagepipeline-base | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:imagepipeline-native | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:imagepipeline-okhttp3 | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:imagepipeline | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:memory-type-ashmem | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:memory-type-java | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:memory-type-native | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:middleware | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:nativeimagefilters | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:nativeimagetranscoder | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:soloader | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:ui-common | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:ui-core | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:urimod | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:vito-core-common-impl | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:vito-core-impl | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:vito-core-java-impl | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:vito-core | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:vito-drawee-support | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:vito-options | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:vito-provider | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:vito-renderer | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.fresco:vito-source | 3.9.0 | [MIT](https://github.com/facebook/fresco/blob/main/LICENSE) |
+| com.facebook.hermes:hermes-android | 260318099.0.9 | [MIT License](https://github.com/facebook/hermes/blob/HEAD/LICENSE) |
 | com.facebook.infer.annotation:infer-annotation | 0.18.0 | [MIT license](https://github.com/facebook/infer/blob/master/LICENSE) |
-| com.facebook.react:react-android | 0.88.2 | [MIT License](https://github.com/facebook/react-native/blob/HEAD/LICENSE) |
+| com.facebook.react:react-android | 0.89.1 | [MIT License](https://github.com/facebook/react-native/blob/HEAD/LICENSE) |
 | com.facebook.soloader:annotation | 0.12.1 | [Apache-2](https://github.com/facebook/soloader/blob/main/LICENSE) |
 | com.facebook.soloader:nativeloader | 0.12.1 | [Apache-2](https://github.com/facebook/soloader/blob/main/LICENSE) |
 | com.facebook.soloader:soloader | 0.12.1 | [Apache-2](https://github.com/facebook/soloader/blob/main/LICENSE) |
@@ -622,10 +626,10 @@ This metadata inventory does not claim a built or signed release artifact.
 | com.squareup.okio:okio | 3.6.0 | [The Apache Software License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | javax.inject:javax.inject | 1 | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) |
 | org.jetbrains.kotlin:kotlin-annotations-jvm | 1.3.72 | [The Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| org.jetbrains.kotlin:kotlin-stdlib-common | 2.4.21 | [Apache-2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| org.jetbrains.kotlin:kotlin-stdlib-common | 2.3.21 | [Apache-2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.jetbrains.kotlin:kotlin-stdlib-jdk7 | 1.9.10 | [The Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.jetbrains.kotlin:kotlin-stdlib-jdk8 | 1.9.10 | [The Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
-| org.jetbrains.kotlin:kotlin-stdlib | 2.4.21 | [Apache-2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
+| org.jetbrains.kotlin:kotlin-stdlib | 2.3.21 | [Apache-2.0](http://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.jetbrains.kotlinx:kotlinx-coroutines-android | 1.8.1 | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm | 1.8.1 | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
 | org.jetbrains.kotlinx:kotlinx-coroutines-core | 1.8.1 | [The Apache Software License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0.txt) |
