@@ -249,7 +249,8 @@ test('real failing XCTest subprocess records sanitized locations and still fails
 // These subprocess controls exercise only simulator setup. Even the successful
 // boot path stops at scheme discovery; no native/runtime verdict is fabricated.
 // bootstatus fails every time; bootstatus-once fails once, then the reboot succeeds.
-for (const failure of ['boot', 'bootstatus', 'bootstatus-once', 'after-boot']) {
+// slow-boot answers after 16 s: longer than runCommand's 15 s default, which killed a real boot.
+for (const failure of ['boot', 'slow-boot', 'bootstatus', 'bootstatus-once', 'after-boot']) {
   test(`iOS boot diagnostics distinguish ${failure} with owned cleanup`, { timeout: 60000 }, async () => {
     const owned = await mkdtemp(join(tmpdir(), 'native-ios-boot-stage-'));
     const device = '11111111-1111-4111-8111-111111111111';
@@ -280,6 +281,7 @@ else{
     process.exit(65);
   }
   if(!['boot','bootstatus','shutdown','delete'].includes(command))process.exit(94);
+  if(command==='boot'&&${failure === 'slow-boot'})setTimeout(()=>{},16000);
 }
 `,
         { mode: 0o700 },
@@ -298,6 +300,7 @@ process.exit(65);
       await assert.rejects(runCommand(process.execPath, [
         fileURLToPath(new URL('./devices.mjs', import.meta.url)), 'ios', output,
       ], {
+        timeout: 50000,
         env: { ...process.env, RUNNER_TEMP: owned, PATH: `${bin}:${process.env.PATH}` },
         onFailure: ({ stdout, stderr }) => { childLog = stdout + stderr; },
       }));
@@ -306,7 +309,7 @@ process.exit(65);
         'list-runtimes', 'list-devicetypes', 'create', 'boot',
         ...(failure === 'boot' ? [] : ['bootstatus']),
         ...(failure.startsWith('bootstatus') ? ['shutdown', 'boot', 'bootstatus'] : []),
-        ...(['after-boot', 'bootstatus-once'].includes(failure) ? ['xcode-list'] : []),
+        ...(['slow-boot', 'after-boot', 'bootstatus-once'].includes(failure) ? ['xcode-list'] : []),
         'shutdown', 'delete',
       ], 'fixture must reach the intended failing command and clean up its own device');
       const cleanup = await readFile(join(output, 'device-cleanup.json'), 'utf8');
@@ -329,12 +332,11 @@ process.exit(65);
       assert.ok(stages.includes('Native runtime stage: ios-boot'));
       assert.ok(stages.includes('Native runtime stage: ios-cleanup'));
       assert.equal(stages.includes('Native runtime stage: ios-reboot'), failure.startsWith('bootstatus'));
-      if (failure.startsWith('bootstatus')) {
-        const records = childLog.split('\n').filter(line => line.includes('iosObserveFailure'));
-        assert.equal(records.length, failure === 'bootstatus' ? 2 : 1);
-        const record = records[0];
-        assert.deepEqual(JSON.parse(record).iosObserveFailure, {
-          step: 'bootstatus', timedOut: false, exitCode: 65, emptyOutput: false, attempt: 1,
+      const records = childLog.split('\n').filter(line => line.includes('iosObserveFailure'));
+      assert.equal(records.length, { boot: 1, bootstatus: 2, 'bootstatus-once': 1 }[failure] ?? 0);
+      if (records.length) {
+        assert.deepEqual(JSON.parse(records[0]).iosObserveFailure, {
+          step: failure.replace('-once', ''), timedOut: false, exitCode: 65, emptyOutput: false, attempt: 1,
         });
       }
       assert.equal(stages.includes('Native runtime stage: ios-native-tests'), false);

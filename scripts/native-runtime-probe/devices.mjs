@@ -523,18 +523,22 @@ async function ios(output) {
   if (!/^[0-9A-F-]{36}$/i.test(device)) refuse('invalid-created-simulator');
   let primary;
   try {
-    stage('ios-boot');
-    await runCommand('xcrun', ['simctl', 'boot', device]);
-    stage('ios-bootstatus');
-    // Hosted macOS runners took 2.7 to 4.7 minutes to boot in Nov 2026, so 5 minutes failed often.
-    // On a contended runner bootstatus can also give up by itself (after 300 s in Dec 2026):
-    // log a sanitized reason, shut the owned device down and boot it once more. A bootstatus
-    // our own 600 s timeout killed is not retried: a second wait could outrun the step's limit.
     const report = (step, attempt) => failure => {
       const record = iosObserveFailure(step, failure);
       record.iosObserveFailure.attempt = attempt;
       console.log(JSON.stringify(record));
     };
+    stage('ios-boot');
+    // Passing boots took 2.5 to 13 s in Dec 2026; the 15 s default killed one that was only slow.
+    await runCommand('xcrun', ['simctl', 'boot', device], {
+      timeout: 120000,
+      onFailure: report('boot', 1),
+    });
+    stage('ios-bootstatus');
+    // Hosted macOS runners took 2.7 to 4.7 minutes to boot in Nov 2026, so 5 minutes failed often.
+    // On a contended runner bootstatus can also give up by itself (after 300 s in Dec 2026):
+    // log a sanitized reason, shut the owned device down and boot it once more. A bootstatus
+    // our own 600 s timeout killed is not retried: a second wait could outrun the step's limit.
     for (let attempt = 1; ; attempt++) {
       let gaveUp = false;
       try {
@@ -554,6 +558,7 @@ async function ios(output) {
           timeout: 120000,
         }).catch(() => {});
         await runCommand('xcrun', ['simctl', 'boot', device], {
+          timeout: 120000,
           onFailure: report('reboot', attempt),
         });
       }
@@ -675,8 +680,13 @@ async function ios(output) {
     try {
       stage('ios-cleanup');
       // Never touch a pre-existing simulator. This UDID came from our own create above.
-      await runCommand('xcrun', ['simctl', 'shutdown', device]).catch(() => {});
-      await runCommand('xcrun', ['simctl', 'delete', device]);
+      // After that slow boot, cleanup also ran past the 15 s default.
+      await runCommand('xcrun', ['simctl', 'shutdown', device], {
+        timeout: 120000,
+      }).catch(() => {});
+      await runCommand('xcrun', ['simctl', 'delete', device], {
+        timeout: 120000,
+      });
       await writeFile(
         join(output, 'device-cleanup.json'),
         '{"ownedSimulatorDeleted":true}\n',

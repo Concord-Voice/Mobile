@@ -512,6 +512,8 @@ export async function observe(
   manifestPath,
   output,
   platformEvidence = {},
+  // Tests shorten this to simulate a hung first launch.
+  { launchTimeout = 60000 } = {},
 ) {
   const expected = JSON.parse(await readFile(manifestPath, 'utf8'));
   if (!/^[0-9a-f]{32}$/.test(expected.nonce) || expected.platform !== platform)
@@ -563,7 +565,7 @@ export async function observe(
         const launched = await runCommand(
           'xcrun',
           ['simctl', 'launch', device, bundleId],
-          { timeout: 60000, onFailure: reportFailure('launch') },
+          { timeout: launchTimeout, onFailure: reportFailure('launch') },
         );
         pid = Number(launched.match(/com\.concordvoice\.mobile:\s*(\d+)/)?.[1]);
       };
