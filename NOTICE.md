@@ -650,8 +650,8 @@ in addition to the Maven wrapper's license.
 | Folly | 2024.11.18.00 | Apache-2.0 | https://github.com/facebook/folly |
 | glog | 0.3.5 | BSD-3-Clause | https://github.com/google/glog |
 | gflags | 2.2.0 | BSD-3-Clause | https://github.com/gflags/gflags |
-| nlohmann/json | 3.11.2 | MIT | https://github.com/nlohmann/json |
-| Yoga | React Native 0.87.1 source | MIT | https://github.com/facebook/yoga |
+| nlohmann/json | 3.12.0 | MIT | https://github.com/nlohmann/json |
+| Yoga | React Native 0.89.1 source | MIT | https://github.com/facebook/yoga |
 
 
 ## Vendored native cryptography

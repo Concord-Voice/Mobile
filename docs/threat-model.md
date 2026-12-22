@@ -188,7 +188,6 @@ Ranked. Each action names the weakest-ground item it answers.
 - **Provided fact: Android cleartext policy.** The React Native Gradle plugin, version 0.89.1 (the React Native version pinned in `package.json`), sets the cleartext placeholder in `android/app/src/main/AndroidManifest.xml` to false for the release build type and to true for the debug build types. The source is `AgpConfiguratorUtils.kt` in the package `@react-native/gradle-plugin`. It is the plugin's default; no file in this repository sets it. Verify this again at each React Native upgrade.
 - **Exclusions.** The React Native framework, third-party packages, the vendored dependency copies and the operating systems were not reviewed. This was a static read; nothing was built or run.
 - **No release exists.** Signing, distribution and store review are undefined. Review this model again before the first release.
-- **Document and code disagree.** `README.md` says the Android native crypto module is absent in its native-validation section (`README.md:257`) and in its "Not built yet" list (`README.md:315`), while its introduction (`README.md:34`) says encryption runs natively on both platforms. The code has the module and registers it. The code wins; the platform table above reflects the code.
 - **Privacy roles.** Per the published privacy policy: when self-hosted, the operator is the data controller; for the hosted service, Concord Voice LLC is the controller; users must be at least 16.
 
 ## Standards alignment
