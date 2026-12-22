@@ -16,7 +16,7 @@ jobs:
   pr-ci:
     name: Protected scan enforcement
     # Reviewed main commit keeps the reusable graph immutable in ruleset runs.
-    uses: Concord-Voice/Mobile/.github/workflows/pr-ci.yml@186b58db131963db666873d8806acca7791569f3
+    uses: Concord-Voice/Mobile/.github/workflows/pr-ci.yml@d97abca1d12688dd6a8e00b36635930fe930dde7
     with:
       trusted-source: true
       enforcement-only: true
@@ -125,7 +125,7 @@ jobs:
     needs: [pr-ci]
     # always() lets selected OSV run when another pr-ci scan fails; the result still verifies both.
     if: ${{ always() && contains(needs.pr-ci.outputs.report-selection, '"osv":true') }}
-    uses: Concord-Voice/Mobile/.github/workflows/osv-scanner.yml@186b58db131963db666873d8806acca7791569f3
+    uses: Concord-Voice/Mobile/.github/workflows/osv-scanner.yml@d97abca1d12688dd6a8e00b36635930fe930dde7
     with:
       protected-pr: true
       base-sha: ${{ fromJSON(needs.pr-ci.outputs.report-selection).base_sha }}
