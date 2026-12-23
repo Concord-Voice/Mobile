@@ -25,7 +25,7 @@ const expected = {
   nonce: 'a'.repeat(32),
   sourceHead: 'b'.repeat(40),
   platform: 'ios',
-  rnVersion: '0.88.2',
+  rnVersion: '0.89.1',
   reactVersion: '19.3.1',
   ossVersion: '1.0.0',
   hbcVersion: 99,
@@ -51,7 +51,7 @@ function verdict(platform = 'ios') {
     nonce: expected.nonce,
     sourceHead: expected.sourceHead,
     platform,
-    rnVersion: '0.88.2',
+    rnVersion: '0.89.1',
     reactVersion: '19.3.1',
     hermes: { ossVersion: '1.0.0', build: 'Release' },
     checks: Object.fromEntries(names.map(name => [name, true])),
@@ -235,28 +235,28 @@ test('sanitizes a failed simctl step to fixed fields and plain words', () => {
 
 test('binds native dependency selections independently of the compiler package', () => {
   const lock =
-    'PODS:\n  - hermes-engine (260318099.0.5):\n    - hermes-engine/Pre-built (= 260318099.0.5)\n';
-  const properties = 'HERMES_VERSION_NAME=260318099.0.5\n';
-  assert.equal(nativeSelection('ios', lock), '260318099.0.5');
-  assert.equal(nativeSelection('android', properties), '260318099.0.5');
+    'PODS:\n  - hermes-engine (260318099.0.9):\n    - hermes-engine/Pre-built (= 260318099.0.9)\n';
+  const properties = 'HERMES_VERSION_NAME=260318099.0.9\n';
+  assert.equal(nativeSelection('ios', lock), '260318099.0.9');
+  assert.equal(nativeSelection('android', properties), '260318099.0.9');
   assert.throws(() =>
-    nativeSelection('ios', lock.replace('260318099.0.5', '250829098.0.17')),
+    nativeSelection('ios', lock.replace('260318099.0.9', '250829098.0.17')),
   );
   assert.throws(() => nativeSelection('ios', 'PODS:\n'));
   assert.throws(() =>
     nativeSelection('android', 'HERMES_VERSION_NAME=unknown'),
   );
   const dependency =
-    'com.facebook.hermes:hermes-android:260318099.0.5\n   Variant releaseRuntimeElements-published:\n';
+    'com.facebook.hermes:hermes-android:260318099.0.9\n   Variant releaseRuntimeElements-published:\n';
   assert.equal(
-    resolvedAndroidEngine(dependency, '260318099.0.5'),
-    'com.facebook.hermes:hermes-android:260318099.0.5',
+    resolvedAndroidEngine(dependency, '260318099.0.9'),
+    'com.facebook.hermes:hermes-android:260318099.0.9',
   );
   assert.throws(() => resolvedAndroidEngine(dependency, '250829098.0.17'));
   assert.throws(() =>
     resolvedAndroidEngine(
       dependency.replace('com.facebook.hermes', 'com.example'),
-      '260318099.0.5',
+      '260318099.0.9',
     ),
   );
 });

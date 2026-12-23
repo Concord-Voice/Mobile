@@ -3,9 +3,11 @@ buildscript {
         buildToolsVersion = "37.0.0"
         minSdkVersion = 26
         compileSdkVersion = 37
+        // React Native 0.89 defaults to 37. Android 17 then blocks servers on the local network
+        // until the app requests ACCESS_LOCAL_NETWORK, so raise this with that permission flow.
         targetSdkVersion = 36
-        ndkVersion = "27.1.12297006"
-        kotlinVersion = "2.4.21"
+        ndkVersion = "28.2.13676358"
+        kotlinVersion = "2.3.21"
         // react-native-video plays decrypted local files only, so it leaves out media3's
         // streaming formats.
         useExoplayerDash = false

@@ -3,7 +3,6 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "postinstall": "node scripts/patch-react-native-gradle-plugin.mjs",
     "android": "react-native run-android",
     "ios": "react-native run-ios",
     "lint": "eslint .",
@@ -14,7 +13,7 @@
   },
   "dependencies": {
     "react": "19.3.1",
-    "react-native": "0.88.2",
+    "react-native": "0.89.1",
     "react-native-safe-area-context": "^5.11.1",
     "react-native-video": "6.20.0",
     "zustand": "^5.1.0"
@@ -26,11 +25,12 @@
     "@react-native-community/cli": "21.1.2",
     "@react-native-community/cli-platform-android": "21.1.2",
     "@react-native-community/cli-platform-ios": "21.1.2",
-    "@react-native/babel-preset": "0.88.2",
-    "@react-native/eslint-config": "0.88.2",
-    "@react-native/jest-preset": "0.88.2",
-    "@react-native/metro-config": "0.88.2",
-    "@react-native/typescript-config": "0.88.2",
+    "@react-native/babel-preset": "0.89.1",
+    "@react-native/community-cli-plugin": "0.89.1",
+    "@react-native/eslint-config": "0.89.1",
+    "@react-native/jest-preset": "0.89.1",
+    "@react-native/metro-config": "0.89.1",
+    "@react-native/typescript-config": "0.89.1",
     "@types/jest": "^29.5.13",
     "@types/react": "^19.3.3",
     "@types/react-test-renderer": "^19.3.1",
@@ -55,6 +55,6 @@
   },
   "//overrides_security": "GHSA-g3hv-75wg-m249: pin only typescript-estree's named minimatch API to the patched release (11.0.12; the 2026-12 advisories GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4 and GHSA-3924-r96c-gp9w are fixed by 11.0.10); legacy minimatch 3 callers retain their own API. Remove when the parent requests a patched major. npm test covers the actual project-service consumer and bounded amplification regression.",
   "engines": {
-    "node": ">= 22.11.0"
+    "node": "^22.13.0 || ^24.3.0 || >= 26.0.0"
   }
 }
