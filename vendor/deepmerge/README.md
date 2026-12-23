@@ -63,8 +63,8 @@ annotation in Actions. Set `CONCORD_SKIP_REVIEW_DEADLINE=1` only to bisect or
 rebuild a historical commit locally; the test rejects it in CI: whenever
 `GITHUB_ACTIONS` is set, or `CI` is set to anything other than `0` or `false`.
 The security team owns `vendor/` and the files that keep this patch in force
-(`package.json`, `package-lock.json`, the compatibility tests, the root
-`postinstall` script, every `CODEOWNERS` location, and
+(`package.json`, `package-lock.json`, the compatibility tests, every
+`CODEOWNERS` location, and
 `scripts/security/reject-package-manager-config.sh`, which fails CI on any
 tracked `node_modules`, `.npmrc` or shrinkwrap that could stand in for this
 package and so keeps the compatibility test meaningful).
