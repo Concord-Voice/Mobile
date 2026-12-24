@@ -24,8 +24,8 @@ import org.junit.runner.RunWith
 /** Test-only ADR-0051 adapter; runs with the actual vendored Argon2 JNI library on Android. */
 @RunWith(AndroidJUnit4::class)
 class NonmediaVectorInstrumentedTest {
-  private val pin = "4a16bb107203d840152ce432bcbeda286c7ecb79b2b519713eebb2d3701589433f54fad511d0e52b439ea230d49833e2"
-  private val generatorPin = "73594b0ff16df7b20976ce1e22cf7b6bb82a7ec0af783bfe896805e8b560339c600fa93a68eaa651874a8850ea0938bd"
+  private val pin = "fa59cd5708b3522e380f28b7e5de7ea980b0781b46e42ce89d13489b6b8edf76d0aa597e457432bf2cbf2a2158235ec7" // pragma: allowlist secret
+  private val generatorPin = "fc8edac598e4b2818d015eb9d5feeabee10e19963a1d20ea04b9a58ef8a140669dc0d1f066adcf4de811caabf10d8a20" // pragma: allowlist secret
   private val names = mapOf(
     "message-v1" to listOf("realm", "scope", "scope_id", "message_id", "sender_id", "key_epoch", "content_kind"),
     "blob-v1" to listOf("realm", "account_id", "blob_purpose", "schema_version"),
@@ -59,7 +59,7 @@ class NonmediaVectorInstrumentedTest {
     assertTrue(boundary >= 0)
     assertEquals(root.getString("vectors_sha384"), sha384(data.copyOfRange(boundary + 1, data.size)))
     val cases = root.getJSONArray("vectors")
-    assertEquals(672, cases.length())
+    assertEquals(307, cases.length())
     return data to cases
   }
   private fun fields(a: JSONArray) = (0 until a.length()).map { a.get(it) }
@@ -138,6 +138,17 @@ class NonmediaVectorInstrumentedTest {
   private fun hmac(data: ByteArray, key: ByteArray): ByteArray = Mac.getInstance("HmacSHA256").run {
     init(SecretKeySpec(key, "HmacSHA256")); doFinal(data)
   }
+  private fun ascii(text: String) = text.toByteArray(Charsets.US_ASCII)
+  private fun sha256(data: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(data)
+  private fun validUtf8(data: ByteArray) =
+    runCatching { Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(data)) }.isSuccess
+  private fun submissionFields(input: JSONObject): List<ByteArray> = fields(input.getJSONArray("submission_fields")).map { unb64(it as String) }
+  /** Fields 4 to 13 are five pairs of an expected version and a ciphertext. */
+  private fun validSubmission(fields: List<ByteArray>): Boolean = fields.size == 14 && (4 until 14 step 2).all { i ->
+    val text = String(fields[i], Charsets.US_ASCII)
+    val version = text.toLongOrNull()
+    version != null && version.toString() == text && version in 0L..9007199254740991L && (version != 0L || fields[i + 1].isEmpty())
+  }
   private fun expand(prk: ByteArray, label: String) = hmac(label.toByteArray(Charsets.US_ASCII) + byteArrayOf(0, 1), prk)
   private fun seal(plain: ByteArray, key: ByteArray, nonce: ByteArray, aad: ByteArray): ByteArray = Cipher.getInstance("AES/GCM/NoPadding").run {
     init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce)); updateAAD(aad); doFinal(plain)
@@ -187,7 +198,7 @@ class NonmediaVectorInstrumentedTest {
     val (_, vectors) = corpus()
     val caseNames = (0 until vectors.length()).map { vectors.getJSONObject(it).getString("name") }
     assertEquals(vectors.length(), caseNames.toSet().size)
-    var legacyMatrices = 0; var upgradeMatrices = 0
+    var upgradeMatrices = 0
     val uniform = mutableListOf<String>()
     for (i in 0 until vectors.length()) {
       val v = vectors.getJSONObject(i); val expectation = v.getJSONObject("expect")
@@ -197,13 +208,36 @@ class NonmediaVectorInstrumentedTest {
         "credential" to "password-scalars" -> assertEquals(name, out.getString("password_utf8_b64"), b64(requireNotNull(scalarString(input.getString("utf16_units_hex"))).toByteArray(Charsets.UTF_8)))
         "credential" to "derive" -> {
           val password = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes(input, "password_utf8_b64"))).toString()
-          val root = ConcordCrypto.deriveArgon2id(password, bytes(input, "salt_b64")) // real JNI, never a JVM stand-in
+          val root = ConcordCrypto.deriveArgon2id(password, bytes(input, "salt_b64") + ascii("concord-credential-root-v1\u0000")) // real JNI, never a JVM stand-in
           assertEquals(name, out.getString("root_b64"), b64(root))
           val bind = "concord-credential-bind-v1\u0000".toByteArray(Charsets.US_ASCII) + input.getString("realm").toByteArray(Charsets.US_ASCII) + bytes(input, "subject_b64") + ByteBuffer.allocate(8).putLong(input.getLong("generation")).array()
           val prk = hmac(root, bind)
           assertEquals(name, out.getString("auth_b64"), Base64.encodeToString(expand(prk, "concord-auth-secret-v1"), Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING))
           assertEquals(name, out.getString("wrap_b64"), b64(expand(prk, "concord-wrap-key-v1")))
           assertEquals(name, out.getString("prefs_b64"), b64(expand(prk, "concord-prefs-key-v1")))
+        }
+        "credential" to "legacy-proof" -> {
+          val verifier = ConcordCrypto.deriveArgon2id(String(bytes(input, "password_utf8_b64"), Charsets.UTF_8), bytes(input, "legacy_salt_b64"))
+          val emailDigest = sha256(bytes(input, "email_utf8_b64"))
+          val message = ascii("concord-legacy-login-v1\u0000" + input.getString("realm")) + bytes(input, "subject_b64") + emailDigest + bytes(input, "nonce_b64")
+          assertEquals(name, out.getString("verifier_b64"), b64(verifier))
+          assertEquals(name, out.getString("email_digest_b64"), b64(emailDigest))
+          assertEquals(name, out.getString("proof_b64"), b64(hmac(message, verifier)))
+        }
+        "credential" to "upgrade-challenge" -> {
+          val digest = sha256(bytes(input, "ticket_b64")); val secret = bytes(out, "secret_b64")
+          assertEquals(name, 32, secret.size)
+          assertEquals(name, out.getString("ticket_digest_b64"), b64(digest))
+          assertEquals(name, input.getString("challenge_b64"), b64(ascii("concord-upgrade-challenge-v1\u0000") + digest + secret))
+        }
+        "credential" to "upgrade-proof" -> {
+          val submission = submissionFields(input)
+          assertTrue(name, validSubmission(submission))
+          val encoded = submission.fold(ascii("concord-upgrade-submission-v1\u0000")) { all, field -> all + ByteBuffer.allocate(4).putInt(field.size).array() + field }
+          val digest = sha256(encoded)
+          val message = ascii("concord-upgrade-proof-v1\u0000") + sha256(bytes(input, "ticket_b64")) + digest
+          assertEquals(name, out.getString("submission_digest_b64"), b64(digest))
+          assertEquals(name, out.getString("proof_b64"), b64(hmac(message, bytes(input, "secret_b64"))))
         }
         "credential" to "descriptor" -> {
           val d = JSONArray(String(bytes(input, "descriptor_b64"), Charsets.US_ASCII))
@@ -239,7 +273,6 @@ class NonmediaVectorInstrumentedTest {
           val (nonce, sealed) = splitWire(format, bytes(input, "envelope_b64"))
           assertEquals(name, out.getString("plaintext_b64"), b64(openAead(sealed, bytes(input, "key_b64"), nonce, bytes(input, "expected_context_b64"))))
         }
-        "policy" to "legacy-continuation" -> { assertEquals(name, legacyDecision(input), out.getString("decision") to out.getString("reason")); if (name.contains("/matrix/")) legacyMatrices++ }
         "policy" to "upgrade-outcome" -> { assertEquals(name, upgradeDecision(input), out.getString("decision") to out.getString("reason")); if (name.contains("/matrix/")) upgradeMatrices++ }
         "policy" to "descriptor-uniformity" -> {
           val descriptor = bytes(input, "descriptor_b64"); val d = JSONArray(String(descriptor, Charsets.US_ASCII))
@@ -250,19 +283,8 @@ class NonmediaVectorInstrumentedTest {
         else -> fail("unknown accepted case $name")
       }
     }
-    assertEquals(384, legacyMatrices); assertEquals(96, upgradeMatrices)
+    assertEquals(96, upgradeMatrices)
     assertEquals(3, uniform.size); assertEquals(uniform[0], uniform[1]); assertEquals(uniform[0], uniform[2])
-  }
-  private fun legacyDecision(i: JSONObject): Pair<String, String> = when {
-    i.getString("account_protocol") != "legacy" -> "deny" to "not-legacy"
-    i.getString("authority_proof") == "absent" -> "deny" to "missing-authority-proof"
-    i.getString("authority_proof") == "invalid" -> "deny" to "invalid-authority-proof"
-    i.getString("freshness") != "current" -> "deny" to "stale-authority-proof"
-    !i.getBoolean("account_match") -> "deny" to "wrong-account"
-    !i.getBoolean("realm_match") -> "deny" to "wrong-realm"
-    !i.getBoolean("not_expired") -> "deny" to "expired-proof"
-    !i.getBoolean("control_plane_continuation") -> "deny" to "no-continuation"
-    else -> "submit-raw-password" to "eligible"
   }
   private fun upgradeDecision(i: JSONObject): Pair<String, String> = when {
     i.getString("commit_state") == "ambiguous" -> "reconcile" to "ambiguous-commit"
@@ -302,9 +324,19 @@ class NonmediaVectorInstrumentedTest {
     when (v.getString("suite") to v.getString("operation")) {
       "credential" to "password-scalars" -> if (scalarString(input.getString("utf16_units_hex")) == null) return "validate/invalid_unicode"
       "credential" to "derive" -> {
-        val password = bytes(input, "password_utf8_b64")
-        val utf8Valid = runCatching { Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(password)) }.isSuccess
-        if (bytes(input, "subject_b64").size != 32 || bytes(input, "salt_b64").size != 16 || !canonicalUUID(input.get("realm")) || (exactInt(input.get("generation")) ?: -1L) !in 1L..9007199254740991L || !utf8Valid) return "validate/invalid_field"
+        if (bytes(input, "subject_b64").size != 32 || bytes(input, "salt_b64").size != 16 || !canonicalUUID(input.get("realm")) || (exactInt(input.get("generation")) ?: -1L) !in 1L..9007199254740991L || !validUtf8(bytes(input, "password_utf8_b64"))) return "validate/invalid_field"
+      }
+      "credential" to "legacy-proof" -> {
+        if (exactInt(input.get("m_kib")) != 65536L || exactInt(input.get("t")) != 3L || exactInt(input.get("p")) != 4L) return "validate/weak_parameters"
+        if (bytes(input, "legacy_salt_b64").size != 16 || bytes(input, "subject_b64").size != 32 || bytes(input, "email_utf8_b64").isEmpty() || bytes(input, "nonce_b64").size != 32 || !validUtf8(bytes(input, "password_utf8_b64"))) return "validate/invalid_field"
+      }
+      "credential" to "upgrade-challenge" -> {
+        val head = ascii("concord-upgrade-challenge-v1\u0000") + sha256(bytes(input, "ticket_b64"))
+        val challenge = bytes(input, "challenge_b64")
+        if (challenge.size != head.size + 32 || !challenge.copyOf(head.size).contentEquals(head)) return "authenticate/invalid_challenge"
+      }
+      "credential" to "upgrade-proof" -> {
+        if (bytes(input, "ticket_b64").size != 32 || bytes(input, "secret_b64").size != 32 || !validSubmission(submissionFields(input))) return "validate/invalid_field"
       }
       "credential" to "descriptor" -> {
         val d = descriptorValid(bytes(input, "descriptor_b64")) ?: return "parse/malformed_descriptor"
@@ -373,6 +405,6 @@ class NonmediaVectorInstrumentedTest {
       assertEquals(name, "${expected.getString("stage")}/${expected.getString("reason")}", classify(v))
       rejected++
     }
-    assertEquals(132, rejected)
+    assertEquals(158, rejected)
   }
 }
