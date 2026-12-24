@@ -7,6 +7,7 @@ import XCTest
 
 /// Test-only ADR-0051 adapter. The production client does not read these formats yet.
 final class NonmediaVectorTests: XCTestCase {
+  /// SHA-384 of docs/design/nonmedia-e2ee-v1-vectors.json and its generator at Self-Hosted c9c4c5b.
   private let pin = "fa59cd5708b3522e380f28b7e5de7ea980b0781b46e42ce89d13489b6b8edf76d0aa597e457432bf2cbf2a2158235ec7" // pragma: allowlist secret
   private let generatorPin = "fc8edac598e4b2818d015eb9d5feeabee10e19963a1d20ea04b9a58ef8a140669dc0d1f066adcf4de811caabf10d8a20" // pragma: allowlist secret
   private let names: [String: [String]] = [
