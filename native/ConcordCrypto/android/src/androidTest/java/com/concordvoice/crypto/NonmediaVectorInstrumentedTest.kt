@@ -391,18 +391,19 @@ class NonmediaVectorInstrumentedTest {
       }
       else -> error("unknown rejecting operation $name")
     }
-    error("rejecting candidate did not reject: $name")
+    return "accept"
   }
 
   @Test fun everyNegativeHasItsDeclaredStageAndReason() {
     val (_, vectors) = corpus()
-    val allNames = (0 until vectors.length()).map { vectors.getJSONObject(it).getString("name") }.toSet()
+    val byName = (0 until vectors.length()).map { vectors.getJSONObject(it) }.associateBy { it.getString("name") }
     var rejected = 0
     for (i in 0 until vectors.length()) {
       val v = vectors.getJSONObject(i); val expected = v.getJSONObject("expect")
       if (expected.getString("verdict") != "reject") continue
       val name = v.getString("name")
-      assertTrue(name, allNames.contains(v.getString("negative_of")))
+      // The candidate it was made from passes, so the classifier does not reject everything.
+      assertEquals(name, "accept", classify(byName.getValue(v.getString("negative_of"))))
       assertEquals(name, "${expected.getString("stage")}/${expected.getString("reason")}", classify(v))
       rejected++
     }

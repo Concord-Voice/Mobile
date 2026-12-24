@@ -390,17 +390,18 @@ final class NonmediaVectorTests: XCTestCase {
       catch { return "authenticate/aead_failure" }
     default: throw CaseError.invalid
     }
-    XCTFail("\(name) did not reject")
-    throw CaseError.invalid
+    return "accept"
   }
 
   func testEveryNegativeHasItsDeclaredStageAndReason() throws {
     let (_, vectors) = try fixture()
-    let names = Set(vectors.compactMap { $0["name"] as? String })
+    let byName = Dictionary(uniqueKeysWithValues: try vectors.map { (try str($0, "name"), $0) })
     var negatives = 0
     for v in vectors where (try? str(dict(v, "expect"), "verdict")) == "reject" {
       let name = try str(v, "name"), expectation = try dict(v, "expect")
-      XCTAssertTrue(names.contains(try str(v, "negative_of")), name)
+      let accepted = try XCTUnwrap(byName[str(v, "negative_of")], name)
+      // The candidate it was made from passes, so the classifier does not reject everything.
+      XCTAssertEqual(try classify(accepted), "accept", name)
       XCTAssertEqual(try classify(v), "\(try str(expectation, "stage"))/\(try str(expectation, "reason"))", name)
       negatives += 1
     }
