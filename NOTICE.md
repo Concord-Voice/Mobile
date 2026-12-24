@@ -123,7 +123,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @types/istanbul-lib-report | 3.0.3 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/istanbul-reports | 3.0.4 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/node | 26.6.5 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
-| @types/react | 19.3.3 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
+| @types/react | 19.3.4 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/source-map | 0.5.2 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/ws | 7.4.7 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/yargs-parser | 21.0.3 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
