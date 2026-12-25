@@ -513,7 +513,7 @@ export async function observe(
   output,
   platformEvidence = {},
   // Tests shorten this to simulate a hung first launch.
-  { launchTimeout = 60000 } = {},
+  { launchTimeout = 180000 } = {},
 ) {
   const expected = JSON.parse(await readFile(manifestPath, 'utf8'));
   if (!/^[0-9a-f]{32}$/.test(expected.nonce) || expected.platform !== platform)
@@ -561,7 +561,8 @@ export async function observe(
             bundleId,
           ]).catch(() => {});
         // A cold Release launch on a slow hosted runner can outlast the 15 s default,
-        // which surfaced as platform-command-failed about 37 s into this stage.
+        // which surfaced as platform-command-failed about 37 s into this stage. Runners
+        // whose simulator took 4 to 6 minutes to boot also outlasted 60 s, twice in a row.
         const launched = await runCommand(
           'xcrun',
           ['simctl', 'launch', device, bundleId],
