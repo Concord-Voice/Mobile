@@ -499,3 +499,166 @@ describe('resetAllStores & session lifecycle cleanup', () => {
     expectAllStoresEmpty();
   });
 });
+
+describe('extended store coverage', () => {
+  const TS = '2026-12-25T09:00:00Z';
+
+  it('covers channelStore upsert, groups, and clearServer', () => {
+    const ch = useChannelStore.getState();
+    ch.setChannels('s1', [
+      { id: 'c2', server_id: 's1', name: 'two', position: 2, type: 'text', created_at: TS, updated_at: TS },
+    ]);
+    ch.upsertChannel({
+      id: 'c1',
+      server_id: 's1',
+      name: 'one',
+      position: 1,
+      type: 'text',
+      created_at: TS,
+      updated_at: TS,
+    });
+    expect(useChannelStore.getState().channelsByServer.get('s1')?.map(c => c.id)).toEqual([
+      'c1',
+      'c2',
+    ]);
+    ch.setGroups('s1', [
+      { id: 'g2', server_id: 's1', name: 'Two', position: 2, created_at: TS, updated_at: TS },
+      { id: 'g1', server_id: 's1', name: 'One', position: 1, created_at: TS, updated_at: TS },
+    ]);
+    expect(useChannelStore.getState().groupsByServer.get('s1')?.map(g => g.id)).toEqual([
+      'g1',
+      'g2',
+    ]);
+    ch.setActiveChannel('s1', 'c1');
+    ch.clearServer('s1');
+    expect(useChannelStore.getState().channelsByServer.has('s1')).toBe(false);
+    expect(useChannelStore.getState().groupsByServer.has('s1')).toBe(false);
+    expect(useChannelStore.getState().activeChannelByServer.has('s1')).toBe(false);
+  });
+
+  it('covers memberStore upsert, remove, presence no-op stability, and clearServer', () => {
+    const m = useMemberStore.getState();
+    m.upsertMember('s1', { userId: 'u1', username: 'alice', status: 'online', roles: [] });
+    m.upsertMember('s1', { userId: 'u2', username: 'bob', status: 'offline', roles: [] });
+    expect(useMemberStore.getState().membersByServer.get('s1')).toHaveLength(2);
+
+    const beforeNoop = useMemberStore.getState().membersByServer;
+    m.setMemberPresence('u1', 'online');
+    expect(useMemberStore.getState().membersByServer).toBe(beforeNoop);
+
+    m.removeMember('s1', 'u2');
+    m.removeMember('missing-server', 'u2');
+    expect(useMemberStore.getState().membersByServer.get('s1')).toHaveLength(1);
+    m.clearServer('s1');
+    expect(useMemberStore.getState().membersByServer.has('s1')).toBe(false);
+  });
+
+  it('covers permissionStore clearChannel and clearServer eviction of mapped channels', () => {
+    const p = usePermissionStore.getState();
+    p.setServerPermissions('s1', String(SEND_MESSAGES));
+    p.setChannelPermissions('c1', String(MANAGE_CHANNELS), 's1');
+    p.setChannelPermissions('c2', String(MANAGE_CHANNELS), 's2');
+
+    p.clearChannel('c2');
+    expect(usePermissionStore.getState().channelPermissions.has('c2')).toBe(false);
+
+    p.clearServer('s1');
+    expect(usePermissionStore.getState().serverPermissions.has('s1')).toBe(false);
+    expect(usePermissionStore.getState().channelPermissions.has('c1')).toBe(false);
+  });
+
+  it('covers friendStore requests, presence, block, and unblock', () => {
+    const f = useFriendStore.getState();
+    f.setFriends([{ userId: 'u1', username: 'alice', status: 'offline' }]);
+    f.upsertFriend({ userId: 'u2', username: 'bob', status: 'online' });
+    f.setFriendPresence('u1', 'dnd');
+    expect(useFriendStore.getState().friends.find(x => x.userId === 'u1')?.status).toBe('dnd');
+    f.removeFriend('u2');
+    expect(useFriendStore.getState().friends).toHaveLength(1);
+
+    f.setIncomingRequests([
+      { id: 'r1', fromUserId: 'u3', fromUsername: 'carol', createdAt: TS },
+    ]);
+    f.addIncomingRequest({ id: 'r2', fromUserId: 'u4', fromUsername: 'dan', createdAt: TS });
+    f.removeIncomingRequest('r1');
+    expect(useFriendStore.getState().incomingRequests.map(r => r.id)).toEqual(['r2']);
+
+    f.setOutgoingRequests([
+      { id: 'o1', fromUserId: 'me', fromUsername: 'me', toUserId: 'u5', toUsername: 'eve', createdAt: TS },
+    ]);
+    f.removeOutgoingRequest('o1');
+    expect(useFriendStore.getState().outgoingRequests).toHaveLength(0);
+
+    f.setBlockedUserIds(['u9']);
+    f.blockUser('u1');
+    expect(useFriendStore.getState().blockedUserIds.has('u1')).toBe(true);
+    expect(useFriendStore.getState().friends).toHaveLength(0);
+    f.unblockUser('u1');
+    expect(useFriendStore.getState().blockedUserIds.has('u1')).toBe(false);
+  });
+
+  it('covers dmStore update, hide, purge, invalid timestamp sorting, and serverStore folder cleanup', () => {
+    const dm = useDMStore.getState();
+    dm.setConversations([
+      {
+        id: 'd1',
+        isGroup: false,
+        isPersonal: false,
+        name: null,
+        participants: [],
+        lastMessage: null,
+        unreadCount: 0,
+        createdAt: 'not-a-date',
+      },
+      {
+        id: 'd2',
+        isGroup: false,
+        isPersonal: false,
+        name: null,
+        participants: [],
+        lastMessage: null,
+        unreadCount: 0,
+        createdAt: TS,
+      },
+    ]);
+    dm.updateConversation('d1', { unreadCount: 3 });
+    dm.setActiveConversation('d1');
+    dm.hideConversation('d1');
+    expect(useDMStore.getState().activeConversationId).toBeNull();
+    dm.purgeConversation('d2');
+    expect(useDMStore.getState().conversations).toHaveLength(0);
+
+    const s = useServerStore.getState();
+    s.upsertServer({ id: 's1', name: 'One', role: 'owner', owner_id: 'u1', created_at: TS, updated_at: TS } as never);
+    s.updateServer('s1', { name: 'One Updated' });
+    s.setFolders([{ id: 'f1', name: 'Main', serverIds: ['s1', 's2'] }]);
+    s.setActiveServer('s1');
+    s.removeServer('s1');
+    expect(useServerStore.getState().activeServerId).toBeNull();
+    expect(useServerStore.getState().folders[0].serverIds).toEqual(['s2']);
+  });
+
+  it('covers unreadStore NaN guard, draftMessageStore prototype keys, and storage backend rejection', async () => {
+    useUnreadStore.getState().setUnread('scope-nan', Number.NaN, Number.NaN);
+    expect(useUnreadStore.getState().byScope.has('scope-nan')).toBe(false);
+    useUnreadStore.getState().markRead('missing-scope');
+
+    const d = useDraftMessageStore.getState();
+    d.setDraft('__proto__', 'evil');
+    d.setDraft('constructor', 'evil');
+    d.setDraft('prototype', 'evil');
+    expect(d.getDraft('__proto__')).toBe('');
+    expect(d.getDraft('toString')).toBe('');
+    d.clearDraft('toString');
+
+    const failingBackend = {
+      getItem: jest.fn(async () => {
+        throw new Error('storage down');
+      }),
+      setItem: jest.fn(async () => {}),
+      removeItem: jest.fn(async () => {}),
+    };
+    const storage = createValidatedStorage(z.object({ drafts: z.record(z.string(), z.string()) }), failingBackend);
+    expect(await storage.getItem('k')).toBeNull();
+  });
+});

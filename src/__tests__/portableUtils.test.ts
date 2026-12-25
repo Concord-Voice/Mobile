@@ -32,7 +32,10 @@ import { unwrapGifEnvelope, wrapGifEnvelope } from '../utils/gifEnvelope';
 import {
   applyTrustDomainToPolicy,
   DEFAULT_LINK_PREVIEW_POLICY,
+  deriveCoarseAllowEmbeddedContent,
+  deriveTrustDomain,
   evaluateLinkPreviewPolicy,
+  isIpLiteralHost,
   normalizeDomainEntry,
   sanitizeLinkPreviewPolicy,
   stripUrlTrackingParams,
@@ -716,5 +719,57 @@ describe('gifEnvelope, dm, dmThreadName, messagePreview, messageCharLimit, uuid,
     expect(errorName(dirty)).toBe('Custom Name');
     expect(errorMessage('not-an-error')).toBe('unknown_error');
     expect(errorName(null)).toBe('unknown');
+  });
+
+  it('covers messagePreview call/attachment/budget<=0, linkPreview helpers, schemeColors prototype keys, and colorMath invalid hex', () => {
+    expect(truncateSenderName('Alice', 0)).toBe('');
+    expect(truncateSenderName('Alice', -3)).toBe('');
+
+    expect(
+      formatCallEventPreview({ caller_user_id: 'me', started_at: TS, status: 'completed', duration_seconds: 10 }, 'me'),
+    ).toBe('Outbound call answered');
+    expect(
+      formatCallEventPreview({ caller_user_id: 'other', started_at: TS, status: 'completed', duration_seconds: 10 }, 'me'),
+    ).toBe('Inbound call answered');
+    expect(
+      formatCallEventPreview({ caller_user_id: 'other', started_at: TS, status: 'missed', duration_seconds: 0 }, 'me'),
+    ).toBe('Inbound call missed');
+    expect(
+      formatCallEventPreview({ caller_user_id: 'other', started_at: TS, status: 'declined', duration_seconds: 0 }),
+    ).toBe('Voice call declined');
+    expect(
+      formatCallEventPreview({ caller_user_id: 'other', started_at: TS, status: 'canceled', duration_seconds: 0 }),
+    ).toBe('Voice call canceled');
+    expect(
+      formatCallEventPreview({ caller_user_id: 'other', started_at: TS, status: 'failed', duration_seconds: 0 }),
+    ).toBe('Voice call failed');
+
+    expect(describeMessagePreview({ attachmentType: 'photo' })).toMatchObject({ kind: 'attachment', suffix: 'Photo' });
+    expect(describeMessagePreview({ attachmentType: 'animated' })).toMatchObject({ kind: 'attachment', suffix: 'GIF' });
+    expect(describeMessagePreview({ attachmentType: 'video' })).toMatchObject({ kind: 'attachment', suffix: 'Video' });
+    expect(describeMessagePreview({ attachmentType: 'audio' })).toMatchObject({ kind: 'attachment', suffix: 'Audio' });
+    expect(describeMessagePreview({ attachmentType: 'file', attachmentMime: 'application/octet-stream' })).toMatchObject({ kind: 'attachment', suffix: 'File' });
+    expect(describeMessagePreview({ content: 'caption', attachmentType: 'photo' })).toMatchObject({ kind: 'text', text: 'caption', suffix: 'Photo' });
+
+    expect(isIpLiteralHost('127.0.0.1')).toBe(true);
+    expect(isIpLiteralHost('[::1]')).toBe(true);
+    expect(isIpLiteralHost('example.com')).toBe(false);
+    expect(deriveTrustDomain('sub.example.com')).toBe('sub.example.com');
+    expect(deriveTrustDomain('www.example.com')).toBe('example.com');
+    expect(deriveTrustDomain('127.0.0.1')).toBeNull();
+    expect(deriveCoarseAllowEmbeddedContent({ ...DEFAULT_LINK_PREVIEW_POLICY, mode: 'allow_all' })).toBe(true);
+    expect(deriveCoarseAllowEmbeddedContent({ ...DEFAULT_LINK_PREVIEW_POLICY, mode: 'deny_all' })).toBe(false);
+    expect(evaluateLinkPreviewPolicy('example.com', { mode: 'allow_all', allowDomains: [], denyDomains: [] })).toBe('allow');
+    expect(evaluateLinkPreviewPolicy('example.com', { mode: 'deny_all', allowDomains: [], denyDomains: [] })).toBe('deny');
+    expect(stripUrlTrackingParams('not-a-url')).toBe('not-a-url');
+    expect(normalizeDomainEntry('')).toBeNull();
+
+    expect(resolvePresetColors('constructor')).toEqual(resolvePresetColors('concord'));
+    expect(resolveUserColors('toString')).toEqual(resolvePresetColors('concord'));
+    expect(resolveUserColors(JSON.stringify({ scheme: 'toString' }))).toEqual(resolvePresetColors('concord'));
+    expect(resolveUserColors(JSON.stringify({ accent_primary: '#112233' })).accentSecondary).toBe('#112233');
+    expect(resolveUserColors(JSON.stringify(['array']))).toEqual(resolvePresetColors('concord'));
+    expect(identityInitialStyle(null)).toBeUndefined();
+    expect(() => relativeLuminance('not-hex')).toThrow('Invalid hex color');
   });
 });

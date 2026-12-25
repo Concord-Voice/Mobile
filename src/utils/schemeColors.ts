@@ -56,6 +56,43 @@ export function resolvePresetColors(
   return PRESET_COLORS[scheme.toLowerCase()] ?? PRESET_COLORS.concord;
 }
 
+function parseJsonColorScheme(raw: string): SchemeAccentColors | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    const rec = parsed as {
+      scheme?: unknown;
+      accent_primary?: unknown;
+      accent_secondary?: unknown;
+    };
+    if (
+      typeof rec.accent_primary === 'string' &&
+      isValidHex(rec.accent_primary)
+    ) {
+      const secondary =
+        typeof rec.accent_secondary === 'string' &&
+        isValidHex(rec.accent_secondary)
+          ? rec.accent_secondary
+          : rec.accent_primary;
+      const { fill, text } = deriveBrandPair(rec.accent_primary, secondary);
+      return {
+        accentPrimary: rec.accent_primary,
+        accentSecondary: secondary,
+        fill,
+        text,
+      };
+    }
+    if (typeof rec.scheme === 'string') {
+      return resolvePresetColors(rec.scheme);
+    }
+  } catch {
+    // Fall back to default Concord preset.
+  }
+  return null;
+}
+
 export function resolveUserColors(
   colorScheme: string | null | undefined,
 ): SchemeAccentColors {
@@ -67,38 +104,7 @@ export function resolveUserColors(
     return direct;
   }
   if (colorScheme.startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(colorScheme);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const rec = parsed as {
-          scheme?: unknown;
-          accent_primary?: unknown;
-          accent_secondary?: unknown;
-        };
-        if (
-          typeof rec.accent_primary === 'string' &&
-          isValidHex(rec.accent_primary)
-        ) {
-          const secondary =
-            typeof rec.accent_secondary === 'string' &&
-            isValidHex(rec.accent_secondary)
-              ? rec.accent_secondary
-              : rec.accent_primary;
-          const { fill, text } = deriveBrandPair(rec.accent_primary, secondary);
-          return {
-            accentPrimary: rec.accent_primary,
-            accentSecondary: secondary,
-            fill,
-            text,
-          };
-        }
-        if (typeof rec.scheme === 'string') {
-          return resolvePresetColors(rec.scheme);
-        }
-      }
-    } catch {
-      // Fall back to default Concord preset.
-    }
+    return parseJsonColorScheme(colorScheme) ?? PRESET_COLORS.concord;
   }
   return PRESET_COLORS.concord;
 }

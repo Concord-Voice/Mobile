@@ -91,7 +91,7 @@ export function split(
   return shares;
 }
 
-export function combine(shares: SecretShare[]): Uint8Array {
+function validateShares(shares: SecretShare[]): number {
   if (shares.length < 2) {
     throw new Error('Need at least 2 shares');
   }
@@ -110,26 +110,35 @@ export function combine(shares: SecretShare[]): Uint8Array {
     }
     seen.add(share.index);
   }
+  return secretLength;
+}
 
+function lagrangeBasis(shares: SecretShare[], i: number): number {
+  const xi = shares[i].index;
+  let lagrange = 1;
+  for (let j = 0; j < shares.length; j++) {
+    if (i === j) {
+      continue;
+    }
+    const xj = shares[j].index;
+    lagrange = gfMul(lagrange, gfDiv(xj, xi ^ xj));
+  }
+  return lagrange;
+}
+
+function interpolateByte(shares: SecretShare[], byteIdx: number): number {
+  let value = 0;
+  for (let i = 0; i < shares.length; i++) {
+    value ^= gfMul(shares[i].data[byteIdx], lagrangeBasis(shares, i));
+  }
+  return value;
+}
+
+export function combine(shares: SecretShare[]): Uint8Array {
+  const secretLength = validateShares(shares);
   const result = new Uint8Array(secretLength);
   for (let byteIdx = 0; byteIdx < secretLength; byteIdx++) {
-    let value = 0;
-    for (let i = 0; i < shares.length; i++) {
-      const xi = shares[i].index;
-      let lagrange = 1;
-
-      for (let j = 0; j < shares.length; j++) {
-        if (i === j) {
-          continue;
-        }
-        const xj = shares[j].index;
-        lagrange = gfMul(lagrange, gfDiv(xj, xi ^ xj));
-      }
-
-      value ^= gfMul(shares[i].data[byteIdx], lagrange);
-    }
-    result[byteIdx] = value;
+    result[byteIdx] = interpolateByte(shares, byteIdx);
   }
-
   return result;
 }

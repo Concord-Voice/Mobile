@@ -29,6 +29,16 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return out;
 }
 
+function paddingLength(value: string): number {
+  if (value.endsWith('==')) {
+    return 2;
+  }
+  if (value.endsWith('=')) {
+    return 1;
+  }
+  return 0;
+}
+
 export function base64ToBytes(value: string): Uint8Array {
   if (!CANONICAL_BASE64.test(value)) {
     throw new Error('Invalid base64');
@@ -36,7 +46,7 @@ export function base64ToBytes(value: string): Uint8Array {
   if (value.length === 0) {
     return new Uint8Array(0);
   }
-  const pad = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  const pad = paddingLength(value);
   const out = new Uint8Array((value.length / 4) * 3 - pad);
   let j = 0;
   for (let i = 0; i < value.length; i += 4) {
@@ -74,8 +84,9 @@ export function base64urlToBuffer(base64url: string): ArrayBuffer {
 }
 
 export function bufferToBase64url(buffer: ArrayBuffer): string {
-  return bytesToBase64(new Uint8Array(buffer))
+  const encoded = bytesToBase64(new Uint8Array(buffer))
     .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/[=]{1,2}$/, '');
+    .replace(/\//g, '_');
+  const pad = paddingLength(encoded);
+  return pad === 0 ? encoded : encoded.slice(0, -pad);
 }

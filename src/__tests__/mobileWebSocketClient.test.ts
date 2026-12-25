@@ -542,4 +542,147 @@ describe('MobileWebSocketClient', () => {
 
     client.disconnect();
   });
+
+  it('unsubscribes channels, servers, DMs, and state listeners cleanly', async () => {
+    const { sockets, client } = setup();
+    const states: string[] = [];
+    const offState = client.onConnectionState(s => states.push(s));
+
+    client.connect();
+    await flushMicrotasks();
+    const sock = sockets[0];
+    sock.onopen?.();
+    sock.onmessage?.({ data: JSON.stringify({ type: 'connection_ready', data: {} }) });
+
+    client.subscribeChannel(UUID_CH1);
+    client.subscribeServer(UUID_SRV1);
+    client.subscribeDM(UUID_DM1);
+    client.unsubscribeChannel(UUID_CH1);
+    client.unsubscribeServer(UUID_SRV1);
+    client.unsubscribeDM(UUID_DM1);
+
+    const types = sock.sent.map(f => f.type);
+    expect(types).toEqual([
+      'subscribe',
+      'subscribe_server',
+      'subscribe_dm',
+      'unsubscribe',
+      'unsubscribe_server',
+      'unsubscribe_dm',
+    ]);
+
+    offState();
+    const countBefore = states.length;
+    client.disconnect();
+    expect(states).toHaveLength(countBefore);
+  });
+
+  it('retires active socket, clears isReady, and fails waiters immediately on authGeneration change', async () => {
+    const api = createMockApi();
+    const { sockets, client } = setup({ api });
+
+    client.connect('token-gen-1');
+    await flushMicrotasks();
+    const s1 = sockets[0];
+    s1.onopen?.();
+    s1.onmessage?.({ data: JSON.stringify({ type: 'connection_ready', data: {} }) });
+    expect(client.isReady).toBe(true);
+
+    const sendPromise = client.sendMessage(UUID_CH1, 'ct', 1, 'nonce-retire');
+    api.authGeneration = 2;
+    api.wsReconnect.retire();
+    client.renewToken('token-gen-2', 2);
+
+    await expect(sendPromise).rejects.toThrow('Socket retired');
+    expect(client.isReady).toBe(false);
+    expect(s1.handlersNullAtClose).toBe(true);
+    client.disconnect();
+  });
+
+  it('renews token on onopen if refreshed while connecting and queues overlapping renewals', async () => {
+    const api = createMockApi();
+    let resolveTicket!: (value: string) => void;
+    api.wsTicket.mockImplementationOnce(
+      () => new Promise<string>(resolve => { resolveTicket = resolve; }),
+    );
+    const { sockets, client } = setup({ api });
+
+    client.connect('token-1');
+    client.renewToken('token-2', 1);
+    resolveTicket('ticket-1');
+    await flushMicrotasks();
+
+    const sock = sockets[0];
+    sock.onopen?.();
+    expect(sock.sent[0]).toEqual({ type: 'auth_renew', data: { token: 'token-2' } });
+
+    // Queue overlapping renewal while awaiting ack
+    client.renewToken('token-3', 1);
+    sock.onmessage?.({ data: JSON.stringify({ type: 'auth_renew_result', data: { ok: true } }) });
+    expect(sock.sent[1]).toEqual({ type: 'auth_renew', data: { token: 'token-3' } });
+
+    client.disconnect();
+  });
+
+  it('triggers readyTimeoutMs fallback resubscribe and rejects sends when disconnected or timed out', async () => {
+    const api = createMockApi();
+    const sockets: MockSocket[] = [];
+    const client = new MobileWebSocketClient(api as unknown as ConcordApi, {
+      createSocket: url => {
+        const sock = createMockSocket(url);
+        sockets.push(sock);
+        return sock;
+      },
+      readyTimeoutMs: 500,
+      sendTimeoutMs: 1_000,
+    });
+    await expect(client.sendMessage(UUID_CH1, 'ct', 1, 'n0')).rejects.toThrow(
+      'WebSocket is not connected',
+    );
+
+    client.connect();
+    await flushMicrotasks();
+    const sock = sockets[0];
+    client.subscribeChannel(UUID_CH1);
+    sock.onopen?.();
+
+    jest.advanceTimersByTime(500);
+    expect(sock.sent.map(f => f.type)).toContain('subscribe');
+
+    const sendPromise = client.sendMessage(UUID_CH1, 'ct', 1, 'n-timeout');
+    // Mismatched scopeId ack is ignored
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'message_ack',
+        data: { id: UUID_MSG2, channel_id: UUID_SRV1, nonce: 'n-timeout', created_at: '2026-12-25T09:00:00Z' },
+      }),
+    });
+    jest.advanceTimersByTime(1_000);
+    await expect(sendPromise).rejects.toThrow('Timed out waiting for message_ack');
+
+    client.disconnect();
+  });
+
+  it('resets reconnectAttempts on manual connect() after reaching error state', async () => {
+    const api = createMockApi();
+    api.wsTicket.mockRejectedValue(new Error('offline'));
+    const client = new MobileWebSocketClient(api as unknown as ConcordApi, {
+      createSocket: createMockSocket,
+      maxReconnectAttempts: 1,
+      baseReconnectDelayMs: 100,
+      random: () => 0.5,
+    });
+
+    client.connect('token-1');
+    await flushMicrotasks();
+    jest.advanceTimersByTime(500);
+    await flushMicrotasks();
+    expect(client.connectionState).toBe('error');
+
+    api.wsTicket.mockResolvedValueOnce('recovered-ticket');
+    client.connect('token-1');
+    await flushMicrotasks();
+    expect(client.connectionState).toBe('connecting');
+    client.disconnect();
+  });
 });
