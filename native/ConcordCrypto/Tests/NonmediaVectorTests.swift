@@ -7,8 +7,9 @@ import XCTest
 
 /// Test-only ADR-0051 adapter. The production client does not read these formats yet.
 final class NonmediaVectorTests: XCTestCase {
-  private let pin = "4a16bb107203d840152ce432bcbeda286c7ecb79b2b519713eebb2d3701589433f54fad511d0e52b439ea230d49833e2"
-  private let generatorPin = "73594b0ff16df7b20976ce1e22cf7b6bb82a7ec0af783bfe896805e8b560339c600fa93a68eaa651874a8850ea0938bd"
+  /// SHA-384 of docs/design/nonmedia-e2ee-v1-vectors.json and its generator at Self-Hosted c9c4c5b.
+  private let pin = "fa59cd5708b3522e380f28b7e5de7ea980b0781b46e42ce89d13489b6b8edf76d0aa597e457432bf2cbf2a2158235ec7" // pragma: allowlist secret
+  private let generatorPin = "fc8edac598e4b2818d015eb9d5feeabee10e19963a1d20ea04b9a58ef8a140669dc0d1f066adcf4de811caabf10d8a20" // pragma: allowlist secret
   private let names: [String: [String]] = [
     "message-v1": ["realm", "scope", "scope_id", "message_id", "sender_id", "key_epoch", "content_kind"],
     "blob-v1": ["realm", "account_id", "blob_purpose", "schema_version"],
@@ -51,7 +52,7 @@ final class NonmediaVectorTests: XCTestCase {
       let bodyStart = raw.firstIndex(of: 10),
       let bodyPin = root["vectors_sha384"] as? String else { throw CaseError.invalid }
     guard sha384(Data(raw[(bodyStart + 1)...])) == bodyPin else { throw CaseError.invalid }
-    XCTAssertEqual(vectors.count, 672)
+    XCTAssertEqual(vectors.count, 307)
     XCTAssertEqual(Set(vectors.compactMap { $0["name"] as? String }).count, vectors.count)
     return (raw, vectors)
   }
@@ -147,6 +148,19 @@ final class NonmediaVectorTests: XCTestCase {
   private func hmac(_ data: Data, key: Data) -> Data {
     Data(HMAC<SHA256>.authenticationCode(for: data, using: SymmetricKey(data: key)))
   }
+  private func sha256(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
+  private func submissionFields(_ input: [String: Any]) throws -> [Data] {
+    guard let fields = input["submission_fields"] as? [String] else { throw CaseError.invalid }
+    return try fields.map(base64)
+  }
+  /// Fields 4 to 13 are five pairs of an expected version and a ciphertext.
+  private func validSubmission(_ fields: [Data]) -> Bool {
+    fields.count == 14 && stride(from: 4, to: 14, by: 2).allSatisfy { i in
+      guard let text = String(data: fields[i], encoding: .utf8), let version = Int64(text), String(version) == text,
+        (0...9_007_199_254_740_991).contains(version) else { return false }
+      return version != 0 || fields[i + 1].isEmpty
+    }
+  }
   private func expand(_ prk: Data, _ label: String) -> Data { hmac(Data(label.utf8) + Data([0, 1]), key: prk) }
   private func seal(_ plain: Data, key: Data, nonce: Data, aad: Data) throws -> Data {
     let result = try AES.GCM.seal(plain, using: SymmetricKey(data: key), nonce: AES.GCM.Nonce(data: nonce), authenticating: aad)
@@ -184,7 +198,7 @@ final class NonmediaVectorTests: XCTestCase {
 
   func testPinnedCorpusAndAllAcceptedCases() throws {
     let (_, vectors) = try fixture()
-    var legacyMatrices = 0, upgradeMatrices = 0
+    var upgradeMatrices = 0
     var uniform: [[String: Any]] = []
     for v in vectors where (try? str(dict(v, "expect"), "verdict")) == "accept" {
       let name = try str(v, "name"), suite = try str(v, "suite"), op = try str(v, "operation")
@@ -196,7 +210,7 @@ final class NonmediaVectorTests: XCTestCase {
       case ("credential", "derive"):
         let password = try XCTUnwrap(String(data: bytes(input, "password_utf8_b64"), encoding: .utf8), name)
         let salt = try bytes(input, "salt_b64")
-        let root = try ConcordCrypto.deriveArgon2id(password: password, salt: salt).withUnsafeBytes { Data($0) }
+        let root = try ConcordCrypto.deriveArgon2id(password: password, salt: salt + Data("concord-credential-root-v1\0".utf8)).withUnsafeBytes { Data($0) }
         XCTAssertEqual(root.base64EncodedString(), try str(outputs, "root_b64"), name)
         var generation = (input["generation"] as? NSNumber)?.uint64Value.bigEndian ?? 0
         let bind = Data("concord-credential-bind-v1\0".utf8) + Data(try str(input, "realm").utf8) + (try bytes(input, "subject_b64")) + withUnsafeBytes(of: &generation) { Data($0) }
@@ -204,6 +218,34 @@ final class NonmediaVectorTests: XCTestCase {
         XCTAssertEqual(expand(prk, "concord-auth-secret-v1").base64URLEncodedWithoutPadding, try str(outputs, "auth_b64"), name)
         XCTAssertEqual(expand(prk, "concord-wrap-key-v1").base64EncodedString(), try str(outputs, "wrap_b64"), name)
         XCTAssertEqual(expand(prk, "concord-prefs-key-v1").base64EncodedString(), try str(outputs, "prefs_b64"), name)
+      case ("credential", "legacy-proof"):
+        let password = try XCTUnwrap(String(data: bytes(input, "password_utf8_b64"), encoding: .utf8), name)
+        let verifier = try ConcordCrypto.deriveArgon2id(password: password, salt: bytes(input, "legacy_salt_b64")).withUnsafeBytes { Data($0) }
+        let emailDigest = sha256(try bytes(input, "email_utf8_b64"))
+        var message = Data("concord-legacy-login-v1\0".utf8) + Data(try str(input, "realm").utf8)
+        message += try bytes(input, "subject_b64")
+        message += emailDigest
+        message += try bytes(input, "nonce_b64")
+        XCTAssertEqual(verifier, try bytes(outputs, "verifier_b64"), name)
+        XCTAssertEqual(emailDigest, try bytes(outputs, "email_digest_b64"), name)
+        XCTAssertEqual(hmac(message, key: verifier), try bytes(outputs, "proof_b64"), name)
+      case ("credential", "upgrade-challenge"):
+        let digest = sha256(try bytes(input, "ticket_b64")), secret = try bytes(outputs, "secret_b64")
+        XCTAssertEqual(secret.count, 32, name)
+        XCTAssertEqual(digest, try bytes(outputs, "ticket_digest_b64"), name)
+        XCTAssertEqual(Data("concord-upgrade-challenge-v1\0".utf8) + digest + secret, try bytes(input, "challenge_b64"), name)
+      case ("credential", "upgrade-proof"):
+        let fields = try submissionFields(input)
+        XCTAssertTrue(validSubmission(fields), name)
+        var submission = Data("concord-upgrade-submission-v1\0".utf8)
+        for field in fields {
+          submission += withUnsafeBytes(of: UInt32(field.count).bigEndian) { Data($0) }
+          submission += field
+        }
+        let digest = sha256(submission)
+        let message = Data("concord-upgrade-proof-v1\0".utf8) + sha256(try bytes(input, "ticket_b64")) + digest
+        XCTAssertEqual(digest, try bytes(outputs, "submission_digest_b64"), name)
+        XCTAssertEqual(hmac(message, key: try bytes(input, "secret_b64")), try bytes(outputs, "proof_b64"), name)
       case ("credential", "descriptor"):
         let d = try XCTUnwrap(validDescriptor(bytes(input, "descriptor_b64")), name)
         XCTAssertEqual(d[1] as? String, outputs["realm"] as? String, name)
@@ -240,9 +282,6 @@ final class NonmediaVectorTests: XCTestCase {
         XCTAssertEqual(formatTags[format], tag, name)
         let (nonce, sealed) = try wirePayload(format, bytes(input, "envelope_b64"))
         XCTAssertEqual(try open(sealed, key: bytes(input, "key_b64"), nonce: nonce, aad: bytes(input, "expected_context_b64")).base64EncodedString(), try str(outputs, "plaintext_b64"), name)
-      case ("policy", "legacy-continuation"):
-        XCTAssertEqual([outputs["decision"] as? String, outputs["reason"] as? String], legacyDecision(input).map(Optional.some), name)
-        if name.contains("/matrix/") { legacyMatrices += 1 }
       case ("policy", "upgrade-outcome"):
         XCTAssertEqual([outputs["decision"] as? String, outputs["reason"] as? String], upgradeDecision(input).map(Optional.some), name)
         if name.contains("/matrix/") { upgradeMatrices += 1 }
@@ -255,7 +294,6 @@ final class NonmediaVectorTests: XCTestCase {
       default: XCTFail("unknown operation \(suite)/\(op)")
       }
     }
-    XCTAssertEqual(legacyMatrices, 384)
     XCTAssertEqual(upgradeMatrices, 96)
     XCTAssertEqual(uniform.count, 3)
     if uniform.count == 3 {
@@ -264,17 +302,6 @@ final class NonmediaVectorTests: XCTestCase {
     }
   }
 
-  private func legacyDecision(_ i: [String: Any]) -> [String] {
-    if i["account_protocol"] as? String != "legacy" { return ["deny", "not-legacy"] }
-    if i["authority_proof"] as? String == "absent" { return ["deny", "missing-authority-proof"] }
-    if i["authority_proof"] as? String == "invalid" { return ["deny", "invalid-authority-proof"] }
-    if i["freshness"] as? String != "current" { return ["deny", "stale-authority-proof"] }
-    if i["account_match"] as? Bool != true { return ["deny", "wrong-account"] }
-    if i["realm_match"] as? Bool != true { return ["deny", "wrong-realm"] }
-    if i["not_expired"] as? Bool != true { return ["deny", "expired-proof"] }
-    if i["control_plane_continuation"] as? Bool != true { return ["deny", "no-continuation"] }
-    return ["submit-raw-password", "eligible"]
-  }
   private func upgradeDecision(_ i: [String: Any]) -> [String] {
     if i["commit_state"] as? String == "ambiguous" { return ["reconcile", "ambiguous-commit"] }
     if i["mfa_complete"] as? Bool != true { return ["deny", "mfa-required"] }
@@ -300,6 +327,15 @@ final class NonmediaVectorTests: XCTestCase {
       if try scalars(str(input, "utf16_units_hex")) == nil { return "validate/invalid_unicode" }
     case ("credential", "derive"):
       if try bytes(input, "subject_b64").count != 32 || bytes(input, "salt_b64").count != 16 || !canonicalUUID(input["realm"] as Any) || !(1...9_007_199_254_740_991).contains(exactInt(input["generation"] as Any) ?? -1) || String(data: bytes(input, "password_utf8_b64"), encoding: .utf8) == nil { return "validate/invalid_field" }
+    case ("credential", "legacy-proof"):
+      if exactInt(input["m_kib"] as Any) != 65_536 || exactInt(input["t"] as Any) != 3 || exactInt(input["p"] as Any) != 4 { return "validate/weak_parameters" }
+      if try bytes(input, "legacy_salt_b64").count != 16 || bytes(input, "subject_b64").count != 32 || bytes(input, "email_utf8_b64").isEmpty || bytes(input, "nonce_b64").count != 32 || String(data: bytes(input, "password_utf8_b64"), encoding: .utf8) == nil { return "validate/invalid_field" }
+    case ("credential", "upgrade-challenge"):
+      let head = Data("concord-upgrade-challenge-v1\0".utf8) + sha256(try bytes(input, "ticket_b64"))
+      let challenge = try bytes(input, "challenge_b64")
+      if challenge.count != head.count + 32 || challenge.prefix(head.count) != head { return "authenticate/invalid_challenge" }
+    case ("credential", "upgrade-proof"):
+      if try bytes(input, "ticket_b64").count != 32 || bytes(input, "secret_b64").count != 32 || !validSubmission(submissionFields(input)) { return "validate/invalid_field" }
     case ("credential", "descriptor"):
       guard let d = validDescriptor(try bytes(input, "descriptor_b64")) else { return "parse/malformed_descriptor" }
       if d[5] as? Int != 65_536 || d[6] as? Int != 3 || d[7] as? Int != 4 { return "validate/weak_parameters" }
@@ -354,21 +390,22 @@ final class NonmediaVectorTests: XCTestCase {
       catch { return "authenticate/aead_failure" }
     default: throw CaseError.invalid
     }
-    XCTFail("\(name) did not reject")
-    throw CaseError.invalid
+    return "accept"
   }
 
   func testEveryNegativeHasItsDeclaredStageAndReason() throws {
     let (_, vectors) = try fixture()
-    let names = Set(vectors.compactMap { $0["name"] as? String })
+    let byName = Dictionary(uniqueKeysWithValues: try vectors.map { (try str($0, "name"), $0) })
     var negatives = 0
     for v in vectors where (try? str(dict(v, "expect"), "verdict")) == "reject" {
       let name = try str(v, "name"), expectation = try dict(v, "expect")
-      XCTAssertTrue(names.contains(try str(v, "negative_of")), name)
+      let accepted = try XCTUnwrap(byName[str(v, "negative_of")], name)
+      // The candidate it was made from passes, so the classifier does not reject everything.
+      XCTAssertEqual(try classify(accepted), "accept", name)
       XCTAssertEqual(try classify(v), "\(try str(expectation, "stage"))/\(try str(expectation, "reason"))", name)
       negatives += 1
     }
-    XCTAssertEqual(negatives, 132)
+    XCTAssertEqual(negatives, 158)
   }
 }
 

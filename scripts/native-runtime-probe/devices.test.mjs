@@ -769,7 +769,7 @@ process.exit(64);`,
         );
         assert.deepEqual(
           JSON.parse(await readFile(join(output, 'vector-tests.json'), 'utf8')),
-          { tests: 2, vectors: 672, rejecting: 132, passed: true },
+          { tests: 2, vectors: 307, rejecting: 158, passed: true },
         );
         const release = await readFile(normalRelease, 'utf8').catch(() => null);
         assert.ok(
@@ -844,7 +844,7 @@ test('requires both iOS vector tests to pass exactly once', () => {
     "Test Case '-[ConcordCrypto_Tests.NonmediaVectorTests testEveryNegativeHasItsDeclaredStageAndReason]' passed (0.1 seconds).",
   ];
   assert.deepEqual(iosVectorSummary(rows.join('\n')), {
-    tests: 2, vectors: 672, rejecting: 132, passed: true,
+    tests: 2, vectors: 307, rejecting: 158, passed: true,
   });
   assert.throws(() => iosVectorSummary(rows[0]));
   assert.throws(() => iosVectorSummary(rows.join('\n') + '\n' + rows[0]));
@@ -868,7 +868,7 @@ test('accepts only the two real Android vector instrumentation completions', () 
     'INSTRUMENTATION_CODE: -1',
   ];
   assert.deepEqual(androidVectorSummary(lines.join('\n')), {
-    tests: 2, vectors: 672, rejecting: 132, passed: true,
+    tests: 2, vectors: 307, rejecting: 158, passed: true,
   });
   assert.equal(androidVectorSummary(lines.join('\r\n')).passed, true);
   for (const changed of [

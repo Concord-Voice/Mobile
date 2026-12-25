@@ -9,4 +9,6 @@ useDefault = true
 [allowlist]
   paths = [
     ".secrets.baseline",
+    # Shared test vectors copied from the Self-Hosted repository: synthetic bytes, no secrets.
+    "^native/ConcordCrypto/(Tests|android/src/androidTest/assets)/nonmedia-e2ee-v1-vectors\\.json$",
   ]

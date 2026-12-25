@@ -155,7 +155,7 @@ export function androidVectorSummary(log) {
     lines.filter(line => line === 'INSTRUMENTATION_CODE: -1').length !== 1
   )
     refuse('android-vector-result-incomplete');
-  return { tests: 2, vectors: 672, rejecting: 132, passed: true };
+  return { tests: 2, vectors: 307, rejecting: 158, passed: true };
 }
 
 // CI shares one derivedData across the workflow build, the native tests and the
@@ -262,7 +262,7 @@ export function iosVectorSummary(log) {
     )
   )
     refuse('ios-vector-test-matrix-failed');
-  return { tests: 2, vectors: 672, rejecting: 132, passed: true };
+  return { tests: 2, vectors: 307, rejecting: 158, passed: true };
 }
 
 export function nativeTestFailure(log) {
