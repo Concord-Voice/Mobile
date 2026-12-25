@@ -1,0 +1,27 @@
+/**
+ * Clears all portable domain Zustand stores on sign-out or session expiry.
+ */
+import { useChannelStore } from './channelStore';
+import { useChatStore } from './chatStore';
+import { useDMStore } from './dmStore';
+import { useDraftMessageStore } from './draftMessageStore';
+import { useFriendStore } from './friendStore';
+import { useMemberStore } from './memberStore';
+import { usePermissionStore } from './permissionStore';
+import { useSavedGifsStore } from './savedGifsStore';
+import { useServerStore } from './serverStore';
+import { useUnreadStore } from './unreadStore';
+
+export function resetAllStores(): void {
+  useChatStore.getState().reset();
+  useDMStore.getState().reset();
+  useFriendStore.getState().reset();
+  useServerStore.getState().reset();
+  useChannelStore.getState().reset();
+  useMemberStore.getState().reset();
+  usePermissionStore.getState().reset();
+  useUnreadStore.getState().reset();
+  useDraftMessageStore.getState().reset();
+  useDraftMessageStore.persist.clearStorage();
+  useSavedGifsStore.getState().reset();
+}

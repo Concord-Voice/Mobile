@@ -177,6 +177,11 @@ export class ConcordApi {
   onExpired: (() => void) | null = null;
   /** Called whenever the token pair changes, so a persisted copy can be rewritten (best effort). */
   onRotated: (() => void) | null = null;
+  /** Called on every token adoption with the current access token and auth generation. */
+  onTokenRefreshed:
+    | ((accessToken: string, authGeneration: number) => void)
+    | null = null;
+  private _authGeneration = 0;
   /** App Attest, used only when the server asks for attestation. Null: never attest. */
   attester: Attester | null = null;
   private attestation: { token: string; sessionId: string } | null = null;
@@ -199,14 +204,30 @@ export class ConcordApi {
     return this.session.userId;
   }
 
+  /** Current in-memory access token, or null when signed out or awaiting first resume refresh. */
+  get accessToken(): string | null {
+    return this.session?.accessToken || null;
+  }
+
+  /** Current session id, or null when signed out. */
+  get sessionId(): string | null {
+    return this.session?.sessionId || null;
+  }
+
+  /** Monotonic auth lineage counter; advances on login, resume, and logout, NOT same-login refresh. */
+  get authGeneration(): number {
+    return this._authGeneration;
+  }
+
   /** Call after a request (the ticket), so the client info has resolved. */
-  wsUrl(ticket: string): string {
+  wsUrl(ticket: string, options?: { voiceRosterV2?: boolean }): string {
     // ponytail: no URLSearchParams, React Native's polyfill lacks set().
     let query = `ticket=${encodeURIComponent(ticket)}`;
     if (this.clientNow)
       query += `&client_version=${encodeURIComponent(
         this.clientNow.version,
       )}&client_platform=${encodeURIComponent(this.clientNow.platform)}`;
+    if (options?.voiceRosterV2) query += '&voice_roster_v2=1';
     return `${this.base.replace(/^http/, 'ws')}/ws?${query}`;
   }
 
@@ -351,19 +372,32 @@ export class ConcordApi {
     return record(parsed);
   }
 
-  private adopt(result: Record<string, unknown>, userId?: string): void {
+  private adopt(
+    result: Record<string, unknown>,
+    userId?: string,
+    newGeneration = false,
+  ): void {
+    const accessToken = text(result.access_token);
+    const refreshToken = text(result.refresh_token);
+    const sessionId = text(result.session_id);
+    const resolvedUserId = userId ?? text(record(result.user).id);
+    if (newGeneration) {
+      this._authGeneration += 1;
+      this.refreshing = null;
+    }
     const expiresIn = result.expires_in;
     this.session = {
-      accessToken: text(result.access_token),
-      refreshToken: text(result.refresh_token),
-      sessionId: text(result.session_id),
-      userId: userId ?? text(record(result.user).id),
+      accessToken,
+      refreshToken,
+      sessionId,
+      userId: resolvedUserId,
       expiresAt:
         typeof expiresIn === 'number' && expiresIn > 0
           ? Date.now() + expiresIn * 1000
           : undefined,
     };
     this.onRotated?.();
+    this.onTokenRefreshed?.(this.session.accessToken, this._authGeneration);
   }
 
   /**
@@ -430,6 +464,7 @@ export class ConcordApi {
   async resume(saved: SavedSession): Promise<void> {
     // Picked field by field: a tampered record cannot smuggle in an access token.
     const { refreshToken, sessionId, userId } = saved;
+    this._authGeneration += 1;
     this.session = { accessToken: '', refreshToken, sessionId, userId };
     try {
       await this.refresh();
@@ -464,6 +499,7 @@ export class ConcordApi {
               this.session === current
             ) {
               this.wsReconnect.retire();
+              this._authGeneration += 1;
               this.session = null;
               this.onExpired?.();
             }
@@ -480,6 +516,7 @@ export class ConcordApi {
   /** Revokes this session server-side; the local session is cleared even if that fails. */
   async logout(): Promise<void> {
     this.wsReconnect.retire();
+    this.refreshing = null;
     const session = this.session;
     if (!session) return;
     try {
@@ -487,6 +524,7 @@ export class ConcordApi {
         'X-Refresh-Token': session.refreshToken,
       });
     } finally {
+      this._authGeneration += 1;
       this.session = null;
       this.attestation = null;
     }
@@ -599,6 +637,8 @@ export class ConcordApi {
         pending_id: pendingId,
         code,
       }),
+      undefined,
+      true,
     );
   }
 
@@ -619,7 +659,7 @@ export class ConcordApi {
       };
     }
     const keys = this.loginKeys(result);
-    this.adopt(result);
+    this.adopt(result, undefined, true);
     return { kind: 'signed_in', keys };
   }
 
@@ -641,7 +681,7 @@ export class ConcordApi {
       code,
     });
     const keys = this.loginKeys(result);
-    this.adopt(result);
+    this.adopt(result, undefined, true);
     return keys;
   }
 
@@ -712,6 +752,12 @@ export class ConcordApi {
     conversationId: string,
     version?: number,
   ): Promise<{ wrappedKey: string; keyVersion: number }> {
+    if (
+      version !== undefined &&
+      (!Number.isSafeInteger(version) || version < 1)
+    ) {
+      throw new Error('Invalid key version');
+    }
     const query = version === undefined ? '' : `?version=${version}`;
     const key = record(
       (
@@ -847,6 +893,10 @@ export class ConcordApi {
   }
 
   async wsTicket(): Promise<string> {
-    return text((await this.call('POST', '/auth/ws-ticket')).ticket);
+    const ticket = text((await this.call('POST', '/auth/ws-ticket')).ticket);
+    if (!/^[A-Za-z0-9._-]+$/.test(ticket) || ticket.length > 4096) {
+      throw new Error('Invalid WebSocket ticket');
+    }
+    return ticket;
   }
 }

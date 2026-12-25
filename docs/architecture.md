@@ -12,7 +12,10 @@ The [system guide for this revision](https://github.com/Concord-Voice/.github/bl
 | [Screens](../src/ui) | Show existing conversations, unread counts, message text, and attachments. Users can log out from the You tab. Servers and Alerts show placeholders. |
 | [Session store](../src/state/session.ts) | Owns the authentication stage, current API client, and native identity handle. It manages biometric resume and session cleanup. |
 | [Control-plane client](../src/core/ConcordApi.ts) | Calls the REST API under `/api/v1`. It manages tokens, attestation, DM history, file requests, and socket tickets. |
-| [DM socket](../src/core/DmSocket.ts) | Subscribes to DM events and matches send requests to server acknowledgments. |
+| [DM socket](../src/core/DmSocket.ts) | Subscribes to DM events and matches send requests to server acknowledgments (legacy single-conversation view until UI migration). |
+| [Multiplexed WS client](../src/core/MobileWebSocketClient.ts) | Session-scoped WebSocket client over `app://concord-mobile` with Zod 4 (`jitless`) frame validation, `#2270` overload cooldown, `auth_renew`, heartbeat, tracked resubscriptions, and correlated send waiters. |
+| [Shared protocol & helpers](../src/protocol) | Pure-TS ports of the 91-event wire contract (`wsEvents.ts`), voice policy modules, ADR-0051 context codec (`nonmediaContext.ts`), and typed E2EE errors. Zero secret key bytes or WebCrypto runtimes enter JavaScript. |
+| [Portable Zustand stores](../src/stores) | Domain stores (`chatStore`, `dmStore`, `friendStore`, `serverStore`, `channelStore`, `memberStore`, `permissionStore`, `unreadStore`, `draftMessageStore`, `savedGifsStore`) with Zod-validated persistence and `resetAllStores()` wired to sign-out and session expiry. |
 | [Conversation](../src/state/conversation.ts) | Owns one open conversation. It merges history with live events and releases key handles when the chat closes. |
 | [Crypto bridge](../src/ConcordCrypto.ts) | Calls the native module. JavaScript receives opaque handles for unwrapped keys and plaintext for display. |
 | [Native module](../native/ConcordCrypto) | Encrypts and decrypts messages, decrypts files, and manages platform storage. |

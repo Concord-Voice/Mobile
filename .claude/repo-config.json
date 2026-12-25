@@ -15,6 +15,15 @@
       "(^|/)scripts/repo-config\\.sh$"
     ]
   },
+  "review_agents": {
+    "patterns": [
+      { "glob": "src/ui/**", "agent": "frontend-reviewer" },
+      { "glob": "native/**", "agent": "e2ee-reviewer" },
+      { "glob": "src/ConcordCrypto.ts", "agent": "e2ee-reviewer" },
+      { "glob": "src/protocol/**", "agent": "e2ee-reviewer" },
+      { "label": "domain: e2ee", "agent": "e2ee-reviewer" }
+    ]
+  },
   "bots": [
     {
       "match": "gitar",
