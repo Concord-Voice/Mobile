@@ -896,7 +896,7 @@ test('native 1013 uses the real API-owned gate across DMs until an exact manual 
       DmSocket.open(url, createNative, 15000, options),
     );
     const microtasks = async () => {
-      for (let i = 0; i < 8; i++) await Promise.resolve();
+      for (let i = 0; i < 14; i++) await Promise.resolve();
     };
     const first = new Conversation(
       api,

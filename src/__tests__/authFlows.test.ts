@@ -9,29 +9,66 @@ const REG_HANDLE =
 const LOGIN_HANDLE =
   '00000000-0000-4000-8000-0000000000BB' as cryptoMock.KeyHandle;
 
-jest.mock('../ConcordCrypto', () => ({
-  createIdentity: jest.fn(async () => ({
+jest.mock('../ConcordCrypto', () => {
+  const createIdentity = jest.fn(async () => ({
     privateKeyHandle: '00000000-0000-4000-8000-0000000000AA',
     publicKeySpkiBase64: 'PUBKEY==',
     wrappedPrivateKeyBase64: 'WRAP==',
     keyDerivationSalt: 'SALT==',
     keyDerivationAlg: 'argon2id',
-  })),
-  unlockIdentity: jest.fn(async () => '00000000-0000-4000-8000-0000000000BB'),
-  releaseAll: jest.fn(async () => {}),
-  releaseKey: jest.fn(async () => {}),
-  persistIdentity: jest.fn(async () => {}),
-  loadIdentity: jest.fn(async () => '00000000-0000-4000-8000-0000000000BB'),
-  deleteIdentity: jest.fn(async () => {}),
-  saveSession: jest.fn(async () => {}),
-  loadSession: jest.fn(async () => null),
-  deleteSession: jest.fn(async () => {}),
-  deleteAllSessionBindingKeys: jest.fn(async () => {}),
-  randomId: jest.fn(async () => '00000000-0000-4000-8000-000000000001'),
-  clearAttachments: jest.fn(async () => {}),
-  nativeErrorCode: (e: unknown) =>
-    (e as { code?: string } | null)?.code ?? null,
-}));
+  }));
+  const unlockIdentity = jest.fn(
+    async () => '00000000-0000-4000-8000-0000000000BB',
+  );
+  const persistIdentity = jest.fn(async () => {});
+  const loadIdentity = jest.fn(
+    async () => '00000000-0000-4000-8000-0000000000BB',
+  );
+  return {
+    createIdentity,
+    createIdentityWithPreferences: jest.fn(async (pw: string) => ({
+      ...(await (createIdentity as jest.Mock)(pw)),
+      preferencesKeyHandle: '00000000-0000-4000-8000-0000000000CC',
+    })),
+    unlockIdentity,
+    unlockIdentityWithPreferences: jest.fn(
+      async (pw: string, s: string, w: string, a: string) => ({
+        privateKeyHandle: await (unlockIdentity as jest.Mock)(pw, s, w, a),
+        preferencesKeyHandle: '00000000-0000-4000-8000-0000000000CC',
+        publicKeySpkiBase64: 'PUBKEY==',
+      }),
+    ),
+    rewrapIdentityWithPassword: jest.fn(async () => ({
+      publicKeySpkiBase64: 'PUBKEY==',
+      wrappedPrivateKeyBase64: 'WRAP==',
+      keyDerivationSalt: 'SALT==',
+      keyDerivationAlg: 'argon2id',
+      preferencesKeyHandle: '00000000-0000-4000-8000-0000000000DD',
+    })),
+    releaseAll: jest.fn(async () => {}),
+    releaseKey: jest.fn(async () => {}),
+    persistIdentity,
+    persistIdentityWithPreferences: jest.fn(
+      async (pk: string, _prefs: string | null, acct: string) =>
+        (persistIdentity as jest.Mock)(pk, acct),
+    ),
+    loadIdentity,
+    loadIdentityWithPreferences: jest.fn(async (acct: string, reason: string) => ({
+      privateKeyHandle: await (loadIdentity as jest.Mock)(acct, reason),
+      preferencesKeyHandle: '00000000-0000-4000-8000-0000000000CC',
+      publicKeySpkiBase64: 'PUBKEY==',
+    })),
+    deleteIdentity: jest.fn(async () => {}),
+    saveSession: jest.fn(async () => {}),
+    loadSession: jest.fn(async () => null),
+    deleteSession: jest.fn(async () => {}),
+    deleteAllSessionBindingKeys: jest.fn(async () => {}),
+    randomId: jest.fn(async () => '00000000-0000-4000-8000-000000000001'),
+    clearAttachments: jest.fn(async () => {}),
+    nativeErrorCode: (e: unknown) =>
+      (e as { code?: string } | null)?.code ?? null,
+  };
+});
 
 function mockResponse(status: number, body: unknown): Response {
   return {

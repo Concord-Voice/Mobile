@@ -1,9 +1,13 @@
 /**
  * Registration email verification & Account Recovery verification/reset screens.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  RequesterDeviceRecoveryAttempt,
+  type DeviceRecoveryView,
+} from '../e2ee/trustedDeviceRecovery';
 import { useSession } from '../state/session';
 import {
   AuthErrorLine,
@@ -145,19 +149,91 @@ export function RecoveryVerify({
   );
 }
 
-export function RecoveryReset() {
+type RecoveryMode = 'key' | 'device' | 'reset';
+
+export function RecoveryReset({
+  recoveryToken,
+  hasRecoveryKey,
+  hasTrustedDevices,
+}: Readonly<{
+  recoveryToken?: string;
+  hasRecoveryKey?: boolean;
+  hasTrustedDevices?: boolean;
+}> = {}) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const busy = useSession(s => s.busy);
-  const { completeRecoveryResetAccount, cancelRecovery } = useSession();
+  const api = useSession(s => s.api);
+  const {
+    completeRecoveryResetAccount,
+    completeRecoveryWithKey,
+    completeRecoveryWithDeviceHandle,
+    cancelRecovery,
+  } = useSession();
+  const defaultMode: RecoveryMode = hasRecoveryKey
+    ? 'key'
+    : hasTrustedDevices
+      ? 'device'
+      : 'reset';
+  const [mode, setMode] = useState<RecoveryMode>(defaultMode);
+  const [recoveryKey, setRecoveryKey] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
+  const [deviceView, setDeviceView] = useState<DeviceRecoveryView | null>(null);
+  const attemptRef = useRef<RequesterDeviceRecoveryAttempt | null>(null);
+
+  useEffect(() => {
+    return () => {
+      attemptRef.current?.dispose();
+      attemptRef.current = null;
+    };
+  }, []);
+
+  const startDeviceRequest = async () => {
+    if (!api || !recoveryToken) return;
+    attemptRef.current?.dispose();
+    const attempt = new RequesterDeviceRecoveryAttempt(
+      api,
+      recoveryToken,
+      next => setDeviceView(next),
+    );
+    attemptRef.current = attempt;
+    await attempt.start();
+  };
 
   const submit = () => {
     const pw = newPassword;
     setNewPassword('');
+    if (mode === 'key') {
+      const rk = recoveryKey;
+      setRecoveryKey('');
+      completeRecoveryWithKey(rk, pw).catch(() => {});
+      return;
+    }
+    if (mode === 'device') {
+      const handle = attemptRef.current?.takeRecoveredKeyHandle();
+      if (handle) {
+        completeRecoveryWithDeviceHandle(handle, pw).catch(() => {});
+      }
+      return;
+    }
     completeRecoveryResetAccount(pw).catch(() => {});
   };
+
+  const modeTabs: Array<{ id: RecoveryMode; label: string }> = [
+    ...(hasRecoveryKey ? [{ id: 'key' as const, label: 'Recovery Key' }] : []),
+    ...(hasTrustedDevices
+      ? [{ id: 'device' as const, label: 'Trusted Device' }]
+      : []),
+    { id: 'reset', label: 'Reset Keys' },
+  ];
+
+  const canSubmit =
+    mode === 'key'
+      ? newPassword.length >= 8 && recoveryKey.trim().length > 0
+      : mode === 'device'
+        ? newPassword.length >= 8 && deviceView?.status === 'complete'
+        : newPassword.length >= 8 && acknowledged;
 
   return (
     <View
@@ -182,24 +258,141 @@ export function RecoveryReset() {
         </Text>
       </Pressable>
       <Text style={[displayFontStyle(24), { color: theme.text }]}>
-        Reset account keys
+        {mode === 'reset' ? 'Reset account keys' : 'Recover encryption keys'}
       </Text>
-      <View
-        style={[
-          styles.warningBox,
-          { backgroundColor: theme.bgSecondary, borderColor: theme.danger },
-        ]}
-      >
-        <Text style={[bodyFontStyle(13.5, true), { color: theme.danger }]}>
-          Encrypted history will be reset
-        </Text>
-        <Text
-          style={[bodyFontStyle(13), styles.warningBody, { color: theme.textSecondary }]}
+      {modeTabs.length > 1 ? (
+        <View style={styles.modeRow}>
+          {modeTabs.map(tab => (
+            <Pressable
+              key={tab.id}
+              accessibilityRole="button"
+              accessibilityState={{ selected: mode === tab.id }}
+              style={[
+                styles.modeChip,
+                {
+                  borderColor: mode === tab.id ? theme.accent : theme.border,
+                  backgroundColor: theme.bgSecondary,
+                },
+              ]}
+              onPress={() => setMode(tab.id)}
+            >
+              <Text style={[bodyFontStyle(12.5, mode === tab.id), { color: theme.text }]}>
+                {tab.label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+
+      {mode === 'key' ? (
+        <AuthField
+          label="Account recovery key"
+          value={recoveryKey}
+          onChangeText={setRecoveryKey}
+          placeholder="Paste your Base58 recovery key"
+        />
+      ) : null}
+
+      {mode === 'device' ? (
+        <View
+          style={[
+            styles.warningBox,
+            { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+          ]}
         >
-          Setting a new password without your recovery phrase generates fresh
-          encryption keys. Previous encrypted messages cannot be decrypted.
-        </Text>
-      </View>
+          {deviceView ? (
+            <>
+              <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
+                Status: {deviceView.status}
+              </Text>
+              {deviceView.fingerprint ? (
+                <Text style={[bodyFontStyle(14, true), { color: theme.text }]}>
+                  {deviceView.fingerprint}
+                </Text>
+              ) : null}
+              {deviceView.status === 'offered' && !deviceView.confirmed ? (
+                <Pressable
+                  accessibilityRole="button"
+                  style={[styles.checkRow, { borderColor: theme.accent }]}
+                  onPress={() => {
+                    attemptRef.current?.confirmMatch().catch(() => {});
+                  }}
+                >
+                  <Text style={[bodyFontStyle(13, true), { color: theme.accent }]}>
+                    Fingerprints match on both devices
+                  </Text>
+                </Pressable>
+              ) : null}
+              {deviceView.status === 'pending' ||
+              deviceView.status === 'offered' ||
+              deviceView.status === 'approved-locked' ? (
+                <Pressable
+                  accessibilityRole="button"
+                  style={[styles.checkRow, { borderColor: theme.border }]}
+                  onPress={() => {
+                    attemptRef.current?.poll().catch(() => {});
+                  }}
+                >
+                  <Text style={[bodyFontStyle(13), { color: theme.text }]}>
+                    Check status
+                  </Text>
+                </Pressable>
+              ) : null}
+              {deviceView.error ? (
+                <Text style={[bodyFontStyle(13), { color: theme.danger }]}>
+                  {deviceView.error}
+                </Text>
+              ) : null}
+              {deviceView.status === 'error' ||
+              deviceView.status === 'rejected' ? (
+                <Pressable
+                  accessibilityRole="button"
+                  style={[styles.checkRow, { borderColor: theme.accent }]}
+                  onPress={() => {
+                    startDeviceRequest().catch(() => {});
+                  }}
+                >
+                  <Text style={[bodyFontStyle(13, true), { color: theme.accent }]}>
+                    Start new device request
+                  </Text>
+                </Pressable>
+              ) : null}
+            </>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.checkRow, { borderColor: theme.accent }]}
+              onPress={() => {
+                startDeviceRequest().catch(() => {});
+              }}
+            >
+              <Text style={[bodyFontStyle(13.5, true), { color: theme.accent }]}>
+                Request approval from trusted device
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      ) : null}
+
+      {mode === 'reset' ? (
+        <View
+          style={[
+            styles.warningBox,
+            { backgroundColor: theme.bgSecondary, borderColor: theme.danger },
+          ]}
+        >
+          <Text style={[bodyFontStyle(13.5, true), { color: theme.danger }]}>
+            Encrypted history will be reset
+          </Text>
+          <Text
+            style={[bodyFontStyle(13), styles.warningBody, { color: theme.textSecondary }]}
+          >
+            Setting a new password without your recovery phrase generates fresh
+            encryption keys. Previous encrypted messages cannot be decrypted.
+          </Text>
+        </View>
+      ) : null}
+
       <AuthField
         label="New password"
         value={newPassword}
@@ -207,27 +400,29 @@ export function RecoveryReset() {
         secure
         placeholder="At least 8 characters"
       />
-      <Pressable
-        accessibilityRole="checkbox"
-        accessibilityState={{ checked: acknowledged }}
-        style={[
-          styles.checkRow,
-          {
-            borderColor: acknowledged ? theme.accent : theme.border,
-            backgroundColor: theme.bgSecondary,
-          },
-        ]}
-        onPress={() => setAcknowledged(prev => !prev)}
-      >
-        <Text style={[bodyFontStyle(13.5), { color: theme.text }]}>
-          {acknowledged ? '☑ ' : '☐ '}I understand my old encrypted history will
-          be permanently unreadable.
-        </Text>
-      </Pressable>
+      {mode === 'reset' ? (
+        <Pressable
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: acknowledged }}
+          style={[
+            styles.checkRow,
+            {
+              borderColor: acknowledged ? theme.accent : theme.border,
+              backgroundColor: theme.bgSecondary,
+            },
+          ]}
+          onPress={() => setAcknowledged(prev => !prev)}
+        >
+          <Text style={[bodyFontStyle(13.5), { color: theme.text }]}>
+            {acknowledged ? '☑ ' : '☐ '}I understand my old encrypted history will
+            be permanently unreadable.
+          </Text>
+        </Pressable>
+      ) : null}
       <AuthErrorLine />
       <AuthSubmit
-        title="Reset password and keys"
-        disabled={newPassword.length < 8 || !acknowledged}
+        title={mode === 'reset' ? 'Reset password and keys' : 'Recover and set password'}
+        disabled={!canSubmit}
         onPress={submit}
       />
     </View>
@@ -255,5 +450,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: radii.md,
     padding: 12,
+  },
+  modeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  modeChip: {
+    borderWidth: 1,
+    borderRadius: radii.md,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
   },
 });

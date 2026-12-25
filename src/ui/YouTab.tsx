@@ -2,7 +2,7 @@
  * Prototype Profile / "You" tab: avatar, E2EE verified badge, status selector,
  * 4-theme switcher, message density toggle, account/security rows, and logout.
  */
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -19,6 +19,7 @@ import {
 } from '../stores/uiStore';
 import type { PresenceStatus } from '../types/auth';
 import { Avatar } from './components/Avatar';
+import { EncryptionKeysScreen } from './EncryptionKeysScreen';
 import {
   bodyFontStyle,
   displayFontStyle,
@@ -133,10 +134,12 @@ export function YouTab() {
   const theme = useTheme();
   const api = useSession(s => s.api);
   const signOut = useSession(s => s.signOut);
+  const needsKeyUpgrade = useSession(s => s.needsKeyUpgrade);
   const profile = useProfileStore(s => s.profile);
   const setProfile = useProfileStore(s => s.setProfile);
   const presenceStatus = useUIStore(s => s.presenceStatus);
   const setPresenceStatus = useUIStore(s => s.setPresenceStatus);
+  const [showEncryptionKeys, setShowEncryptionKeys] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -153,6 +156,10 @@ export function YouTab() {
       live = false;
     };
   }, [api, setProfile]);
+
+  if (showEncryptionKeys) {
+    return <EncryptionKeysScreen onBack={() => setShowEncryptionKeys(false)} />;
+  }
 
   const displayName = profile?.displayName ?? profile?.username ?? 'You';
   const usernameTag = profile ? `@${profile.username}` : 'Signed in';
@@ -231,25 +238,42 @@ export function YouTab() {
             { backgroundColor: theme.bgSecondary, borderColor: theme.border },
           ]}
         >
-          {SETTINGS_ROWS.map((label, idx) => (
-            <View
-              key={label}
-              style={[
-                styles.settingsRow,
-                idx < SETTINGS_ROWS.length - 1 && {
-                  borderBottomColor: theme.border,
-                  borderBottomWidth: StyleSheet.hairlineWidth,
-                },
-              ]}
-            >
-              <Text style={[bodyFontStyle(15), { color: theme.text }]}>
-                {label}
-              </Text>
-              <Text style={[bodyFontStyle(16), { color: theme.textMuted }]}>
-                ›
-              </Text>
-            </View>
-          ))}
+          {SETTINGS_ROWS.map((label, idx) => {
+            const isKeys = label === 'Encryption Keys';
+            const rowStyle = [
+              styles.settingsRow,
+              idx < SETTINGS_ROWS.length - 1 && {
+                borderBottomColor: theme.border,
+                borderBottomWidth: StyleSheet.hairlineWidth,
+              },
+            ];
+            const inner = (
+              <>
+                <Text style={[bodyFontStyle(15), { color: theme.text }]}>
+                  {label}
+                  {isKeys && needsKeyUpgrade ? ' (Upgrade)' : ''}
+                </Text>
+                <Text style={[bodyFontStyle(16), { color: theme.textMuted }]}>
+                  ›
+                </Text>
+              </>
+            );
+            return isKeys ? (
+              <Pressable
+                key={label}
+                accessibilityRole="button"
+                accessibilityLabel="Encryption Keys"
+                style={rowStyle}
+                onPress={() => setShowEncryptionKeys(true)}
+              >
+                {inner}
+              </Pressable>
+            ) : (
+              <View key={label} style={rowStyle}>
+                {inner}
+              </View>
+            );
+          })}
         </View>
 
         <Pressable
