@@ -8,19 +8,26 @@ The [system guide for this revision](https://github.com/Concord-Voice/.github/bl
 
 | Component | Responsibility |
 | --- | --- |
-| [App entry point](../App.tsx) | Restores a session and selects the sign-in, multi-factor authentication (MFA), or Home screen. |
-| [Screens](../src/ui) | Show existing conversations, unread counts, message text, and attachments. Users can log out from the You tab. Servers and Alerts show placeholders. |
-| [Session store](../src/state/session.ts) | Owns the authentication stage, current API client, and native identity handle. It manages biometric resume and session cleanup. |
-| [Control-plane client](../src/core/ConcordApi.ts) | Calls the REST API under `/api/v1`. It manages tokens, attestation, DM history, file requests, and socket tickets. |
+| [App entry point](../App.tsx) | Restores a session and selects Welcome/Login, Registration, Recovery, multi-factor authentication (MFA), or the Home navigation shell using the active theme. |
+| [Screens & components](../src/ui) | 4-theme prototype design system (`theme.ts`), reusable primitives (`components/`), Auth/Onboarding flows (`SignIn.tsx`, `AuthScreens.tsx`), bottom tabs (`Messages`, `Servers`, `Alerts`, `You`), collapsible server folders (`ServersTab.tsx`), partial edge-swipe/hamburger server drawer (`ServerDrawer.tsx`), Profile/You settings (`YouTab.tsx`), and DM chat (`Chat.tsx`). |
+| [Session store](../src/state/session.ts) | Owns the authentication stage (login, registration verification, recovery verification/MFA/reset), current API client, closure-scoped `pendingRegistrationHandle` & TTL-bounded `pendingPassword`, and native identity handle. Manages biometric resume and cleanup. |
+| [Control-plane client](../src/core/ConcordApi.ts) | Calls the REST API under `/api/v1`. Manages tokens, attestation, registration/resend, recovery (`code`/`token` + MFA + account reset), profile (`GET /users/me` mapping `header_image_url`), server list, DM history, file requests, and socket tickets. |
+| [SSO validator & native bridges](../src/core/ssoCallback.ts) | Pure-TS PKCE verifier, exact scheme/host/path, and single-use TTL-bounded `state` callback validator (`ssoCallback.ts`) plus capability-gated `sso.ts` and `passkey.ts` interfaces (no unverified deep-link registrations yet). |
 | [DM socket](../src/core/DmSocket.ts) | Subscribes to DM events and matches send requests to server acknowledgments (legacy single-conversation view until UI migration). |
 | [Multiplexed WS client](../src/core/MobileWebSocketClient.ts) | Session-scoped WebSocket client over `app://concord-mobile` with Zod 4 (`jitless`) frame validation, `#2270` overload cooldown, `auth_renew`, heartbeat, tracked resubscriptions, and correlated send waiters. |
 | [Shared protocol & helpers](../src/protocol) | Pure-TS ports of the 91-event wire contract (`wsEvents.ts`), voice policy modules, ADR-0051 context codec (`nonmediaContext.ts`), and typed E2EE errors. Zero secret key bytes or WebCrypto runtimes enter JavaScript. |
-| [Portable Zustand stores](../src/stores) | Domain stores (`chatStore`, `dmStore`, `friendStore`, `serverStore`, `channelStore`, `memberStore`, `permissionStore`, `unreadStore`, `draftMessageStore`, `savedGifsStore`) with Zod-validated persistence and `resetAllStores()` wired to sign-out and session expiry. |
+| [Portable Zustand stores](../src/stores) | Domain stores (`chatStore`, `dmStore`, `friendStore`, `serverStore`, `channelStore`, `memberStore`, `permissionStore`, `unreadStore`, `draftMessageStore`, `savedGifsStore`), in-memory `profileStore`, and Zod-validated `uiStore` (memory storage for theme/density prefs; never stored in Keychain/Keystore) with `resetAllStores()` wired to sign-out and session expiry. |
 | [Conversation](../src/state/conversation.ts) | Owns one open conversation. It merges history with live events and releases key handles when the chat closes. |
 | [Crypto bridge](../src/ConcordCrypto.ts) | Calls the native module. JavaScript receives opaque handles for unwrapped keys and plaintext for display. |
 | [Native module](../native/ConcordCrypto) | Encrypts and decrypts messages, decrypts files, and manages platform storage. |
 
-## Sign-in and local storage
+## Theme, fonts, and navigation shell
+
+The client bundles `Droidiga.otf` (display) and `SourceSans.otf` (body) in `android/app/src/main/assets/fonts/` and `ios/ConcordVoice/Fonts/` (registered via `UIAppFonts` in `ios/ConcordVoice/Info.plist`). Full font licenses are preserved in `assets/fonts/LICENSES.md` and summarized in `NOTICE.md`. `src/ui/theme.ts` provides all four dark-first prototype themes (`Concord`, `Leviathan`, `Fox Den`, `Hacker`) with WCAG-audited contrast tokens and platform-mapped font names (`SourceSansPro-Regular` on iOS, `SourceSans` on Android).
+
+`src/ui/Home.tsx` implements the bottom tab shell (`Messages`, `Servers`, `Alerts`, `You`), ambient E2EE hairline, `ConnectionBanner`, accessible `SkeletonList` loading states, and `EmptyState` views. `ServersTab.tsx` renders collapsible folders and standalone server cards; selecting a server opens `ServerDrawer.tsx` (`Channels` and `Members` tabs) via the header hamburger button or a 24px left-edge swipe gesture on the Home shell. `YouTab.tsx` provides profile display, status selection, 4-theme switching, message density toggling, settings rows, and log out. Theme and density preferences are stored in `uiStore` using Zod-validated memory storage and never touch the 5-field Keychain/Keystore session record.
+
+## Sign-in, registration, recovery, and local storage
 
 The user enters a server address, email address, and password. The client accepts HTTPS and permits HTTP only for local development hosts. It sends its machine identifier with requests. When available, it includes the app version and platform for the server's minimum-version check.
 

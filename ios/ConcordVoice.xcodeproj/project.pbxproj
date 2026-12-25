@@ -9,6 +9,8 @@
 /* Begin PBXBuildFile section */
 		0C80B921A6F3F58F76C31292 /* libPods-ConcordVoice.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 5DCACB8F33CDC322A6C60F78 /* libPods-ConcordVoice.a */; };
 		13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB51A68108700A75B9A /* Images.xcassets */; };
+		4A1F2B3C4D5E6F708192A3B4 /* Droidiga.otf in Resources */ = {isa = PBXBuildFile; fileRef = 4A1F2B3C4D5E6F708192A3B5 /* Droidiga.otf */; };
+		4A1F2B3C4D5E6F708192A3B6 /* SourceSans.otf in Resources */ = {isa = PBXBuildFile; fileRef = 4A1F2B3C4D5E6F708192A3B7 /* SourceSans.otf */; };
 		761780ED2CA45674006654EE /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 761780EC2CA45674006654EE /* AppDelegate.swift */; };
 		81AB9BB82411601600AC10FF /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */; };
 		C630FCE325ED5E7EE66B80B0 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */; };
@@ -20,6 +22,8 @@
 		13B07FB61A68108700A75B9A /* Info.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = Info.plist; path = ConcordVoice/Info.plist; sourceTree = "<group>"; };
 		13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = PrivacyInfo.xcprivacy; path = ConcordVoice/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		3B4392A12AC88292D35C810B /* Pods-ConcordVoice.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-ConcordVoice.debug.xcconfig"; path = "Target Support Files/Pods-ConcordVoice/Pods-ConcordVoice.debug.xcconfig"; sourceTree = "<group>"; };
+		4A1F2B3C4D5E6F708192A3B5 /* Droidiga.otf */ = {isa = PBXFileReference; lastKnownFileType = file; name = Droidiga.otf; path = ConcordVoice/Fonts/Droidiga.otf; sourceTree = "<group>"; };
+		4A1F2B3C4D5E6F708192A3B7 /* SourceSans.otf */ = {isa = PBXFileReference; lastKnownFileType = file; name = SourceSans.otf; path = ConcordVoice/Fonts/SourceSans.otf; sourceTree = "<group>"; };
 		5709B34CF0A7D63546082F79 /* Pods-ConcordVoice.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-ConcordVoice.release.xcconfig"; path = "Target Support Files/Pods-ConcordVoice/Pods-ConcordVoice.release.xcconfig"; sourceTree = "<group>"; };
 		5DCACB8F33CDC322A6C60F78 /* libPods-ConcordVoice.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-ConcordVoice.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		761780EC2CA45674006654EE /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = ConcordVoice/AppDelegate.swift; sourceTree = "<group>"; };
@@ -43,6 +47,8 @@
 			isa = PBXGroup;
 			children = (
 				13B07FB51A68108700A75B9A /* Images.xcassets */,
+				4A1F2B3C4D5E6F708192A3B5 /* Droidiga.otf */,
+				4A1F2B3C4D5E6F708192A3B7 /* SourceSans.otf */,
 				761780EC2CA45674006654EE /* AppDelegate.swift */,
 				13B07FB61A68108700A75B9A /* Info.plist */,
 				81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */,
@@ -160,6 +166,8 @@
 			files = (
 				81AB9BB82411601600AC10FF /* LaunchScreen.storyboard in Resources */,
 				13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */,
+				4A1F2B3C4D5E6F708192A3B4 /* Droidiga.otf in Resources */,
+				4A1F2B3C4D5E6F708192A3B6 /* SourceSans.otf in Resources */,
 				C630FCE325ED5E7EE66B80B0 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -674,3 +674,12 @@ and other contributors. The complete license is retained in
 are documented in `vendor/deepmerge/README.md`.
 
 This repository uses `ste-writing` to edit technical documentation. The skill adapts the [cure for AI slop writing kit](https://github.com/woosal1337/blog/tree/b912d5fa59f368253683af2ebfac64ad6d08312d/videos/ep01-the-cure-for-ai-slop). Copyright (c) 2026 Ege Çelebi, MIT License.
+
+## Bundled fonts
+
+| Font | File | License | Copyright / Source |
+| --- | --- | --- | --- |
+| Droidiga | `Droidiga.otf` | Commercial freeware (designer grant) | Copyright (c) 2013 Frank Hemmekam — https://www.fontspace.com/droidiga-font-f29933 |
+| Source Sans Pro | `SourceSans.otf` | SIL OFL 1.1 (RFN "Source") | Copyright (c) 2010, 2012 Adobe Systems Incorporated — https://github.com/adobe-fonts/source-sans-pro |
+
+Full license texts and evidence records are preserved in `assets/fonts/LICENSES.md`.
