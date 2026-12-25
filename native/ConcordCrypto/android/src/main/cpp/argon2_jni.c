@@ -10,9 +10,10 @@
 jbyteArray Java_com_concordvoice_crypto_Argon2_hash(JNIEnv *env, jclass cls, jint t, jint m, jint p,
                                          jbyteArray password, jbyteArray salt, jint outLen) {
   (void)cls;
-  if (t <= 0 || m <= 0 || p <= 0 || outLen <= 0 || outLen > 64) return NULL;
+  if (password == NULL || salt == NULL || t <= 0 || m <= 0 || p <= 0 || outLen <= 0 || outLen > 64) return NULL;
   jsize pwdLen = (*env)->GetArrayLength(env, password);
   jsize saltLen = (*env)->GetArrayLength(env, salt);
+  if (pwdLen < 0 || saltLen < 0) return NULL;
   unsigned char *pwd = malloc(pwdLen > 0 ? (size_t)pwdLen : 1);
   unsigned char *saltBytes = malloc(saltLen > 0 ? (size_t)saltLen : 1);
   unsigned char out[64];
@@ -28,6 +29,7 @@ jbyteArray Java_com_concordvoice_crypto_Argon2_hash(JNIEnv *env, jclass cls, jin
   }
   secure_wipe_memory(out, sizeof out);
   if (pwd != NULL) secure_wipe_memory(pwd, pwdLen > 0 ? (size_t)pwdLen : 1);
+  if (saltBytes != NULL) secure_wipe_memory(saltBytes, saltLen > 0 ? (size_t)saltLen : 1);
   free(pwd);
   free(saltBytes);
   return result;

@@ -7,6 +7,8 @@ import { NativeModules } from 'react-native';
  */
 export type KeyHandle = string & { readonly __brand: 'ConcordKeyHandle' };
 
+export type KeyDerivationAlg = 'argon2id' | 'pbkdf2';
+
 export type CreatedIdentity = {
   privateKeyHandle: KeyHandle;
   publicKeySpkiBase64: string;
@@ -15,13 +17,156 @@ export type CreatedIdentity = {
   keyDerivationAlg: 'argon2id';
 };
 
+export type CreatedIdentityWithPreferences = CreatedIdentity & {
+  preferencesKeyHandle: KeyHandle;
+};
+
+export type UnlockedIdentity = {
+  privateKeyHandle: KeyHandle;
+  preferencesKeyHandle: KeyHandle;
+  publicKeySpkiBase64: string;
+};
+
+export type RewrappedIdentity = {
+  publicKeySpkiBase64: string;
+  wrappedPrivateKeyBase64: string;
+  keyDerivationSalt: string;
+  keyDerivationAlg: 'argon2id';
+  preferencesKeyHandle: KeyHandle;
+};
+
+export type LoadedIdentityBundle = {
+  privateKeyHandle: KeyHandle;
+  preferencesKeyHandle: KeyHandle | null;
+  publicKeySpkiBase64: string;
+};
+
+export type NonmediaScope = 'channel' | 'dm';
+export type NonmediaBlobPurpose =
+  | 'preferences'
+  | 'saved_gifs'
+  | 'friend_organization'
+  | 'presence_overrides';
+
+export type MessageV1Context = {
+  realm: string;
+  scope: NonmediaScope;
+  scopeId: string;
+  messageId: string;
+  senderId: string;
+  keyEpoch: number;
+  contentKind: 'message-body';
+};
+
+export type BlobV1Context = {
+  realm: string;
+  accountId: string;
+  blobPurpose: NonmediaBlobPurpose;
+  schemaVersion: 1;
+};
+
+export type AccountEkWrapV1Context = {
+  realm: string;
+  accountId: string;
+  keyPurpose: 'account-rsa-oaep4096-pss-sha256';
+  accountKeyGeneration: number;
+  credentialGeneration: number;
+};
+
+export type RecoveryWrapV1Context = {
+  realm: string;
+  accountId: string;
+  keyPurpose: 'account-rsa-oaep4096-pss-sha256';
+  recoveryPurpose: 'user-account-recovery-key';
+  recoveryKeyGeneration: number;
+  accountKeyGeneration: number;
+};
+
+export type RecoveryPrefsWrapV1Context = {
+  realm: string;
+  accountId: string;
+  keyPurpose: 'preferences-aes256-gcm';
+  recoveryPurpose: 'user-account-recovery-key';
+  recoveryKeyGeneration: number;
+  credentialGeneration: number;
+};
+
+export type AttachmentV4BaseContext = {
+  realm: string;
+  scope: NonmediaScope;
+  scopeId: string;
+  fileId: string;
+  uploaderId: string;
+  keyEpoch: number;
+};
+
+export type ChannelKeyCapsuleV1Context = {
+  realm: string;
+  scope: NonmediaScope;
+  scopeId: string;
+  keyEpoch: number;
+  recipientId: string;
+  recipientKeyGeneration: number;
+  distributorId: string;
+  distributorRootDigestBase64: string;
+};
+
+export type ParsedCredentialDescriptor = {
+  realm: string;
+  subjectBase64: string;
+  generation: number;
+  saltBase64: string;
+  mKib: 65536;
+  t: 3;
+  p: 4;
+};
+
+export type AttachmentEnvelopeVersion = 2 | 3;
+
+export type PreparedAttachmentUpload = {
+  uploadId: KeyHandle;
+  envelopeVersion: AttachmentEnvelopeVersion;
+  plaintextBytes: number;
+  ciphertextBytes: number;
+  chunkSize: 8388608;
+  totalChunks: number;
+};
+
+export type EncryptedAttachmentChunk = {
+  partId: KeyHandle;
+  byteLength: number;
+};
+
+export type ChunkUploadResponse = {
+  status: number;
+  body: string;
+  retryAfter: string | null;
+};
+
+export type CreatedSessionBindingKey = {
+  keyId: KeyHandle;
+  jwkThumbprint: string;
+};
+
 type NativeCrypto = {
   unlockIdentity(
     password: string,
     saltBase64: string,
     wrapped: string,
   ): Promise<unknown>;
+  unlockIdentityWithPreferences(
+    password: string,
+    saltBase64: string,
+    wrapped: string,
+    keyDerivationAlg: string,
+  ): Promise<unknown>;
   createIdentity(password: string): Promise<unknown>;
+  createIdentityWithPreferences(password: string): Promise<unknown>;
+  rewrapIdentityWithPassword(
+    privateKeyHandle: string,
+    newPassword: string,
+  ): Promise<unknown>;
+  publicKeySpki(privateKeyHandle: string): Promise<unknown>;
   generateChannelKey(): Promise<unknown>;
   unwrapChannelKey(wrapped: string, privateKeyHandle: string): Promise<unknown>;
   wrapChannelKey(
@@ -33,10 +178,28 @@ type NativeCrypto = {
     ciphertextBase64: string,
     channelKeyHandle: string,
   ): Promise<unknown>;
+  encryptBlob(
+    plaintextJson: string,
+    preferencesKeyHandle: string,
+  ): Promise<unknown>;
+  decryptBlob(
+    ciphertextBase64: string,
+    preferencesKeyHandle: string,
+  ): Promise<unknown>;
   releaseKey(handle: string): Promise<unknown>;
   releaseAll(): Promise<unknown>;
   persistIdentity(privateKeyHandle: string, account: string): Promise<unknown>;
+  persistIdentityWithPreferences(
+    privateKeyHandle: string,
+    preferencesKeyHandle: string | null,
+    account: string,
+  ): Promise<unknown>;
   loadIdentity(
+    account: string,
+    reason: string,
+    allowUI: boolean,
+  ): Promise<unknown>;
+  loadIdentityWithPreferences(
     account: string,
     reason: string,
     allowUI: boolean,
@@ -45,6 +208,105 @@ type NativeCrypto = {
   saveSession(record: string): Promise<unknown>;
   loadSession(): Promise<unknown>;
   deleteSession(): Promise<unknown>;
+  createSessionBindingKey(): Promise<unknown>;
+  signSessionRefreshProof(
+    keyId: string,
+    method: string,
+    url: string,
+    refreshToken: string | null,
+    iatSeconds: number | null,
+  ): Promise<unknown>;
+  deleteSessionBindingKey(keyId: string): Promise<unknown>;
+  deleteAllSessionBindingKeys(): Promise<unknown>;
+  parseCredentialDescriptor(
+    authenticatedRealm: string,
+    descriptorUtf8: string,
+  ): Promise<unknown>;
+  channelKeyCapsuleLabel(fields: readonly unknown[]): Promise<unknown>;
+  deriveSplitCredential(
+    password: string,
+    descriptorUtf8: string,
+    authenticatedRealm: string,
+  ): Promise<unknown>;
+  computeLegacyLoginProof(
+    password: string,
+    mKib: number,
+    t: number,
+    p: number,
+    legacySaltBase64: string,
+    realm: string,
+    subjectBase64: string,
+    emailUtf8: string,
+    nonceBase64: string,
+  ): Promise<unknown>;
+  openUpgradeChallenge(
+    challengeCiphertextBase64: string,
+    ticketBase64: string,
+    privateKeyHandle: string,
+  ): Promise<unknown>;
+  computeUpgradeProof(
+    upgradeSecretHandle: string,
+    ticketBase64: string,
+    submissionFieldsUtf8: readonly string[],
+  ): Promise<unknown>;
+  rewrapIdentityWithSplitWrapKey(
+    privateKeyHandle: string,
+    wrapKeyHandle: string,
+  ): Promise<unknown>;
+  decryptMessageV1(
+    envelope: string,
+    channelKeyHandle: string,
+    fields: readonly unknown[],
+  ): Promise<unknown>;
+  decryptBlobV1(
+    envelope: string,
+    preferencesKeyHandle: string,
+    fields: readonly unknown[],
+  ): Promise<unknown>;
+  unwrapIdentityV1(
+    envelope: string,
+    wrapKeyHandle: string,
+    fields: readonly unknown[],
+  ): Promise<unknown>;
+  unwrapRecoveryKeysV1(
+    privateEnvelope: string,
+    privateFields: readonly unknown[],
+    prefsEnvelope: string | null,
+    prefsFields: readonly unknown[] | null,
+    privateSaltBase64: string,
+    prefsSaltBase64: string | null,
+    recoveryKeyBase58: string,
+  ): Promise<unknown>;
+  generateRecoveryKey(): Promise<unknown>;
+  wrapKeysWithRecoveryKey(
+    privateKeyHandle: string,
+    preferencesKeyHandle: string | null,
+    recoveryKeyBase58: string,
+  ): Promise<unknown>;
+  unwrapKeysWithRecoveryKey(
+    wrappedPrivateKeyBase64: string,
+    privateKeySaltBase64: string,
+    wrappedPreferencesKeyBase64: string | null,
+    preferencesKeySaltBase64: string | null,
+    recoveryKeyBase58: string,
+  ): Promise<unknown>;
+  sha256Base64(utf8Text: string): Promise<unknown>;
+  generateDeviceRecoveryKeyPair(): Promise<unknown>;
+  deriveDeviceRecoverySession(
+    privateKeyHandle: string,
+    peerPublicKeyBase64: string,
+    canonicalTranscriptUtf8: string,
+  ): Promise<unknown>;
+  encryptDeviceRecoveryApproval(
+    sessionKeyHandle: string,
+    privateKeyHandle: string,
+    transcriptHashBase64: string,
+  ): Promise<unknown>;
+  decryptDeviceRecoveryApproval(
+    sessionKeyHandle: string,
+    payloadBase64: string,
+    transcriptHashBase64: string,
+  ): Promise<unknown>;
   randomId(): Promise<unknown>;
   downloadAttachment(
     url: string,
@@ -56,29 +318,57 @@ type NativeCrypto = {
     channelKeyHandle: string,
     fileExtension: string,
   ): Promise<unknown>;
+  decryptAttachmentV4(
+    id: string,
+    channelKeyHandle: string,
+    fileExtension: string,
+    context: AttachmentV4BaseContext,
+  ): Promise<unknown>;
+  prepareAttachmentUpload(
+    sourceUri: string,
+    envelopeVersion: number,
+    maxPlaintextBytes: number,
+  ): Promise<unknown>;
+  encryptAttachmentChunk(
+    uploadId: string,
+    chunkIndex: number,
+    channelKeyHandle: string,
+  ): Promise<unknown>;
+  uploadAttachmentChunk(
+    uploadId: string,
+    partId: string,
+    url: string,
+    headers: Record<string, string>,
+  ): Promise<unknown>;
+  resetAttachmentUpload(uploadId: string): Promise<unknown>;
+  disposeAttachmentUpload(uploadId: string): Promise<unknown>;
   readAttachmentText(uri: string, maxBytes: number): Promise<unknown>;
   clearAttachments(): Promise<unknown>;
   attachmentImageSize(uri: string): Promise<unknown>;
   deleteAttachment(uri: string): Promise<unknown>;
-  /** Android only; iOS shares through React Native's Share. */
   shareAttachment?(uri: string): Promise<unknown>;
-  /** iOS only: the system previewer inside the app. */
   previewAttachment?(uri: string): Promise<unknown>;
-  /** Android only: the system "save as" picker. */
   saveAttachment?(uri: string): Promise<unknown>;
 };
 
 const HANDLE = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
-// Non-empty: native crypto output is never empty.
 const BASE64 =
   /^(?=.)(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const BASE64URL_43 = /^[A-Za-z0-9_-]{43}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function native(): NativeCrypto {
   const module = (NativeModules as { ConcordCryptoModule?: NativeCrypto })
     .ConcordCryptoModule;
-  // No JavaScript fallback: without the native module there is no crypto at all.
   if (!module) throw new Error('Concord native crypto is unavailable');
   return module;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Invalid native crypto output');
+  }
+  return value as Record<string, unknown>;
 }
 
 function handle(value: unknown): KeyHandle {
@@ -88,6 +378,11 @@ function handle(value: unknown): KeyHandle {
   return value as KeyHandle;
 }
 
+function optionalHandle(value: unknown): KeyHandle | null {
+  if (value === null || value === undefined) return null;
+  return handle(value);
+}
+
 function base64(value: unknown): string {
   if (typeof value !== 'string' || !BASE64.test(value)) {
     throw new Error('Invalid native crypto output');
@@ -95,19 +390,66 @@ function base64(value: unknown): string {
   return value;
 }
 
+function base64url43(value: unknown): string {
+  if (typeof value !== 'string' || !BASE64URL_43.test(value)) {
+    throw new Error('Invalid native crypto output');
+  }
+  return value;
+}
+
+function text(value: unknown): string {
+  if (typeof value !== 'string') throw new Error('Invalid native crypto output');
+  return value;
+}
+
+function optionalString(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throw new Error('Invalid native crypto output');
+  return value;
+}
+
+function count(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error('Invalid native crypto output');
+  }
+  return value;
+}
+
+function flag(value: unknown): boolean {
+  if (typeof value !== 'boolean') throw new Error('Invalid native crypto output');
+  return value;
+}
+
+/** Rejects unpaired UTF-16 surrogates before crossing the native bridge (ADR-0051). */
+export function assertValidUnicodeScalars(value: string): void {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) {
+        throw new Error('Invalid Unicode scalar in password');
+      }
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new Error('Invalid Unicode scalar in password');
+    }
+  }
+}
+
+// MARK: - Identity (backward-compatible + preferences bundle)
+
 export async function unlockIdentity(
   password: string,
   saltBase64: string,
   wrappedPrivateKeyBase64: string,
   keyDerivationAlg: string,
 ): Promise<KeyHandle> {
-  // Only Argon2id is implemented natively. Say so, rather than letting a legacy
-  // account fail as a wrong password.
   if (keyDerivationAlg !== 'argon2id') {
     throw new Error(
       `Unsupported key derivation: ${keyDerivationAlg || 'none'}`,
     );
   }
+  assertValidUnicodeScalars(password);
   return handle(
     await native().unlockIdentity(
       password,
@@ -117,14 +459,36 @@ export async function unlockIdentity(
   );
 }
 
+export async function unlockIdentityWithPreferences(
+  password: string,
+  saltBase64: string,
+  wrappedPrivateKeyBase64: string,
+  keyDerivationAlg: KeyDerivationAlg,
+): Promise<UnlockedIdentity> {
+  if (keyDerivationAlg !== 'argon2id' && keyDerivationAlg !== 'pbkdf2') {
+    throw new Error(`Unsupported key derivation: ${String(keyDerivationAlg)}`);
+  }
+  assertValidUnicodeScalars(password);
+  const record = asRecord(
+    await native().unlockIdentityWithPreferences(
+      password,
+      saltBase64,
+      wrappedPrivateKeyBase64,
+      keyDerivationAlg,
+    ),
+  );
+  return {
+    privateKeyHandle: handle(record.privateKeyHandle),
+    preferencesKeyHandle: handle(record.preferencesKeyHandle),
+    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
+  };
+}
+
 export async function createIdentity(
   password: string,
 ): Promise<CreatedIdentity> {
-  const value = await native().createIdentity(password);
-  if (typeof value !== 'object' || value === null) {
-    throw new Error('Invalid native crypto output');
-  }
-  const record = value as Record<string, unknown>;
+  assertValidUnicodeScalars(password);
+  const record = asRecord(await native().createIdentity(password));
   if (record.keyDerivationAlg !== 'argon2id') {
     throw new Error('Invalid native crypto output');
   }
@@ -136,6 +500,52 @@ export async function createIdentity(
     keyDerivationAlg: 'argon2id',
   };
 }
+
+export async function createIdentityWithPreferences(
+  password: string,
+): Promise<CreatedIdentityWithPreferences> {
+  assertValidUnicodeScalars(password);
+  const record = asRecord(
+    await native().createIdentityWithPreferences(password),
+  );
+  if (record.keyDerivationAlg !== 'argon2id') {
+    throw new Error('Invalid native crypto output');
+  }
+  return {
+    privateKeyHandle: handle(record.privateKeyHandle),
+    preferencesKeyHandle: handle(record.preferencesKeyHandle),
+    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
+    wrappedPrivateKeyBase64: base64(record.wrappedPrivateKeyBase64),
+    keyDerivationSalt: base64(record.keyDerivationSalt),
+    keyDerivationAlg: 'argon2id',
+  };
+}
+
+export async function rewrapIdentityWithPassword(
+  privateKey: KeyHandle,
+  newPassword: string,
+): Promise<RewrappedIdentity> {
+  assertValidUnicodeScalars(newPassword);
+  const record = asRecord(
+    await native().rewrapIdentityWithPassword(privateKey, newPassword),
+  );
+  if (record.keyDerivationAlg !== 'argon2id') {
+    throw new Error('Invalid native crypto output');
+  }
+  return {
+    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
+    wrappedPrivateKeyBase64: base64(record.wrappedPrivateKeyBase64),
+    keyDerivationSalt: base64(record.keyDerivationSalt),
+    keyDerivationAlg: 'argon2id',
+    preferencesKeyHandle: handle(record.preferencesKeyHandle),
+  };
+}
+
+export async function publicKeySpki(privateKey: KeyHandle): Promise<string> {
+  return base64(await native().publicKeySpki(privateKey));
+}
+
+// MARK: - Channel Keys, Messages & Blobs
 
 export async function generateChannelKey(): Promise<KeyHandle> {
   return handle(await native().generateChannelKey());
@@ -166,13 +576,25 @@ export async function decryptMessage(
   ciphertextBase64: string,
   channelKey: KeyHandle,
 ): Promise<string> {
-  const value = await native().decryptMessage(ciphertextBase64, channelKey);
-  if (typeof value !== 'string')
-    throw new Error('Invalid native crypto output');
-  return value;
+  return text(await native().decryptMessage(ciphertextBase64, channelKey));
 }
 
-/** Stores an unlocked identity behind Face ID / Touch ID (device-only, current biometric set). */
+export async function encryptBlob(
+  plaintextJson: string,
+  preferencesKey: KeyHandle,
+): Promise<string> {
+  return base64(await native().encryptBlob(plaintextJson, preferencesKey));
+}
+
+export async function decryptBlob(
+  ciphertextBase64: string,
+  preferencesKey: KeyHandle,
+): Promise<string> {
+  return text(await native().decryptBlob(ciphertextBase64, preferencesKey));
+}
+
+// MARK: - Biometric Vault
+
 export async function persistIdentity(
   privateKey: KeyHandle,
   account: string,
@@ -180,7 +602,18 @@ export async function persistIdentity(
   await native().persistIdentity(privateKey, account);
 }
 
-/** Reads the identity back; allowUI false must fail rather than show the biometric prompt. */
+export async function persistIdentityWithPreferences(
+  privateKey: KeyHandle,
+  preferencesKey: KeyHandle | null,
+  account: string,
+): Promise<void> {
+  await native().persistIdentityWithPreferences(
+    privateKey,
+    preferencesKey,
+    account,
+  );
+}
+
 export async function loadIdentity(
   account: string,
   reason: string,
@@ -189,31 +622,449 @@ export async function loadIdentity(
   return handle(await native().loadIdentity(account, reason, allowUI));
 }
 
+export async function loadIdentityWithPreferences(
+  account: string,
+  reason: string,
+  allowUI = true,
+): Promise<LoadedIdentityBundle> {
+  const record = asRecord(
+    await native().loadIdentityWithPreferences(account, reason, allowUI),
+  );
+  return {
+    privateKeyHandle: handle(record.privateKeyHandle),
+    preferencesKeyHandle: optionalHandle(record.preferencesKeyHandle),
+    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
+  };
+}
+
 export async function deleteIdentity(account: string): Promise<void> {
   await native().deleteIdentity(account);
 }
 
-/** Stores the session record (no prompt, device-only); it opens nothing without the identity. */
+// MARK: - Session Vault & ADR-0050 Hardware DPoP Binding
+
 export async function saveSession(record: string): Promise<void> {
   await native().saveSession(record);
 }
 
-/** The stored session record, or null when there is none. */
 export async function loadSession(): Promise<string | null> {
-  const value = await native().loadSession();
-  if (value === null || value === undefined) return null;
-  if (typeof value !== 'string')
-    throw new Error('Invalid native crypto output');
-  return value;
+  return optionalString(await native().loadSession());
 }
 
 export async function deleteSession(): Promise<void> {
   await native().deleteSession();
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export async function createSessionBindingKey(): Promise<CreatedSessionBindingKey> {
+  const record = asRecord(await native().createSessionBindingKey());
+  return {
+    keyId: handle(record.keyId),
+    jwkThumbprint: base64url43(record.jwkThumbprint),
+  };
+}
 
-/** A random lowercase UUID from the platform CSPRNG, e.g. for the machine id. */
+export async function signSessionRefreshProof(
+  keyId: KeyHandle,
+  method: 'POST',
+  url: string,
+  refreshToken: string | null,
+  iatSeconds: number | null,
+): Promise<string> {
+  const proof = text(
+    await native().signSessionRefreshProof(
+      keyId,
+      method,
+      url,
+      refreshToken,
+      iatSeconds,
+    ),
+  );
+  if (proof.split('.').length !== 3 || proof.length > 2048) {
+    throw new Error('Invalid native crypto output');
+  }
+  return proof;
+}
+
+export async function deleteSessionBindingKey(keyId: KeyHandle): Promise<void> {
+  await native().deleteSessionBindingKey(keyId);
+}
+
+export async function deleteAllSessionBindingKeys(): Promise<void> {
+  await native().deleteAllSessionBindingKeys();
+}
+
+// MARK: - ADR-0051 v1 Dormant Readers & Credential Primitives
+
+export async function parseCredentialDescriptor(
+  authenticatedRealm: string,
+  descriptorUtf8: string,
+): Promise<ParsedCredentialDescriptor> {
+  const record = asRecord(
+    await native().parseCredentialDescriptor(
+      authenticatedRealm,
+      descriptorUtf8,
+    ),
+  );
+  if (record.mKib !== 65536 || record.t !== 3 || record.p !== 4) {
+    throw new Error('Invalid native crypto output');
+  }
+  return {
+    realm: text(record.realm),
+    subjectBase64: base64(record.subjectBase64),
+    generation: count(record.generation),
+    saltBase64: base64(record.saltBase64),
+    mKib: 65536,
+    t: 3,
+    p: 4,
+  };
+}
+
+export async function channelKeyCapsuleLabel(
+  context: ChannelKeyCapsuleV1Context,
+): Promise<string> {
+  return base64(
+    await native().channelKeyCapsuleLabel([
+      context.realm,
+      context.scope,
+      context.scopeId,
+      context.keyEpoch,
+      context.recipientId,
+      context.recipientKeyGeneration,
+      context.distributorId,
+      context.distributorRootDigestBase64,
+    ]),
+  );
+}
+
+export async function deriveSplitCredential(
+  password: string,
+  descriptorUtf8: string,
+  authenticatedRealm: string,
+): Promise<{
+  authProofBase64Url: string;
+  wrapKeyHandle: KeyHandle;
+  preferencesKeyHandle: KeyHandle;
+}> {
+  assertValidUnicodeScalars(password);
+  const record = asRecord(
+    await native().deriveSplitCredential(
+      password,
+      descriptorUtf8,
+      authenticatedRealm,
+    ),
+  );
+  return {
+    authProofBase64Url: base64url43(record.authProofBase64Url),
+    wrapKeyHandle: handle(record.wrapKeyHandle),
+    preferencesKeyHandle: handle(record.preferencesKeyHandle),
+  };
+}
+
+export async function computeLegacyLoginProof(
+  password: string,
+  params: {
+    mKib: number;
+    t: number;
+    p: number;
+    legacySaltBase64: string;
+    realm: string;
+    subjectBase64: string;
+    emailUtf8: string;
+    nonceBase64: string;
+  },
+): Promise<string> {
+  assertValidUnicodeScalars(password);
+  return base64(
+    await native().computeLegacyLoginProof(
+      password,
+      params.mKib,
+      params.t,
+      params.p,
+      params.legacySaltBase64,
+      params.realm,
+      params.subjectBase64,
+      params.emailUtf8,
+      params.nonceBase64,
+    ),
+  );
+}
+
+export async function openUpgradeChallenge(
+  challengeCiphertextBase64: string,
+  ticketBase64: string,
+  privateKey: KeyHandle,
+): Promise<KeyHandle> {
+  return handle(
+    await native().openUpgradeChallenge(
+      challengeCiphertextBase64,
+      ticketBase64,
+      privateKey,
+    ),
+  );
+}
+
+export async function computeUpgradeProof(
+  upgradeSecret: KeyHandle,
+  ticketBase64: string,
+  submissionFieldsUtf8: readonly string[],
+): Promise<string> {
+  return base64(
+    await native().computeUpgradeProof(
+      upgradeSecret,
+      ticketBase64,
+      submissionFieldsUtf8,
+    ),
+  );
+}
+
+export async function rewrapIdentityWithSplitWrapKey(
+  privateKey: KeyHandle,
+  wrapKey: KeyHandle,
+): Promise<string> {
+  return base64(
+    await native().rewrapIdentityWithSplitWrapKey(privateKey, wrapKey),
+  );
+}
+
+export async function decryptMessageV1(
+  envelope: string,
+  channelKey: KeyHandle,
+  context: MessageV1Context,
+): Promise<string> {
+  return text(
+    await native().decryptMessageV1(envelope, channelKey, [
+      context.realm,
+      context.scope,
+      context.scopeId,
+      context.messageId,
+      context.senderId,
+      context.keyEpoch,
+      context.contentKind,
+    ]),
+  );
+}
+
+export async function decryptBlobV1(
+  envelope: string,
+  preferencesKey: KeyHandle,
+  context: BlobV1Context,
+): Promise<string> {
+  return text(
+    await native().decryptBlobV1(envelope, preferencesKey, [
+      context.realm,
+      context.accountId,
+      context.blobPurpose,
+      context.schemaVersion,
+    ]),
+  );
+}
+
+export async function unwrapIdentityV1(
+  envelope: string,
+  wrapKey: KeyHandle,
+  context: AccountEkWrapV1Context,
+): Promise<{ privateKeyHandle: KeyHandle; publicKeySpkiBase64: string }> {
+  const record = asRecord(
+    await native().unwrapIdentityV1(envelope, wrapKey, [
+      context.realm,
+      context.accountId,
+      context.keyPurpose,
+      context.accountKeyGeneration,
+      context.credentialGeneration,
+    ]),
+  );
+  return {
+    privateKeyHandle: handle(record.privateKeyHandle),
+    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
+  };
+}
+
+export async function unwrapRecoveryKeysV1(
+  privateEnvelope: string,
+  privateContext: RecoveryWrapV1Context,
+  prefsEnvelope: string | null,
+  prefsContext: RecoveryPrefsWrapV1Context | null,
+  privateSaltBase64: string,
+  prefsSaltBase64: string | null,
+  recoveryKeyBase58: string,
+): Promise<LoadedIdentityBundle> {
+  const record = asRecord(
+    await native().unwrapRecoveryKeysV1(
+      privateEnvelope,
+      [
+        privateContext.realm,
+        privateContext.accountId,
+        privateContext.keyPurpose,
+        privateContext.recoveryPurpose,
+        privateContext.recoveryKeyGeneration,
+        privateContext.accountKeyGeneration,
+      ],
+      prefsEnvelope,
+      prefsContext
+        ? [
+            prefsContext.realm,
+            prefsContext.accountId,
+            prefsContext.keyPurpose,
+            prefsContext.recoveryPurpose,
+            prefsContext.recoveryKeyGeneration,
+            prefsContext.credentialGeneration,
+          ]
+        : null,
+      privateSaltBase64,
+      prefsSaltBase64,
+      recoveryKeyBase58,
+    ),
+  );
+  return {
+    privateKeyHandle: handle(record.privateKeyHandle),
+    preferencesKeyHandle: optionalHandle(record.preferencesKeyHandle),
+    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
+  };
+}
+
+// MARK: - Recovery Key & TDR v2
+
+export async function generateRecoveryKey(): Promise<string> {
+  return text(await native().generateRecoveryKey());
+}
+
+function optionalBase64(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  return base64(value);
+}
+
+function attachmentFileResult(value: unknown): { uri: string; size: number } {
+  const record = asRecord(value);
+  if (typeof record.uri !== 'string' || !record.uri.startsWith('file://')) {
+    throw new Error('Invalid native crypto output');
+  }
+  return { uri: record.uri, size: count(record.size) };
+}
+
+export async function wrapKeysWithRecoveryKey(
+  privateKey: KeyHandle,
+  preferencesKey: KeyHandle | null,
+  recoveryKeyBase58: string,
+): Promise<{
+  wrappedPrivateKeyBase64: string;
+  privateKeySaltBase64: string;
+  wrappedPreferencesKeyBase64: string | null;
+  preferencesKeySaltBase64: string | null;
+}> {
+  const record = asRecord(
+    await native().wrapKeysWithRecoveryKey(
+      privateKey,
+      preferencesKey,
+      recoveryKeyBase58,
+    ),
+  );
+  return {
+    wrappedPrivateKeyBase64: base64(record.wrappedPrivateKeyBase64),
+    privateKeySaltBase64: base64(record.privateKeySaltBase64),
+    wrappedPreferencesKeyBase64: optionalBase64(
+      record.wrappedPreferencesKeyBase64,
+    ),
+    preferencesKeySaltBase64: optionalBase64(record.preferencesKeySaltBase64),
+  };
+}
+
+export async function unwrapKeysWithRecoveryKey(
+  wrappedPrivateKeyBase64: string,
+  privateKeySaltBase64: string,
+  wrappedPreferencesKeyBase64: string | null,
+  preferencesKeySaltBase64: string | null,
+  recoveryKeyBase58: string,
+): Promise<LoadedIdentityBundle> {
+  const record = asRecord(
+    await native().unwrapKeysWithRecoveryKey(
+      wrappedPrivateKeyBase64,
+      privateKeySaltBase64,
+      wrappedPreferencesKeyBase64,
+      preferencesKeySaltBase64,
+      recoveryKeyBase58,
+    ),
+  );
+  return {
+    privateKeyHandle: handle(record.privateKeyHandle),
+    preferencesKeyHandle: optionalHandle(record.preferencesKeyHandle),
+    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
+  };
+}
+
+export async function sha256Base64(utf8Text: string): Promise<string> {
+  return base64(await native().sha256Base64(utf8Text));
+}
+
+export async function generateDeviceRecoveryKeyPair(): Promise<{
+  privateKeyHandle: KeyHandle;
+  publicKeyBase64: string;
+  nonceBase64: string;
+}> {
+  const record = asRecord(await native().generateDeviceRecoveryKeyPair());
+  return {
+    privateKeyHandle: handle(record.privateKeyHandle),
+    publicKeyBase64: base64(record.publicKeyBase64),
+    nonceBase64: base64(record.nonceBase64),
+  };
+}
+
+export async function deriveDeviceRecoverySession(
+  privateKey: KeyHandle,
+  peerPublicKeyBase64: string,
+  canonicalTranscriptUtf8: string,
+): Promise<{
+  sessionKeyHandle: KeyHandle;
+  transcriptHashBase64: string;
+  fingerprint: string;
+}> {
+  const record = asRecord(
+    await native().deriveDeviceRecoverySession(
+      privateKey,
+      peerPublicKeyBase64,
+      canonicalTranscriptUtf8,
+    ),
+  );
+  return {
+    sessionKeyHandle: handle(record.sessionKeyHandle),
+    transcriptHashBase64: base64(record.transcriptHashBase64),
+    fingerprint: text(record.fingerprint),
+  };
+}
+
+export async function encryptDeviceRecoveryApproval(
+  sessionKey: KeyHandle,
+  privateKey: KeyHandle,
+  transcriptHashBase64: string,
+): Promise<string> {
+  return base64(
+    await native().encryptDeviceRecoveryApproval(
+      sessionKey,
+      privateKey,
+      transcriptHashBase64,
+    ),
+  );
+}
+
+export async function decryptDeviceRecoveryApproval(
+  sessionKey: KeyHandle,
+  payloadBase64: string,
+  transcriptHashBase64: string,
+): Promise<{ privateKeyHandle: KeyHandle; publicKeySpkiBase64: string }> {
+  const record = asRecord(
+    await native().decryptDeviceRecoveryApproval(
+      sessionKey,
+      payloadBase64,
+      transcriptHashBase64,
+    ),
+  );
+  return {
+    privateKeyHandle: handle(record.privateKeyHandle),
+    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
+  };
+}
+
+// MARK: - Utilities & Lifecycle
+
 export async function randomId(): Promise<string> {
   const value = await native().randomId();
   if (typeof value !== 'string' || !UUID.test(value))
@@ -221,7 +1072,6 @@ export async function randomId(): Promise<string> {
   return value;
 }
 
-/** The stable native rejection code, e.g. E_CONCORD_CRYPTO_NOTFOUND, or null. */
 export function nativeErrorCode(error: unknown): string | null {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && code.startsWith('E_CONCORD_CRYPTO')
@@ -237,38 +1087,22 @@ export async function releaseAll(): Promise<void> {
   await native().releaseAll();
 }
 
-/** Downloaded ciphertext, kept natively; only its id and the response headers come back. */
+// MARK: - Attachments (Download, Decrypt, Streaming Upload)
+
 export type DownloadedAttachment = {
   id: string;
   mimeType: string | null;
-  /** The raw X-File-Key-Version header, or null when the server sent none. */
   keyVersion: string | null;
 };
 
-function optionalString(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value !== 'string')
-    throw new Error('Invalid native crypto output');
-  return value;
-}
-
-function count(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
-    throw new Error('Invalid native crypto output');
-  return value;
-}
-
-/**
- * Downloads an attachment's ciphertext natively (https only, no redirects, at most
- * `maxBytes`). The bytes never enter JavaScript.
- */
 export async function downloadAttachment(
   url: string,
   headers: Record<string, string>,
   maxBytes: number,
 ): Promise<DownloadedAttachment> {
-  const value = await native().downloadAttachment(url, headers, maxBytes);
-  const record = (value ?? {}) as Record<string, unknown>;
+  const record = asRecord(
+    await native().downloadAttachment(url, headers, maxBytes),
+  );
   return {
     id: handle(record.id),
     mimeType: optionalString(record.mimeType),
@@ -276,79 +1110,132 @@ export async function downloadAttachment(
   };
 }
 
-/**
- * Decrypts a download to a private cache file and returns its file:// URI. The ciphertext is
- * deleted either way; a failure leaves no plaintext behind.
- */
 export async function decryptAttachment(
   id: string,
   channelKey: KeyHandle,
   fileExtension: string,
 ): Promise<{ uri: string; size: number }> {
-  const value = await native().decryptAttachment(id, channelKey, fileExtension);
-  const record = (value ?? {}) as Record<string, unknown>;
-  if (typeof record.uri !== 'string' || !record.uri.startsWith('file://'))
-    throw new Error('Invalid native crypto output');
-  return { uri: record.uri, size: count(record.size) };
+  return attachmentFileResult(
+    await native().decryptAttachment(id, channelKey, fileExtension),
+  );
 }
 
-/** The text of a decrypted attachment file, at most `maxBytes`, decoded as UTF-8. */
+export async function decryptAttachmentV4(
+  id: string,
+  channelKey: KeyHandle,
+  fileExtension: string,
+  context: AttachmentV4BaseContext,
+): Promise<{ uri: string; size: number }> {
+  return attachmentFileResult(
+    await native().decryptAttachmentV4(id, channelKey, fileExtension, context),
+  );
+}
+
+export async function prepareAttachmentUpload(
+  sourceUri: string,
+  envelopeVersion: AttachmentEnvelopeVersion,
+  maxPlaintextBytes: number,
+): Promise<PreparedAttachmentUpload> {
+  if (envelopeVersion !== 2 && envelopeVersion !== 3) {
+    throw new Error('Unsupported attachment envelope version');
+  }
+  const record = asRecord(
+    await native().prepareAttachmentUpload(
+      sourceUri,
+      envelopeVersion,
+      maxPlaintextBytes,
+    ),
+  );
+  if (
+    (record.envelopeVersion !== 2 && record.envelopeVersion !== 3) ||
+    record.chunkSize !== 8388608
+  ) {
+    throw new Error('Invalid native crypto output');
+  }
+  return {
+    uploadId: handle(record.uploadId),
+    envelopeVersion: record.envelopeVersion,
+    plaintextBytes: count(record.plaintextBytes),
+    ciphertextBytes: count(record.ciphertextBytes),
+    chunkSize: 8388608,
+    totalChunks: count(record.totalChunks),
+  };
+}
+
+export async function encryptAttachmentChunk(
+  uploadId: KeyHandle,
+  chunkIndex: number,
+  channelKey: KeyHandle,
+): Promise<EncryptedAttachmentChunk> {
+  const record = asRecord(
+    await native().encryptAttachmentChunk(uploadId, chunkIndex, channelKey),
+  );
+  return {
+    partId: handle(record.partId),
+    byteLength: count(record.byteLength),
+  };
+}
+
+export async function uploadAttachmentChunk(
+  uploadId: KeyHandle,
+  partId: KeyHandle,
+  url: string,
+  headers: Record<string, string>,
+): Promise<ChunkUploadResponse> {
+  const record = asRecord(
+    await native().uploadAttachmentChunk(uploadId, partId, url, headers),
+  );
+  return {
+    status: count(record.status),
+    body: text(record.body),
+    retryAfter: optionalString(record.retryAfter),
+  };
+}
+
+export async function resetAttachmentUpload(uploadId: KeyHandle): Promise<void> {
+  await native().resetAttachmentUpload(uploadId);
+}
+
+export async function disposeAttachmentUpload(
+  uploadId: KeyHandle,
+): Promise<void> {
+  await native().disposeAttachmentUpload(uploadId);
+}
+
 export async function readAttachmentText(
   uri: string,
   maxBytes: number,
 ): Promise<string> {
-  const value = await native().readAttachmentText(uri, maxBytes);
-  if (typeof value !== 'string')
-    throw new Error('Invalid native crypto output');
-  return value;
+  return text(await native().readAttachmentText(uri, maxBytes));
 }
 
-/** Deletes every attachment file. Native code also does this at launch. */
 export async function clearAttachments(): Promise<void> {
   await native().clearAttachments();
 }
 
-/**
- * A decrypted image's pixel size, read from its header without decoding it; zero when the file
- * is not an image.
- */
 export async function attachmentImageSize(
   uri: string,
 ): Promise<{ width: number; height: number }> {
-  const value = await native().attachmentImageSize(uri);
-  const record = (value ?? {}) as Record<string, unknown>;
+  const record = asRecord(await native().attachmentImageSize(uri));
   return { width: count(record.width), height: count(record.height) };
 }
 
-/** Deletes one decrypted attachment file. */
 export async function deleteAttachment(uri: string): Promise<void> {
   await native().deleteAttachment(uri);
 }
 
-/** Android: the share sheet for a decrypted attachment file, typed by its extension. */
 export async function shareAttachment(uri: string): Promise<void> {
   const module = native();
   if (!module.shareAttachment) throw new Error('Sharing is not available');
   await module.shareAttachment(uri);
 }
 
-function flag(value: unknown): boolean {
-  if (typeof value !== 'boolean')
-    throw new Error('Invalid native crypto output');
-  return value;
-}
-
-/**
- * iOS: shows a decrypted attachment in the system previewer. True after it opens; false when
- * the file can't be previewed or a previewer is already showing.
- */
 export async function previewAttachment(uri: string): Promise<boolean> {
   const module = native();
   if (!module.previewAttachment) throw new Error('Preview is not available');
   return flag(await module.previewAttachment(uri));
 }
 
-/** Android: saves a decrypted attachment where the person picks. False when they cancel. */
 export async function saveAttachment(uri: string): Promise<boolean> {
   const module = native();
   if (!module.saveAttachment) throw new Error('Saving is not available');

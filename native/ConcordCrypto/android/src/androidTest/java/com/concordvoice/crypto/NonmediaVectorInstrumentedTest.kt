@@ -21,7 +21,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Test-only ADR-0051 adapter; runs with the actual vendored Argon2 JNI library on Android. */
+/** ADR-0051 conformance test exercising production ConcordNonmediaV1 and real JNI Argon2id. */
 @RunWith(AndroidJUnit4::class)
 class NonmediaVectorInstrumentedTest {
   // SHA-384 of docs/design/nonmedia-e2ee-v1-vectors.json and its generator at Self-Hosted c9c4c5b.
@@ -64,77 +64,19 @@ class NonmediaVectorInstrumentedTest {
     return data to cases
   }
   private fun fields(a: JSONArray) = (0 until a.length()).map { a.get(it) }
-  private fun context(tag: String, values: List<Any>): ByteArray {
-    val array = JSONArray().put("concord-e2ee-context").put(1).put(tag)
-    values.forEach(array::put)
-    // Android's JSONStringer escapes '/', but the pinned wire format does not.
-    return array.toString().replace("\\/", "/").toByteArray(Charsets.US_ASCII)
-  }
-  private fun parseContext(data: ByteArray): Pair<String, List<Any>> {
-    val array = JSONArray(String(data, Charsets.UTF_8))
-    require(array.getString(0) == "concord-e2ee-context" && array.getInt(1) == 1)
-    val tag = array.getString(2)
-    require(array.length() == (names[tag]?.size ?: -100) + 3)
-    val values = (3 until array.length()).map { array.get(it) }
-    require(context(tag, values).contentEquals(data))
-    return tag to values
-  }
-  private fun exactInt(value: Any): Long? {
-    val n = value as? Number ?: return null
-    val d = n.toDouble()
-    if (!d.isFinite() || d != n.toLong().toDouble()) return null
-    return n.toLong()
-  }
-  private fun validContext(tag: String, values: List<Any>): Boolean {
-    val fieldNames = names[tag] ?: return false
-    if (fieldNames.size != values.size) return false
-    fieldNames.forEachIndexed { index, name ->
-      val value = values[index]
-      if (name == "scope") {
-        if (value !in listOf("channel", "dm")) return false
-      } else if (name == "content_kind") {
-        if (value != "message-body") return false
-      } else if (name == "blob_purpose") {
-        if (value !in listOf("preferences", "saved_gifs", "friend_organization", "presence_overrides")) return false
-      } else if (name == "key_purpose") {
-        val expected = if (tag == "recovery-prefs-wrap-v1") "preferences-aes256-gcm" else "account-rsa-oaep4096-pss-sha256"
-        if (value != expected) return false
-      } else if (name == "recovery_purpose") {
-        if (value != "user-account-recovery-key") return false
-      } else if (name == "schema_version") {
-        if (exactInt(value) != 1L) return false
-      } else if (name == "flags") {
-        if (exactInt(value) != 0L) return false
-      } else if (name == "chunk_size") {
-        if (exactInt(value) != 8388608L) return false
-      } else if (name == "total_chunks") {
-        if ((exactInt(value) ?: -1L) !in 1L..10000L) return false
-      } else if (name == "chunk_index") {
-        if ((exactInt(value) ?: -1L) !in 0L until (exactInt(values[fieldNames.indexOf("total_chunks")]) ?: 0L)) return false
-      } else if (name == "file_nonce_b64") {
-        if (runCatching { unb64(value as String).size }.getOrNull() != 16) return false
-      } else if (name == "distributor_root_digest_b64") {
-        if (runCatching { unb64(value as String).size }.getOrNull() != 48) return false
-      } else if (name == "key_epoch" || name.endsWith("generation")) {
-        if ((exactInt(value) ?: -1L) !in 1L..9007199254740991L) return false
-      } else if (name in listOf("realm", "account_id", "scope_id", "message_id", "sender_id", "file_id", "uploader_id", "recipient_id", "distributor_id")) {
-        if (value !is String || !Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$").matches(value)) return false
-      }
-    }
-    return true
-  }
+  private fun context(tag: String, values: List<Any>): ByteArray =
+    ConcordNonmediaV1.encodeContext(tag, values)
+  private fun parseContext(data: ByteArray): Pair<String, List<Any>> =
+    ConcordNonmediaV1.parseContext(data)
+  private fun exactInt(value: Any): Long? =
+    ConcordNonmediaV1.exactInt(value)
+  private fun validContext(tag: String, values: List<Any>): Boolean =
+    ConcordNonmediaV1.validContext(tag, values)
   private fun scalarString(hex: String): String? {
     if (hex.length % 4 != 0 || !Regex("^[0-9a-f]*$").matches(hex)) return null
-    val units = hex.chunked(4).map { it.toInt(16).toChar() }
-    var i = 0
-    while (i < units.size) {
-      if (Character.isHighSurrogate(units[i])) {
-        if (i + 1 >= units.size || !Character.isLowSurrogate(units[i + 1])) return null
-        i += 2
-      } else if (Character.isLowSurrogate(units[i])) return null
-      else i++
-    }
-    return String(units.toCharArray())
+    val units = hex.chunked(4).map { it.toInt(16).toChar() }.toCharArray()
+    val value = String(units)
+    return runCatching { ConcordCrypto.validateUnicodeScalars(value) }.getOrNull()
   }
   private fun hmac(data: ByteArray, key: ByteArray): ByteArray = Mac.getInstance("HmacSHA256").run {
     init(SecretKeySpec(key, "HmacSHA256")); doFinal(data)
@@ -151,12 +93,11 @@ class NonmediaVectorInstrumentedTest {
     version != null && version.toString() == text && version in 0L..9007199254740991L && (version != 0L || fields[i + 1].isEmpty())
   }
   private fun expand(prk: ByteArray, label: String) = hmac(label.toByteArray(Charsets.US_ASCII) + byteArrayOf(0, 1), prk)
-  private fun seal(plain: ByteArray, key: ByteArray, nonce: ByteArray, aad: ByteArray): ByteArray = Cipher.getInstance("AES/GCM/NoPadding").run {
-    init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce)); updateAAD(aad); doFinal(plain)
-  }
-  private fun openAead(sealed: ByteArray, key: ByteArray, nonce: ByteArray, aad: ByteArray): ByteArray = Cipher.getInstance("AES/GCM/NoPadding").run {
+  private fun seal(plain: ByteArray, key: ByteArray, nonce: ByteArray, aad: ByteArray): ByteArray =
+    ConcordCrypto.sealWithNonce(plain, key, nonce, aad)
+  private fun openAead(sealed: ByteArray, key: ByteArray, nonce: ByteArray, aad: ByteArray): ByteArray {
     require(sealed.size >= 16 && nonce.size == 12 && key.size == 32)
-    init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce)); updateAAD(aad); doFinal(sealed)
+    return ConcordCrypto.open(nonce + sealed, key, aad)
   }
   private fun wire(format: String, nonce: ByteArray, sealed: ByteArray, fields: List<Any>): ByteArray {
     if (format == "attachment-v4") {
@@ -366,14 +307,14 @@ class NonmediaVectorInstrumentedTest {
       }
       "aead" to "encrypt" -> {
         if (bytes(input, "key_b64").size != 32 || bytes(input, "nonce_b64").size != 12) return "validate/invalid_field"
-        val (tag, values) = parseContext(bytes(input, "context_b64"))
+        val (tag, values) = runCatching { parseContext(bytes(input, "context_b64")) }.getOrElse { return "validate/invalid_field" }
         if (!validContext(tag, values)) return "validate/invalid_field"
         if (formatTags[input.getString("format")] != tag) return "validate/invalid_format_context"
       }
       "aead" to "decrypt" -> {
         val key = bytes(input, "key_b64")
         if (key.size != 32) return "validate/invalid_field"
-        val (tag, values) = parseContext(bytes(input, "expected_context_b64"))
+        val (tag, values) = runCatching { parseContext(bytes(input, "expected_context_b64")) }.getOrElse { return "validate/invalid_field" }
         if (!validContext(tag, values)) return "validate/invalid_field"
         val format = input.getString("format")
         if (formatTags[format] != tag) return "validate/invalid_format_context"

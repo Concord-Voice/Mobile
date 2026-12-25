@@ -5,7 +5,7 @@ import XCTest
 
 @testable import ConcordCrypto
 
-/// Test-only ADR-0051 adapter. The production client does not read these formats yet.
+/// ADR-0051 conformance test exercising production ConcordNonmediaV1 and ConcordCrypto APIs.
 final class NonmediaVectorTests: XCTestCase {
   /// SHA-384 of docs/design/nonmedia-e2ee-v1-vectors.json and its generator at Self-Hosted c9c4c5b.
   private let pin = "fa59cd5708b3522e380f28b7e5de7ea980b0781b46e42ce89d13489b6b8edf76d0aa597e457432bf2cbf2a2158235ec7" // pragma: allowlist secret
@@ -57,25 +57,17 @@ final class NonmediaVectorTests: XCTestCase {
     return (raw, vectors)
   }
   private func encodedContext(_ tag: String, _ fields: [Any]) throws -> Data {
-    try JSONSerialization.data(withJSONObject: ["concord-e2ee-context", 1, tag] + fields, options: [.withoutEscapingSlashes])
+    try ConcordNonmediaV1.encodeContext(tag: tag, fields: fields)
   }
   private func decodedContext(_ data: Data) throws -> (String, [Any]) {
-    guard let values = try JSONSerialization.jsonObject(with: data) as? [Any],
-      values.count >= 3, values[0] as? String == "concord-e2ee-context",
-      values[1] as? Int == 1, let tag = values[2] as? String,
-      let fields = names[tag], values.count == fields.count + 3 else { throw CaseError.invalid }
-    let suffix = Array(values.dropFirst(3))
-    guard try encodedContext(tag, suffix) == data else { throw CaseError.invalid }
-    return (tag, suffix)
+    let parsed = try ConcordNonmediaV1.parseContext(data)
+    return (parsed.tag, parsed.fields)
   }
   private func exactInt(_ value: Any) -> Int64? {
-    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-      number.doubleValue.isFinite, number.doubleValue == Double(number.int64Value) else { return nil }
-    return number.int64Value
+    ConcordNonmediaV1.exactInt(value)
   }
   private func canonicalUUID(_ value: Any) -> Bool {
-    guard let id = value as? String else { return false }
-    return id.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", options: .regularExpression) != nil
+    ConcordNonmediaV1.canonicalUUID(value)
   }
   private func wrongPurpose(_ tag: String, _ values: [Any]) -> Bool {
     guard let n = names[tag] else { return false }
@@ -97,35 +89,7 @@ final class NonmediaVectorTests: XCTestCase {
     return d
   }
   private func validContext(_ tag: String, _ fields: [Any]) -> Bool {
-    guard let fieldsNames = names[tag], fieldsNames.count == fields.count else { return false }
-    for (index, name) in fieldsNames.enumerated() {
-      let value = fields[index]
-      switch name {
-      case "scope": if !["channel", "dm"].contains(value as? String ?? "") { return false }
-      case "content_kind": if value as? String != "message-body" { return false }
-      case "blob_purpose": if !["preferences", "saved_gifs", "friend_organization", "presence_overrides"].contains(value as? String ?? "") { return false }
-      case "key_purpose":
-        if value as? String != (tag == "recovery-prefs-wrap-v1" ? "preferences-aes256-gcm" : "account-rsa-oaep4096-pss-sha256") { return false }
-      case "recovery_purpose": if value as? String != "user-account-recovery-key" { return false }
-      case "schema_version": if exactInt(value) != 1 { return false }
-      case "flags": if exactInt(value) != 0 { return false }
-      case "chunk_size": if exactInt(value) != 8_388_608 { return false }
-      case "total_chunks": if !(1...10_000).contains(exactInt(value) ?? -1) { return false }
-      case "chunk_index":
-        let total = exactInt(fields[fieldsNames.firstIndex(of: "total_chunks")!]) ?? -1
-        if !(0..<max(total, 0)).contains(exactInt(value) ?? -1) { return false }
-      case "file_nonce_b64": if (try? base64(value as? String ?? ""))?.count != 16 { return false }
-      case "distributor_root_digest_b64": if (try? base64(value as? String ?? ""))?.count != 48 { return false }
-      default:
-        if name == "key_epoch" || name.hasSuffix("generation") {
-          guard let number = exactInt(value), number >= 1, number <= 9_007_199_254_740_991 else { return false }
-        } else if ["realm", "account_id", "scope_id", "message_id", "sender_id", "file_id", "uploader_id", "recipient_id", "distributor_id"].contains(name) {
-          guard let id = value as? String,
-            id.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", options: .regularExpression) != nil else { return false }
-        }
-      }
-    }
-    return true
+    ConcordNonmediaV1.validContext(tag: tag, fields: fields)
   }
   private func scalars(_ hex: String) -> String? {
     guard hex.count % 4 == 0, hex.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 || $0 >= 97 && $0 <= 102 }) else { return nil }
@@ -135,15 +99,8 @@ final class NonmediaVectorTests: XCTestCase {
       guard let n = UInt16(String(chars[start..<(start + 4)]), radix: 16) else { return nil }
       units.append(n)
     }
-    var i = 0
-    while i < units.count {
-      if (0xD800...0xDBFF).contains(units[i]) {
-        guard i + 1 < units.count, (0xDC00...0xDFFF).contains(units[i + 1]) else { return nil }
-        i += 2
-      } else if (0xDC00...0xDFFF).contains(units[i]) { return nil }
-      else { i += 1 }
-    }
-    return String(utf16CodeUnits: units, count: units.count)
+    let ns = NSString(characters: units, length: units.count)
+    return try? ConcordCrypto.validateUnicodeScalars(ns)
   }
   private func hmac(_ data: Data, key: Data) -> Data {
     Data(HMAC<SHA256>.authenticationCode(for: data, using: SymmetricKey(data: key)))
@@ -163,13 +120,11 @@ final class NonmediaVectorTests: XCTestCase {
   }
   private func expand(_ prk: Data, _ label: String) -> Data { hmac(Data(label.utf8) + Data([0, 1]), key: prk) }
   private func seal(_ plain: Data, key: Data, nonce: Data, aad: Data) throws -> Data {
-    let result = try AES.GCM.seal(plain, using: SymmetricKey(data: key), nonce: AES.GCM.Nonce(data: nonce), authenticating: aad)
-    return Data(result.ciphertext) + Data(result.tag)
+    try ConcordCrypto.seal(plain, key: SymmetricKey(data: key), nonce: nonce, aad: aad)
   }
   private func open(_ sealed: Data, key: Data, nonce: Data, aad: Data) throws -> Data {
     guard sealed.count >= 16 else { throw CaseError.invalid }
-    let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: nonce), ciphertext: sealed.dropLast(16), tag: sealed.suffix(16))
-    return try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
+    return try ConcordCrypto.open(nonce + sealed, key: SymmetricKey(data: key), aad: aad)
   }
   private func wirePayload(_ format: String, _ wire: Data) throws -> (Data, Data) {
     let payload: Data
@@ -363,12 +318,16 @@ final class NonmediaVectorTests: XCTestCase {
       if try encodedContext("channel-key-capsule-v1", fields) != bytes(input, "candidate_label_b64") { return "authenticate/invalid_label" }
     case ("aead", "encrypt"):
       if try bytes(input, "key_b64").count != 32 || bytes(input, "nonce_b64").count != 12 { return "validate/invalid_field" }
-      let (tag, fields) = try decodedContext(bytes(input, "context_b64"))
-      if !validContext(tag, fields) { return "validate/invalid_field" }
-      if formatTags[try str(input, "format")] != tag { return "validate/invalid_format_context" }
+      let encTag: String, encFields: [Any]
+      do { (encTag, encFields) = try decodedContext(bytes(input, "context_b64")) }
+      catch { return "validate/invalid_field" }
+      if !validContext(encTag, encFields) { return "validate/invalid_field" }
+      if formatTags[try str(input, "format")] != encTag { return "validate/invalid_format_context" }
     case ("aead", "decrypt"):
       if try bytes(input, "key_b64").count != 32 { return "validate/invalid_field" }
-      let (tag, fields) = try decodedContext(bytes(input, "expected_context_b64"))
+      let tag: String, fields: [Any]
+      do { (tag, fields) = try decodedContext(bytes(input, "expected_context_b64")) }
+      catch { return "validate/invalid_field" }
       if !validContext(tag, fields) { return "validate/invalid_field" }
       let format = try str(input, "format")
       if formatTags[format] != tag { return "validate/invalid_format_context" }
@@ -410,9 +369,6 @@ final class NonmediaVectorTests: XCTestCase {
 }
 
 private extension Data {
-  var base64URLEncodedWithoutPadding: String {
-    base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-  }
   func contains(_ needle: Data) -> Bool { range(of: needle) != nil }
   func uint32BE(at offset: Int) -> Int {
     guard count >= offset + 4 else { return -1 }

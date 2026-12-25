@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
 import androidx.biometric.BiometricManager
@@ -20,7 +21,9 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.bridge.ReadableType
 import com.facebook.react.bridge.UiThreadUtil
 import java.io.File
 import java.util.UUID
@@ -33,30 +36,27 @@ import java.util.concurrent.TimeoutException
 import javax.crypto.Cipher
 
 /**
- * React Native bridge for ConcordCryptoService, the same surface as ConcordCryptoModule.swift.
+ * React Native bridge for ConcordCryptoService, the exact same surface as ConcordCryptoModule.swift.
  * Errors reject with a stable code only, never with key material, plaintext or a system message.
  */
 class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
   private val service = ConcordCryptoService()
-  // One thread: Argon2id holds 64 MiB for a few hundred milliseconds, and the biometric prompt
-  // blocks it; both stay off the JS and main threads. It also serialises every handle operation.
+  private val strongBox = context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+  // One thread for Argon2id/PBKDF2/biometric/handle operations.
   private val executor = Executors.newSingleThreadExecutor()
-  private val identities =
-    ConcordIdentityVault(
-      File(context.noBackupFilesDir, "concord-identity"),
-      context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE),
-      ::authenticate)
-  private val sessions = ConcordSessionVault(File(context.noBackupFilesDir, "concord-session.bin"))
-  private val attachments = ConcordAttachmentFiles(File(context.cacheDir, "concord-attachments"))
-  // Attachments get their own thread: one download or decrypt at a time, and a large file never
-  // holds up message crypto.
+  // Separate thread for attachment download/decrypt/upload.
   private val attachmentExecutor = Executors.newSingleThreadExecutor()
+  // Separate thread for session vault and ADR-0050 DPoP signing (never blocked by biometrics).
+  private val sessionExecutor = Executors.newSingleThreadExecutor()
+  private val identities =
+    ConcordIdentityVault(File(context.noBackupFilesDir, "concord-identity"), strongBox, ::authenticate)
+  private val sessions = ConcordSessionVault(File(context.noBackupFilesDir, "concord-session.bin"))
+  private val bindingVault = ConcordSessionBindingVault(strongBox)
+  private val attachments = ConcordAttachmentFiles(File(context.cacheDir, "concord-attachments"))
 
-  // The file a "save as" picker is open for, and the call waiting on it; main thread only.
   private var saving: Pair<File, Promise>? = null
 
   init {
-    // Plaintext from an earlier run (a crash, a kill) never outlives a launch.
     attachmentExecutor.execute { attachments.clear() }
     context.addActivityEventListener(
       object : BaseActivityEventListener() {
@@ -71,8 +71,6 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
           saving = null
           val target = data?.data
           if (resultCode != Activity.RESULT_OK || target == null) return promise.resolve(false)
-          // Only a document a documents provider made: never a file:// path, nor this app's own
-          // FileProvider, which an app answering the picker intent could name.
           if (!DocumentsContract.isDocumentUri(context, target)) {
             return promise.reject("E_CONCORD_CRYPTO_INVALIDINPUT", "Crypto operation failed")
           }
@@ -87,18 +85,15 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
 
   override fun getName() = "ConcordCryptoModule"
 
-  /**
-   * A JS reload or teardown drops every key handle and stops the crypto thread. A save still
-   * waiting on the picker settles as cancelled, since its result would reach no one; on the
-   * main thread, like every other use of `saving`.
-   */
   override fun invalidate() {
     UiThreadUtil.runOnUiThread {
       saving?.second?.resolve(false)
       saving = null
     }
+    attachments.cancel()
     executor.shutdownNow()
     attachmentExecutor.shutdownNow()
+    sessionExecutor.shutdownNow()
     service.store.releaseAll()
     super.invalidate()
   }
@@ -114,15 +109,98 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
       }
     }
 
+  private fun mapFromStrings(map: Map<String, String>) =
+    Arguments.createMap().apply { map.forEach { (k, v) -> putString(k, v) } }
+
+  private fun mapFromNullableStrings(map: Map<String, Any?>) =
+    Arguments.createMap().apply {
+      map.forEach { (k, v) ->
+        when (v) {
+          null -> putNull(k)
+          is String -> putString(k, v)
+          is Double -> putDouble(k, v)
+          is Int -> putInt(k, v)
+          else -> putString(k, v.toString())
+        }
+      }
+    }
+
+  private fun listFromReadableArray(array: ReadableArray?): List<Any> {
+    if (array == null) return emptyList()
+    return (0 until array.size()).map { i ->
+      when (array.getType(i)) {
+        ReadableType.String -> array.getString(i) ?: fail(Failure.INVALIDCONTEXT)
+        ReadableType.Number -> array.getDouble(i)
+        else -> fail(Failure.INVALIDCONTEXT)
+      }
+    }
+  }
+
+  private fun stringListFromReadableArray(array: ReadableArray): List<String> =
+    (0 until array.size()).map { i ->
+      if (array.getType(i) != ReadableType.String) fail(Failure.INVALIDINPUT)
+      array.getString(i) ?: fail(Failure.INVALIDINPUT)
+    }
+
+  private fun requiredStringField(map: ReadableMap, key: String): String {
+    if (!map.hasKey(key) || map.getType(key) != ReadableType.String) fail(Failure.INVALIDCONTEXT)
+    return map.getString(key) ?: fail(Failure.INVALIDCONTEXT)
+  }
+
+  private fun baseContextFromMap(map: ReadableMap): ConcordNonmediaV1.AttachmentV4Base {
+    val realm = requiredStringField(map, "realm")
+    val scope = requiredStringField(map, "scope")
+    val scopeId = requiredStringField(map, "scopeId")
+    val fileId = requiredStringField(map, "fileId")
+    val uploaderId = requiredStringField(map, "uploaderId")
+    if (!map.hasKey("keyEpoch") || map.getType("keyEpoch") != ReadableType.Number) fail(Failure.INVALIDCONTEXT)
+    val epoch = ConcordNonmediaV1.exactInt(map.getDouble("keyEpoch")) ?: fail(Failure.INVALIDCONTEXT)
+    return ConcordNonmediaV1.AttachmentV4Base(realm, scope, scopeId, fileId, uploaderId, epoch)
+  }
+
+  private fun ensureBiometrics() {
+    when (BiometricManager.from(context).canAuthenticate(BIOMETRIC_STRONG)) {
+      BiometricManager.BIOMETRIC_SUCCESS -> Unit
+      BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> fail(Failure.NOBIOMETRICS)
+      else -> fail(Failure.NOSECUREHARDWARE)
+    }
+  }
+
+  // MARK: Identity (backward-compatible + preferences bundle)
+
   @ReactMethod
   fun unlockIdentity(password: String, saltBase64: String, wrappedPrivateKeyBase64: String, promise: Promise) =
     run(promise) { service.unlockIdentity(password, saltBase64, wrappedPrivateKeyBase64) }
 
   @ReactMethod
-  fun createIdentity(password: String, promise: Promise) =
+  fun unlockIdentityWithPreferences(
+    password: String,
+    saltBase64: String,
+    wrappedPrivateKeyBase64: String,
+    keyDerivationAlg: String,
+    promise: Promise,
+  ) =
     run(promise) {
-      Arguments.createMap().apply { service.createIdentity(password).forEach { (k, v) -> putString(k, v) } }
+      mapFromStrings(service.unlockIdentityWithPreferences(password, saltBase64, wrappedPrivateKeyBase64, keyDerivationAlg))
     }
+
+  @ReactMethod
+  fun createIdentity(password: String, promise: Promise) =
+    run(promise) { mapFromStrings(service.createIdentity(password)) }
+
+  @ReactMethod
+  fun createIdentityWithPreferences(password: String, promise: Promise) =
+    run(promise) { mapFromStrings(service.createIdentityWithPreferences(password)) }
+
+  @ReactMethod
+  fun rewrapIdentityWithPassword(privateKeyHandle: String, newPassword: String, promise: Promise) =
+    run(promise) { mapFromStrings(service.rewrapIdentityWithPassword(privateKeyHandle, newPassword)) }
+
+  @ReactMethod
+  fun publicKeySpki(privateKeyHandle: String, promise: Promise) =
+    run(promise) { service.publicKeySpki(privateKeyHandle) }
+
+  // MARK: Channel Keys, Messages & Blobs
 
   @ReactMethod fun generateChannelKey(promise: Promise) = run(promise) { service.generateChannelKey() }
 
@@ -142,20 +220,43 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
   fun decryptMessage(ciphertextBase64: String, channelKeyHandle: String, promise: Promise) =
     run(promise) { service.decryptMessage(ciphertextBase64, channelKeyHandle) }
 
-  @ReactMethod fun releaseKey(handle: String, promise: Promise) = run(promise) { service.store.release(handle) ; null }
+  @ReactMethod
+  fun encryptBlob(plaintextJson: String, preferencesKeyHandle: String, promise: Promise) =
+    run(promise) { service.encryptBlob(plaintextJson, preferencesKeyHandle) }
+
+  @ReactMethod
+  fun decryptBlob(ciphertextBase64: String, preferencesKeyHandle: String, promise: Promise) =
+    run(promise) { service.decryptBlob(ciphertextBase64, preferencesKeyHandle) }
+
+  @ReactMethod fun releaseKey(handle: String, promise: Promise) = run(promise) { service.store.release(handle); null }
 
   @ReactMethod fun releaseAll(promise: Promise) = run(promise) { service.store.releaseAll(); null }
+
+  // MARK: Biometric Identity Vault
 
   @ReactMethod
   fun persistIdentity(privateKeyHandle: String, account: String, promise: Promise) =
     run(promise) {
-      // The vault key needs a strong biometric; say which case it is rather than a Keystore fault.
-      when (BiometricManager.from(context).canAuthenticate(BIOMETRIC_STRONG)) {
-        BiometricManager.BIOMETRIC_SUCCESS -> Unit
-        BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> fail(Failure.NOBIOMETRICS)
-        else -> fail(Failure.NOSECUREHARDWARE)
-      }
+      ensureBiometrics()
       identities.save(service.store.rsaPrivate(privateKeyHandle), account, "Turn on biometric unlock")
+      null
+    }
+
+  @ReactMethod
+  fun persistIdentityWithPreferences(
+    privateKeyHandle: String,
+    preferencesKeyHandle: String?,
+    account: String,
+    promise: Promise,
+  ) =
+    run(promise) {
+      ensureBiometrics()
+      val prefs = preferencesKeyHandle?.let { service.store.preferencesKeyCopy(it) }
+      try {
+        identities.saveBundle(service.store.rsaPrivate(privateKeyHandle), prefs, account, "Turn on biometric unlock")
+      } finally {
+        prefs?.fill(0)
+      }
       null
     }
 
@@ -166,65 +267,375 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
     }
 
   @ReactMethod
+  fun loadIdentityWithPreferences(account: String, reason: String, allowUI: Boolean, promise: Promise) =
+    run(promise) {
+      val (privateKey, prefs) = identities.loadBundle(account, reason, allowUI)
+      val spki = ConcordCrypto.spki(privateKey)
+      Arguments.createMap().apply {
+        putString("privateKeyHandle", service.store.add(ConcordKeyStore.Entry.RsaPrivate(privateKey)))
+        if (prefs != null) {
+          putString("preferencesKeyHandle", service.store.add(ConcordKeyStore.Entry.PreferencesKey(prefs)))
+        } else {
+          putNull("preferencesKeyHandle")
+        }
+        putString("publicKeySpkiBase64", java.util.Base64.getEncoder().encodeToString(spki))
+      }
+    }
+
+  @ReactMethod
   fun deleteIdentity(account: String, promise: Promise) =
     run(promise) {
       identities.delete(account)
       null
     }
 
+  // MARK: Session Vault & ADR-0050 Hardware DPoP Binding (sessionExecutor)
+
   @ReactMethod
   fun saveSession(record: String, promise: Promise) =
-    run(promise) {
+    run(promise, sessionExecutor) {
       sessions.save(record)
       null
     }
 
-  @ReactMethod fun loadSession(promise: Promise) = run(promise) { sessions.load() }
+  @ReactMethod fun loadSession(promise: Promise) = run(promise, sessionExecutor) { sessions.load() }
 
   @ReactMethod
   fun deleteSession(promise: Promise) =
-    run(promise) {
+    run(promise, sessionExecutor) {
       sessions.delete()
       null
     }
 
   @ReactMethod
+  fun createSessionBindingKey(promise: Promise) =
+    run(promise, sessionExecutor) {
+      val (keyId, jkt) = bindingVault.createKey()
+      Arguments.createMap().apply {
+        putString("keyId", keyId)
+        putString("jwkThumbprint", jkt)
+      }
+    }
+
+  @ReactMethod
+  fun signSessionRefreshProof(
+    keyId: String,
+    method: String,
+    url: String,
+    refreshToken: String?,
+    iatSeconds: Double?,
+    promise: Promise,
+  ) =
+    run(promise, sessionExecutor) {
+      val iat = iatSeconds?.let {
+        val v = byteCap(it, 0)
+        if (v > ConcordNonmediaV1.MAX_SAFE_INT) fail(Failure.INVALIDINPUT)
+        v
+      }
+      bindingVault.signProof(keyId, method, url, refreshToken, iat)
+    }
+
+  @ReactMethod
+  fun deleteSessionBindingKey(keyId: String, promise: Promise) =
+    run(promise, sessionExecutor) {
+      bindingVault.deleteKey(keyId)
+      null
+    }
+
+  @ReactMethod
+  fun deleteAllSessionBindingKeys(promise: Promise) =
+    run(promise, sessionExecutor) {
+      bindingVault.deleteAllKeys()
+      null
+    }
+
+  // MARK: ADR-0051 v1 Dormant Readers & Credential Primitives
+
+  @ReactMethod
+  fun parseCredentialDescriptor(authenticatedRealm: String, descriptorUtf8: String, promise: Promise) =
+    run(promise) { mapFromNullableStrings(service.parseCredentialDescriptor(authenticatedRealm, descriptorUtf8)) }
+
+  @ReactMethod
+  fun channelKeyCapsuleLabel(fields: ReadableArray, promise: Promise) =
+    run(promise) { service.channelKeyCapsuleLabel(listFromReadableArray(fields)) }
+
+  @ReactMethod
+  fun deriveSplitCredential(
+    password: String,
+    descriptorUtf8: String,
+    authenticatedRealm: String,
+    promise: Promise,
+  ) =
+    run(promise) { mapFromStrings(service.deriveSplitCredential(password, descriptorUtf8, authenticatedRealm)) }
+
+  @ReactMethod
+  fun computeLegacyLoginProof(
+    password: String,
+    mKib: Double,
+    t: Double,
+    p: Double,
+    legacySaltBase64: String,
+    realm: String,
+    subjectBase64: String,
+    emailUtf8: String,
+    nonceBase64: String,
+    promise: Promise,
+  ) =
+    run(promise) {
+      val mVal = ConcordNonmediaV1.exactInt(mKib) ?: fail(Failure.WEAKPARAMETERS)
+      val tVal = ConcordNonmediaV1.exactInt(t) ?: fail(Failure.WEAKPARAMETERS)
+      val pVal = ConcordNonmediaV1.exactInt(p) ?: fail(Failure.WEAKPARAMETERS)
+      service.computeLegacyLoginProof(password, mVal, tVal, pVal, legacySaltBase64, realm, subjectBase64, emailUtf8, nonceBase64)
+    }
+
+  @ReactMethod
+  fun openUpgradeChallenge(
+    challengeCiphertextBase64: String,
+    ticketBase64: String,
+    privateKeyHandle: String,
+    promise: Promise,
+  ) =
+    run(promise) { service.openUpgradeChallenge(challengeCiphertextBase64, ticketBase64, privateKeyHandle) }
+
+  @ReactMethod
+  fun computeUpgradeProof(
+    upgradeSecretHandle: String,
+    ticketBase64: String,
+    submissionFieldsUtf8: ReadableArray,
+    promise: Promise,
+  ) =
+    run(promise) {
+      service.computeUpgradeProof(upgradeSecretHandle, ticketBase64, stringListFromReadableArray(submissionFieldsUtf8))
+    }
+
+  @ReactMethod
+  fun rewrapIdentityWithSplitWrapKey(privateKeyHandle: String, wrapKeyHandle: String, promise: Promise) =
+    run(promise) { service.rewrapIdentityWithSplitWrapKey(privateKeyHandle, wrapKeyHandle) }
+
+  @ReactMethod
+  fun decryptMessageV1(envelope: String, channelKeyHandle: String, fields: ReadableArray, promise: Promise) =
+    run(promise) { service.decryptMessageV1(envelope, channelKeyHandle, listFromReadableArray(fields)) }
+
+  @ReactMethod
+  fun decryptBlobV1(envelope: String, preferencesKeyHandle: String, fields: ReadableArray, promise: Promise) =
+    run(promise) { service.decryptBlobV1(envelope, preferencesKeyHandle, listFromReadableArray(fields)) }
+
+  @ReactMethod
+  fun unwrapIdentityV1(envelope: String, wrapKeyHandle: String, fields: ReadableArray, promise: Promise) =
+    run(promise) { mapFromStrings(service.unwrapIdentityV1(envelope, wrapKeyHandle, listFromReadableArray(fields))) }
+
+  @ReactMethod
+  fun unwrapRecoveryKeysV1(
+    privateEnvelope: String,
+    privateFields: ReadableArray,
+    prefsEnvelope: String?,
+    prefsFields: ReadableArray?,
+    privateSaltBase64: String,
+    prefsSaltBase64: String?,
+    recoveryKeyBase58: String,
+    promise: Promise,
+  ) =
+    run(promise) {
+      mapFromNullableStrings(
+        service.unwrapRecoveryKeysV1(
+          privateEnvelope,
+          listFromReadableArray(privateFields),
+          prefsEnvelope,
+          prefsFields?.let(::listFromReadableArray),
+          privateSaltBase64,
+          prefsSaltBase64,
+          recoveryKeyBase58,
+        ))
+    }
+
+  // MARK: Recovery Key & TDR v2
+
+  @ReactMethod fun generateRecoveryKey(promise: Promise) = run(promise) { service.generateRecoveryKey() }
+
+  @ReactMethod
+  fun wrapKeysWithRecoveryKey(
+    privateKeyHandle: String,
+    preferencesKeyHandle: String?,
+    recoveryKeyBase58: String,
+    promise: Promise,
+  ) =
+    run(promise) {
+      mapFromNullableStrings(service.wrapKeysWithRecoveryKey(privateKeyHandle, preferencesKeyHandle, recoveryKeyBase58))
+    }
+
+  @ReactMethod
+  fun unwrapKeysWithRecoveryKey(
+    wrappedPrivateKeyBase64: String,
+    privateKeySaltBase64: String,
+    wrappedPreferencesKeyBase64: String?,
+    preferencesKeySaltBase64: String?,
+    recoveryKeyBase58: String,
+    promise: Promise,
+  ) =
+    run(promise) {
+      mapFromNullableStrings(
+        service.unwrapKeysWithRecoveryKey(
+          wrappedPrivateKeyBase64,
+          privateKeySaltBase64,
+          wrappedPreferencesKeyBase64,
+          preferencesKeySaltBase64,
+          recoveryKeyBase58,
+        ))
+    }
+
+  @ReactMethod fun sha256Base64(utf8Text: String, promise: Promise) = run(promise) { service.sha256Base64(utf8Text) }
+
+  @ReactMethod
+  fun generateDeviceRecoveryKeyPair(promise: Promise) =
+    run(promise) { mapFromStrings(service.generateDeviceRecoveryKeyPair()) }
+
+  @ReactMethod
+  fun deriveDeviceRecoverySession(
+    privateKeyHandle: String,
+    peerPublicKeyBase64: String,
+    canonicalTranscriptUtf8: String,
+    promise: Promise,
+  ) =
+    run(promise) {
+      mapFromStrings(
+        service.deriveDeviceRecoverySession(privateKeyHandle, peerPublicKeyBase64, canonicalTranscriptUtf8))
+    }
+
+  @ReactMethod
+  fun encryptDeviceRecoveryApproval(
+    sessionKeyHandle: String,
+    privateKeyHandle: String,
+    transcriptHashBase64: String,
+    promise: Promise,
+  ) =
+    run(promise) {
+      service.encryptDeviceRecoveryApproval(sessionKeyHandle, privateKeyHandle, transcriptHashBase64)
+    }
+
+  @ReactMethod
+  fun decryptDeviceRecoveryApproval(
+    sessionKeyHandle: String,
+    payloadBase64: String,
+    transcriptHashBase64: String,
+    promise: Promise,
+  ) =
+    run(promise) {
+      mapFromStrings(service.decryptDeviceRecoveryApproval(sessionKeyHandle, payloadBase64, transcriptHashBase64))
+    }
+
+  // MARK: Attachments (Download, Decrypt, Streaming Upload)
+
+  @ReactMethod
   fun downloadAttachment(url: String, headers: ReadableMap, maxBytes: Double, promise: Promise) =
     run(promise, attachmentExecutor) {
       val named = headers.toHashMap().mapValues { it.value as? String ?: fail(Failure.INVALIDINPUT) }
-      val result = attachments.download(url, named, byteCap(maxBytes, 1))
-      Arguments.createMap().apply {
-        putString("id", result["id"] as String)
-        putString("mimeType", result["mimeType"] as String?)
-        putString("keyVersion", result["keyVersion"] as String?)
-      }
+      mapFromNullableStrings(attachments.download(url, named, byteCap(maxBytes, 1)))
     }
 
   @ReactMethod
   fun decryptAttachment(id: String, channelKeyHandle: String, fileExtension: String, promise: Promise) =
     run(promise, attachmentExecutor) {
-      // A copy: a release on the crypto thread zeroes the stored key, which must not race this.
-      val key = service.store.symmetricCopy(channelKeyHandle)
+      val key = service.store.channelKeyCopy(channelKeyHandle)
       try {
-        val result = attachments.decrypt(id, key, fileExtension)
-        Arguments.createMap().apply {
-          putString("uri", result["uri"] as String)
-          putDouble("size", result["size"] as Double)
-        }
+        mapFromNullableStrings(attachments.decrypt(id, key, fileExtension))
       } finally {
         key.fill(0)
       }
     }
 
   @ReactMethod
-  fun readAttachmentText(uri: String, maxBytes: Double, promise: Promise) =
+  fun decryptAttachmentV4(
+    id: String,
+    channelKeyHandle: String,
+    fileExtension: String,
+    contextMap: ReadableMap,
+    promise: Promise,
+  ) =
     run(promise, attachmentExecutor) {
-      attachments.readText(uri, byteCap(maxBytes, 0))
+      val base = baseContextFromMap(contextMap)
+      val key = service.store.channelKeyCopy(channelKeyHandle)
+      try {
+        mapFromNullableStrings(attachments.decryptV4(id, key, fileExtension, base))
+      } finally {
+        key.fill(0)
+      }
     }
 
   @ReactMethod
+  fun prepareAttachmentUpload(
+    sourceUri: String,
+    envelopeVersion: Double,
+    maxPlaintextBytes: Double,
+    promise: Promise,
+  ) =
+    run(promise, attachmentExecutor) {
+      val version = ConcordNonmediaV1.exactInt(envelopeVersion)?.toInt() ?: fail(Failure.UNSUPPORTEDFORMAT)
+      val cap = byteCap(maxPlaintextBytes, 1)
+      val uri = Uri.parse(sourceUri)
+      val authority = uri.authority
+      if (uri.scheme != "content" || authority == null || authority.equals("${context.packageName}.concordattachments", ignoreCase = true)) {
+        fail(Failure.INVALIDINPUT)
+      }
+      mapFromNullableStrings(
+        attachments.prepareUploadStream(
+          { context.contentResolver.openInputStream(uri) ?: fail(Failure.NOTFOUND) },
+          version,
+          cap,
+        ))
+    }
+
+  @ReactMethod
+  fun encryptAttachmentChunk(
+    uploadId: String,
+    chunkIndex: Double,
+    channelKeyHandle: String,
+    promise: Promise,
+  ) =
+    run(promise, attachmentExecutor) {
+      val idx = byteCap(chunkIndex, 0)
+      val key = service.store.channelKeyCopy(channelKeyHandle)
+      try {
+        mapFromNullableStrings(attachments.encryptUploadChunk(uploadId, idx, key))
+      } finally {
+        key.fill(0)
+      }
+    }
+
+  @ReactMethod
+  fun uploadAttachmentChunk(
+    uploadId: String,
+    partId: String,
+    url: String,
+    headers: ReadableMap,
+    promise: Promise,
+  ) =
+    run(promise, attachmentExecutor) {
+      val named = headers.toHashMap().mapValues { it.value as? String ?: fail(Failure.INVALIDINPUT) }
+      mapFromNullableStrings(attachments.uploadChunk(uploadId, partId, url, named))
+    }
+
+  @ReactMethod
+  fun resetAttachmentUpload(uploadId: String, promise: Promise) =
+    run(promise, attachmentExecutor) {
+      attachments.resetUpload(uploadId)
+      null
+    }
+
+  @ReactMethod
+  fun disposeAttachmentUpload(uploadId: String, promise: Promise) {
+    attachments.cancel()
+    run(promise, attachmentExecutor) {
+      attachments.disposeUpload(uploadId)
+      null
+    }
+  }
+
+  @ReactMethod
+  fun readAttachmentText(uri: String, maxBytes: Double, promise: Promise) =
+    run(promise, attachmentExecutor) { attachments.readText(uri, byteCap(maxBytes, 0)) }
+
+  @ReactMethod
   fun clearAttachments(promise: Promise) {
-    // Cancelled first, off the thread: a running download would otherwise hold the clear back.
     attachments.cancel()
     run(promise, attachmentExecutor) {
       attachments.clear()
@@ -232,7 +643,6 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
     }
   }
 
-  /** A decrypted image's pixel size, read from its header without decoding it; zero otherwise. */
   @ReactMethod
   fun attachmentImageSize(uri: String, promise: Promise) =
     run(promise, attachmentExecutor) {
@@ -252,33 +662,25 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
       null
     }
 
-  /** Opens the share sheet for a decrypted attachment, at the user's request. */
   @ReactMethod
   fun shareAttachment(uri: String, promise: Promise) =
     run(promise, attachmentExecutor) {
       val file = attachments.fileFor(uri) ?: fail(Failure.INVALIDINPUT)
       val activity = context.currentActivity ?: fail(Failure.INTERACTIONNOTALLOWED)
       val content = FileProvider.getUriForFile(context, "${context.packageName}.concordattachments", file)
-      // The type follows the app's own extension, as on iOS, not the sender's declared type.
       val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension)
       val send =
         Intent(Intent.ACTION_SEND)
           .setType(type ?: "application/octet-stream")
           .putExtra(Intent.EXTRA_STREAM, content)
           .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-      // The chooser passes the read grant on only through ClipData.
       send.clipData = ClipData.newRawUri(null, content)
       activity.runOnUiThread { activity.startActivity(Intent.createChooser(send, null)) }
       null
     }
 
-  /**
-   * Opens the system "save as" picker for a decrypted attachment, at the user's request, and
-   * copies the file to where they choose. Resolves true once written, false when cancelled.
-   */
   @ReactMethod
   fun saveAttachment(uri: String, promise: Promise) {
-    // The same check as reads and deletes: only a file this module decrypted.
     val file =
       attachments.fileFor(uri)
         ?: return promise.reject("E_CONCORD_CRYPTO_INVALIDINPUT", "Crypto operation failed")
@@ -291,30 +693,24 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
         .setType(MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension) ?: "application/octet-stream")
         .putExtra(Intent.EXTRA_TITLE, "Concord attachment.${file.extension}")
     activity.runOnUiThread {
-      // One picker at a time, as iOS shows one previewer: a second save is refused.
       if (saving != null) return@runOnUiThread promise.resolve(false)
       saving = file to promise
       try {
         activity.startActivityForResult(pick, SAVE_REQUEST)
       } catch (_: ActivityNotFoundException) {
-        // No documents app on this phone, e.g. one a device manager disabled.
         saving = null
         promise.reject("E_CONCORD_CRYPTO_INTERACTIONNOTALLOWED", "Crypto operation failed")
       }
     }
   }
 
-  /** UUID.randomUUID draws from SecureRandom. */
   @ReactMethod fun randomId(promise: Promise) = promise.resolve(UUID.randomUUID().toString())
 
-  /** Runs on the executor and blocks it until the prompt finishes. Strong biometrics only. */
   private fun authenticate(cipher: Cipher, title: String): Cipher {
     val activity = context.currentActivity as? FragmentActivity ?: fail(Failure.INTERACTIONNOTALLOWED)
     val result = CompletableFuture<Cipher>()
     var prompt: BiometricPrompt? = null
     activity.runOnUiThread {
-      // BiometricPrompt silently drops authenticate() once the activity has saved its state
-      // (app backgrounded), so the callback would never run: refuse instead of waiting forever.
       if (activity.isFinishing || activity.supportFragmentManager.isStateSaved) {
         result.completeExceptionally(ConcordCryptoException(Failure.INTERACTIONNOTALLOWED))
         return@runOnUiThread
@@ -335,7 +731,6 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
             result.completeExceptionally(
               ConcordCryptoException(if (cancelled) Failure.USERCANCELLED else Failure.AUTHENTICATIONFAILED))
           }
-          // onAuthenticationFailed is one rejected attempt; the prompt stays up for another.
         }
       val info =
         BiometricPrompt.PromptInfo.Builder()
@@ -353,7 +748,6 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
       }
     }
     return try {
-      // ponytail: fixed ceiling so a lost callback cannot block the crypto thread for good.
       result.get(PROMPT_TIMEOUT_MINUTES, TimeUnit.MINUTES)
     } catch (_: TimeoutException) {
       activity.runOnUiThread { prompt?.cancelAuthentication() }
@@ -365,7 +759,6 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
 
   private companion object {
     const val PROMPT_TIMEOUT_MINUTES = 5L
-    /** Marks the "save as" picker's result among the activity's results. */
     const val SAVE_REQUEST = 0x5A7E
   }
 }

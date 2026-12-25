@@ -2,8 +2,11 @@ import { create } from 'zustand';
 import {
   clearAttachments,
   createIdentity,
+  createSessionBindingKey,
+  deleteAllSessionBindingKeys,
   deleteIdentity,
   deleteSession,
+  deleteSessionBindingKey,
   type KeyHandle,
   loadIdentity,
   loadSession,
@@ -13,6 +16,7 @@ import {
   releaseAll,
   releaseKey,
   saveSession,
+  signSessionRefreshProof,
   unlockIdentity,
 } from '../ConcordCrypto';
 import { Platform } from 'react-native';
@@ -32,6 +36,7 @@ import {
   type LoginKeys,
   type MfaCodeMethod,
   type SavedSession,
+  type SessionBinder,
 } from '../core/ConcordApi';
 
 export type Stage =
@@ -98,6 +103,9 @@ function account(p: { server: string; userId: string }): string {
   return `${p.userId}@${p.server}`;
 }
 
+const BINDING_KEY_RE =
+  /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
+
 function parsePersisted(raw: string): Persisted | null {
   try {
     const v = JSON.parse(raw) as Record<string, unknown>;
@@ -112,8 +120,14 @@ function parsePersisted(raw: string): Persisted | null {
     ].map(field);
     if (!server || !machineId || !refreshToken || !sessionId || !userId)
       return null;
+    const bindingKeyId =
+      typeof v.bindingKeyId === 'string' && BINDING_KEY_RE.test(v.bindingKeyId)
+        ? (v.bindingKeyId as KeyHandle)
+        : undefined;
     // Only the known fields: anything else in the record never reaches the api.
-    return { server, machineId, refreshToken, sessionId, userId };
+    return bindingKeyId
+      ? { server, machineId, refreshToken, sessionId, userId, bindingKeyId }
+      : { server, machineId, refreshToken, sessionId, userId };
   } catch {
     return null;
   }
@@ -244,10 +258,20 @@ export function appClient(): Promise<ClientInfo | null> {
   return client;
 }
 
+function nativeSessionBinder(): SessionBinder {
+  return {
+    createKey: createSessionBindingKey,
+    signProof: signSessionRefreshProof,
+    deleteKey: deleteSessionBindingKey,
+    deleteAllKeys: deleteAllSessionBindingKeys,
+  };
+}
+
 export function createSessionStore(
   makeApi: (server: string, machineId: string) => ConcordApi = (s, m) => {
     const api = new ConcordApi(s, m);
     api.attester = nativeAttester();
+    api.sessionBinder = nativeSessionBinder();
     api.client = appClient;
     return api;
   },
@@ -773,6 +797,7 @@ export function createSessionStore(
               : undefined,
           ),
           clearAttachments(),
+          deleteAllSessionBindingKeys().catch(ignoreCleanupError),
         ]);
         // The saved sign-in survived: say so rather than reopen it silently next launch.
         if (wiped.status === 'rejected')

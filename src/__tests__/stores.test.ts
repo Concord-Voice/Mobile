@@ -35,6 +35,7 @@ jest.mock('../ConcordCrypto', () => ({
   saveSession: jest.fn(async () => {}),
   loadSession: jest.fn(async () => null),
   deleteSession: jest.fn(async () => {}),
+  deleteAllSessionBindingKeys: jest.fn(async () => {}),
   randomId: jest.fn(async () => '00000000-0000-4000-8000-000000000001'),
   clearAttachments: jest.fn(async () => {}),
   nativeErrorCode: (e: unknown) =>

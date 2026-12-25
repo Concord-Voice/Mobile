@@ -5,6 +5,7 @@
  */
 
 import { INVALID_KEY, type Attester } from '../ConcordAttest';
+import { type KeyHandle, nativeErrorCode } from '../ConcordCrypto';
 import {
   type CurrentUserProfile,
   sanitizeProfileImageUrl,
@@ -30,11 +31,26 @@ export function clientVersion(bundleVersion: string): string {
   return parts.slice(0, 3).join('.');
 }
 
+/** ADR-0050 hardware-backed ES256 session-binding key provider. */
+export type SessionBinder = {
+  createKey(): Promise<{ keyId: KeyHandle; jwkThumbprint: string }>;
+  signProof(
+    keyId: KeyHandle,
+    method: 'POST',
+    url: string,
+    refreshToken: string | null,
+    iatSeconds: number | null,
+  ): Promise<string>;
+  deleteKey(keyId: KeyHandle): Promise<void>;
+  deleteAllKeys(): Promise<void>;
+};
+
 /** What survives a relaunch: enough to rotate back into the same server session. */
 export type SavedSession = {
   refreshToken: string;
   sessionId: string;
   userId: string;
+  bindingKeyId?: KeyHandle;
 };
 
 export type Session = {
@@ -44,6 +60,8 @@ export type Session = {
   userId: string;
   /** When the access token expires (ms since epoch), if the server said. */
   expiresAt?: number;
+  /** Hardware-backed ADR-0050 binding key id for this session, if bound. */
+  bindingKeyId?: KeyHandle;
 };
 
 /** Code-based second factors; WebAuthn needs a native passkey bridge first. */
@@ -141,7 +159,11 @@ export type DmSummary = {
 };
 
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string | undefined) {
+  constructor(
+    readonly status: number,
+    readonly code: string | undefined,
+    readonly serverTime?: number,
+  ) {
     // Status and error code only: response bodies may echo user data.
     const suffix = code ? ` ${code}` : '';
     super(`Concord API ${status}${suffix}`);
@@ -203,6 +225,9 @@ export class ConcordApi {
   private _authGeneration = 0;
   /** App Attest, used only when the server asks for attestation. Null: never attest. */
   attester: Attester | null = null;
+  /** ADR-0050 hardware P-256 DPoP session binder. Null: unbound sessions. */
+  sessionBinder: SessionBinder | null = null;
+  private pendingBindingKeyId: KeyHandle | null = null;
   private attestation: { token: string; sessionId: string } | null = null;
   /** Sent on every request and the socket URL; null sends nothing (tests, unknown builds). */
   client: () => Promise<ClientInfo | null> = () => Promise.resolve(null);
@@ -383,11 +408,14 @@ export class ConcordApi {
       clearTimeout(timer);
     }
     if (!response.ok) {
-      const code = (parsed as { code?: unknown } | null)?.code;
-      throw new ApiError(
-        response.status,
-        typeof code === 'string' ? code : undefined,
-      );
+      const errBody = parsed as { code?: unknown; server_time?: unknown } | null;
+      const code = typeof errBody?.code === 'string' ? errBody.code : undefined;
+      const serverTime =
+        typeof errBody?.server_time === 'number' &&
+        Number.isSafeInteger(errBody.server_time)
+          ? errBody.server_time
+          : undefined;
+      throw new ApiError(response.status, code, serverTime);
     }
     return record(parsed);
   }
@@ -396,6 +424,7 @@ export class ConcordApi {
     result: Record<string, unknown>,
     userId?: string,
     newGeneration = false,
+    bindingKeyId?: KeyHandle,
   ): void {
     const accessToken = text(result.access_token);
     const refreshToken = text(result.refresh_token);
@@ -415,6 +444,7 @@ export class ConcordApi {
         typeof expiresIn === 'number' && expiresIn > 0
           ? Date.now() + expiresIn * 1000
           : undefined,
+      bindingKeyId,
     };
     this.onRotated?.();
     this.onTokenRefreshed?.(this.session.accessToken, this._authGeneration);
@@ -473,8 +503,10 @@ export class ConcordApi {
 
   saved(): SavedSession | null {
     if (!this.session) return null;
-    const { refreshToken, sessionId, userId } = this.session;
-    return { refreshToken, sessionId, userId };
+    const { refreshToken, sessionId, userId, bindingKeyId } = this.session;
+    return bindingKeyId
+      ? { refreshToken, sessionId, userId, bindingKeyId }
+      : { refreshToken, sessionId, userId };
   }
 
   /**
@@ -483,9 +515,15 @@ export class ConcordApi {
    */
   async resume(saved: SavedSession): Promise<void> {
     // Picked field by field: a tampered record cannot smuggle in an access token.
-    const { refreshToken, sessionId, userId } = saved;
+    const { refreshToken, sessionId, userId, bindingKeyId } = saved;
     this._authGeneration += 1;
-    this.session = { accessToken: '', refreshToken, sessionId, userId };
+    this.session = {
+      accessToken: '',
+      refreshToken,
+      sessionId,
+      userId,
+      bindingKeyId,
+    };
     try {
       await this.refresh();
     } catch (error) {
@@ -494,6 +532,86 @@ export class ConcordApi {
   }
 
   private refreshing: Promise<void> | null = null;
+
+  private expireSession(current: Session): void {
+    this.wsReconnect.retire();
+    this._authGeneration += 1;
+    this.session = null;
+    if (current.bindingKeyId && this.sessionBinder) {
+      this.sessionBinder.deleteKey(current.bindingKeyId).catch(() => {});
+    }
+    this.onExpired?.();
+  }
+
+  private async ensureBindingKey(): Promise<KeyHandle | undefined> {
+    if (!this.sessionBinder) return undefined;
+    if (this.pendingBindingKeyId) return this.pendingBindingKeyId;
+    try {
+      const created = await this.sessionBinder.createKey();
+      this.pendingBindingKeyId = created.keyId;
+      return created.keyId;
+    } catch (error) {
+      if (nativeErrorCode(error) === 'E_CONCORD_CRYPTO_NOSECUREHARDWARE') {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  private async discardPendingBindingKey(): Promise<void> {
+    const keyId = this.pendingBindingKeyId;
+    this.pendingBindingKeyId = null;
+    if (keyId && this.sessionBinder) {
+      await this.sessionBinder.deleteKey(keyId).catch(() => {});
+    }
+  }
+
+  private async sendRefreshRequest(
+    current: Session,
+    iatSeconds: number | null,
+  ): Promise<Record<string, unknown>> {
+    const extra: Record<string, string> = {
+      'X-Refresh-Token': current.refreshToken,
+    };
+    if (current.bindingKeyId) {
+      if (!this.sessionBinder) {
+        throw new ApiError(401, 'refresh_pop_required');
+      }
+      try {
+        extra.DPoP = await this.sessionBinder.signProof(
+          current.bindingKeyId,
+          'POST',
+          `${this.base}/auth/refresh`,
+          current.refreshToken,
+          iatSeconds,
+        );
+      } catch {
+        throw new ApiError(401, 'refresh_pop_invalid');
+      }
+    }
+    return this.request('POST', '/auth/refresh', undefined, extra);
+  }
+
+  private async performRefreshRequest(
+    current: Session,
+  ): Promise<Record<string, unknown>> {
+    try {
+      return await this.sendRefreshRequest(current, null);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        if (
+          error.code === 'refresh_pop_stale_iat' &&
+          error.serverTime !== undefined
+        ) {
+          return this.sendRefreshRequest(current, error.serverTime);
+        }
+        if (error.code === 'refresh_pop_replayed') {
+          return this.sendRefreshRequest(current, null);
+        }
+      }
+      throw error;
+    }
+  }
 
   /**
    * Rotates the token pair. Concurrent callers share one request, because the server
@@ -504,24 +622,20 @@ export class ConcordApi {
     if (!this.refreshing) {
       // A logout or new sign-in during the rotation wins: its outcome is not overwritten.
       const current = this.session;
-      this.refreshing = this.request('POST', '/auth/refresh', undefined, {
-        'X-Refresh-Token': current.refreshToken,
-      })
+      this.refreshing = this.performRefreshRequest(current)
         .then(
           result => {
-            if (this.session === current) this.adopt(result, current.userId);
+            if (this.session === current) {
+              this.adopt(result, current.userId, false, current.bindingKeyId);
+            }
           },
           error => {
-            // A refused rotation ends the session: the caller must sign in again.
             if (
               error instanceof ApiError &&
               error.status === 401 &&
               this.session === current
             ) {
-              this.wsReconnect.retire();
-              this._authGeneration += 1;
-              this.session = null;
-              this.onExpired?.();
+              this.expireSession(current);
             }
             throw error;
           },
@@ -537,6 +651,7 @@ export class ConcordApi {
   async logout(): Promise<void> {
     this.wsReconnect.retire();
     this.refreshing = null;
+    await this.discardPendingBindingKey();
     const session = this.session;
     if (!session) return;
     try {
@@ -547,6 +662,9 @@ export class ConcordApi {
       this._authGeneration += 1;
       this.session = null;
       this.attestation = null;
+      if (session.bindingKeyId && this.sessionBinder) {
+        await this.sessionBinder.deleteKey(session.bindingKeyId).catch(() => {});
+      }
     }
   }
 
@@ -737,12 +855,37 @@ export class ConcordApi {
     });
   }
 
+  private async buildAuthDPoPHeader(
+    path: string,
+    bindingKeyId: KeyHandle | undefined,
+  ): Promise<Record<string, string>> {
+    if (!bindingKeyId || !this.sessionBinder) return {};
+    return {
+      DPoP: await this.sessionBinder.signProof(
+        bindingKeyId,
+        'POST',
+        `${this.base}${path}`,
+        null,
+        null,
+      ),
+    };
+  }
+
   async login(email: string, password: string): Promise<LoginResult> {
-    const result = await this.call('POST', '/auth/login', {
-      email,
-      password,
-      remember_me: true,
-    });
+    const bindingKeyId = await this.ensureBindingKey();
+    const extra = await this.buildAuthDPoPHeader('/auth/login', bindingKeyId);
+    let result: Record<string, unknown>;
+    try {
+      result = await this.request(
+        'POST',
+        '/auth/login',
+        { email, password, remember_me: true },
+        extra,
+      );
+    } catch (error) {
+      await this.discardPendingBindingKey();
+      throw error;
+    }
     if (result.mfa_required === true) {
       const methods = Array.isArray(result.methods)
         ? result.methods.filter((m): m is string => typeof m === 'string')
@@ -754,7 +897,8 @@ export class ConcordApi {
       };
     }
     const keys = this.loginKeys(result);
-    this.adopt(result, undefined, true);
+    this.pendingBindingKeyId = null;
+    this.adopt(result, undefined, true, bindingKeyId);
     return { kind: 'signed_in', keys };
   }
 
@@ -770,13 +914,20 @@ export class ConcordApi {
     method: MfaCodeMethod,
     code: string,
   ): Promise<LoginKeys> {
-    const result = await this.call('POST', '/auth/mfa/verify', {
-      mfa_challenge_token: challengeToken,
-      method,
-      code,
-    });
+    const bindingKeyId = await this.ensureBindingKey();
+    const extra = await this.buildAuthDPoPHeader(
+      '/auth/mfa/verify',
+      bindingKeyId,
+    );
+    const result = await this.request(
+      'POST',
+      '/auth/mfa/verify',
+      { mfa_challenge_token: challengeToken, method, code },
+      extra,
+    );
     const keys = this.loginKeys(result);
-    this.adopt(result, undefined, true);
+    this.pendingBindingKeyId = null;
+    this.adopt(result, undefined, true, bindingKeyId);
     return keys;
   }
 
