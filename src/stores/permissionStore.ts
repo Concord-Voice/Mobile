@@ -70,7 +70,7 @@ export const usePermissionStore = create<PermissionState>((set, get) => ({
 
   hasChannelPermission(serverId, channelId, perm) {
     const serverBits = get().serverPermissions.get(serverId) ?? 0n;
-    if ((serverBits & ADMINISTRATOR) === ADMINISTRATOR) {
+    if (hasPermission(serverBits, ADMINISTRATOR)) {
       return true;
     }
     const channelBits = get().channelPermissions.get(channelId);

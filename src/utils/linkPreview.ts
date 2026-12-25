@@ -149,6 +149,7 @@ const VALID_MODES: ReadonlySet<string> = new Set<LinkPreviewPolicyMode>([
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const IPV4_DOTTED_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const IPV4_SINGLE_INT_RE = /^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/i;
+// eslint-disable-next-line no-control-regex -- intentionally rejects ASCII control characters
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const WHITESPACE_RE = /\s/;
 

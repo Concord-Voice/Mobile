@@ -1,3 +1,4 @@
+/* eslint-disable no-bitwise -- tests for bitfield and codec helpers */
 import {
   classifyError,
   DMRotationError,

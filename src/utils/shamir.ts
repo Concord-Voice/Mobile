@@ -1,3 +1,4 @@
+/* eslint-disable no-bitwise -- GF(256) Galois field arithmetic */
 /**
  * Shamir's Secret Sharing over GF(256).
  * Ported from Desktop desktop/src/renderer/utils/crypto/shamir.ts.

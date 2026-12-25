@@ -1,3 +1,4 @@
+/* eslint-disable no-bitwise -- RFC 4648 base64 bit packing */
 /**
  * Pure-TS strict base64 and base64url codecs (RFC 4648).
  * Avoids browser `atob` / `btoa` globals for React Native Hermes portability.

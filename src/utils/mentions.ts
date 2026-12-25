@@ -1,3 +1,4 @@
+/* eslint-disable no-bitwise -- MessagePack binary wire framing */
 /**
  * Pure-TS mention parsing, resolution, and minimal msgpack addendum encoding.
  * Ported from Desktop desktop/src/renderer/utils/messaging/mentions.ts without

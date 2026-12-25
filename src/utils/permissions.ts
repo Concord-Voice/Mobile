@@ -1,3 +1,4 @@
+/* eslint-disable no-bitwise -- RBAC permission bitfield constants and operations */
 /**
  * Permission bitfield constants and utilities.
  * Must stay in sync with services/control-plane/internal/rbac/types.go

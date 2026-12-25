@@ -1,3 +1,4 @@
+/* eslint-disable no-bitwise -- 24-bit hex RGB channel extraction */
 /**
  * Pure color math helpers for identity accent derivation (no DOM / CSS).
  * Ported from Desktop desktop/src/renderer/utils/ui/colorUtils.ts.

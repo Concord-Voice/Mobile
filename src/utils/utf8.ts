@@ -1,3 +1,4 @@
+/* eslint-disable no-bitwise -- UTF-8 byte-level bit manipulation */
 /**
  * Pure-TS strict UTF-8 encoder/decoder/byte-length helpers.
  * Works identically in Node/Jest and React Native Hermes without relying on
