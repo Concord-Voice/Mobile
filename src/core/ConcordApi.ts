@@ -5,6 +5,11 @@
  */
 
 import { INVALID_KEY, type Attester } from '../ConcordAttest';
+import {
+  type CurrentUserProfile,
+  sanitizeProfileImageUrl,
+} from '../stores/profileStore';
+import type { ServerWithRole } from '../types/server';
 import { WsReconnectGate } from './wsEventBudget';
 
 export type Fetch = typeof fetch;
@@ -47,6 +52,18 @@ export type MfaCodeMethod = 'totp' | 'backup_code' | 'email';
 export type LoginResult =
   | { kind: 'signed_in'; keys: LoginKeys }
   | { kind: 'mfa'; challengeToken: string; methods: string[] };
+
+export type RecoveryVerifyResult =
+  | {
+      kind: 'verified';
+      recoveryToken: string;
+      hasRecoveryKey: boolean;
+    }
+  | {
+      kind: 'mfa';
+      challengeToken: string;
+      methods: string[];
+    };
 
 export type LoginKeys = {
   wrappedPrivateKey: string;
@@ -133,7 +150,8 @@ export class ApiError extends Error {
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1']);
 
-const CREDENTIAL_ROUTE = /^\/auth\/(login|register|mfa\/|refresh|logout)/;
+const CREDENTIAL_ROUTE =
+  /^\/auth\/(login|register|mfa\/|recovery\/|refresh|logout)/;
 
 type RequestRetryState = { refreshed: boolean; attested: boolean };
 
@@ -172,6 +190,7 @@ export class ConcordApi {
   /** Shared by manual DM reopens for this sign-in, including token rotations. */
   readonly wsReconnect = new WsReconnectGate();
   private session: Session | null = null;
+  private readonly origin: string;
   private readonly base: string;
   /** Called when the server refuses a rotation and the session ends on its own. */
   onExpired: (() => void) | null = null;
@@ -196,7 +215,8 @@ export class ConcordApi {
     private readonly fetchImpl: Fetch = fetch,
     private readonly requestTimeoutMs = 15000,
   ) {
-    this.base = `${checkBaseUrl(base)}/api/v1`;
+    this.origin = checkBaseUrl(base);
+    this.base = `${this.origin}/api/v1`;
   }
 
   get userId(): string {
@@ -642,6 +662,81 @@ export class ConcordApi {
     );
   }
 
+  async resendRegistrationCode(pendingId: string): Promise<void> {
+    await this.call('POST', '/auth/register/resend', {
+      pending_id: pendingId,
+    });
+  }
+
+  async recoveryBegin(
+    email: string,
+    format: 'code' | 'token' = 'token',
+  ): Promise<{ format: 'code' | 'token' }> {
+    const result = await this.call('POST', '/auth/recovery/begin', {
+      email,
+      format,
+    });
+    return {
+      format: result.format === 'code' ? 'code' : 'token',
+    };
+  }
+
+  async recoveryVerify(
+    input: { token: string } | { email: string; code: string },
+  ): Promise<RecoveryVerifyResult> {
+    const body =
+      'token' in input
+        ? { token: input.token }
+        : { email: input.email, code: input.code };
+    const result = await this.call('POST', '/auth/recovery/verify-code', body);
+    if (result.mfa_required === true) {
+      const methods = Array.isArray(result.methods)
+        ? result.methods.filter((m): m is string => typeof m === 'string')
+        : [];
+      return {
+        kind: 'mfa',
+        challengeToken: text(result.mfa_challenge_token),
+        methods,
+      };
+    }
+    return {
+      kind: 'verified',
+      recoveryToken: text(result.recovery_token),
+      hasRecoveryKey: result.has_recovery_key === true,
+    };
+  }
+
+  async verifyRecoveryMfa(
+    challengeToken: string,
+    method: MfaCodeMethod,
+    code: string,
+  ): Promise<string> {
+    const result = await this.call('POST', '/auth/mfa/verify', {
+      mfa_challenge_token: challengeToken,
+      method,
+      code,
+    });
+    return text(result.recovery_token);
+  }
+
+  async recoveryResetAccount(input: {
+    recoveryToken: string;
+    newPassword: string;
+    publicKey: string;
+    wrappedPrivateKey: string;
+    keyDerivationSalt: string;
+  }): Promise<void> {
+    await this.call('POST', '/auth/recovery/reset-account', {
+      recovery_token: input.recoveryToken,
+      new_password: input.newPassword,
+      public_key: input.publicKey,
+      wrapped_private_key: input.wrappedPrivateKey,
+      key_derivation_salt: input.keyDerivationSalt,
+      key_derivation_alg: 'argon2id',
+      acknowledge_data_loss: true,
+    });
+  }
+
   async login(email: string, password: string): Promise<LoginResult> {
     const result = await this.call('POST', '/auth/login', {
       email,
@@ -890,6 +985,54 @@ export class ConcordApi {
         lastActivity: text(last ? last.created_at : c.created_at),
       };
     });
+  }
+
+  async getMe(): Promise<CurrentUserProfile> {
+    const result = await this.call('GET', '/users/me');
+    const u = record(result.user);
+    return {
+      id: text(u.id),
+      email: typeof u.email === 'string' ? u.email : '',
+      username: text(u.username),
+      displayName:
+        typeof u.display_name === 'string' && u.display_name
+          ? u.display_name
+          : undefined,
+      bio: typeof u.bio === 'string' && u.bio ? u.bio : undefined,
+      avatarUrl: sanitizeProfileImageUrl(
+        typeof u.avatar_url === 'string' ? u.avatar_url : undefined,
+        this.origin,
+      ),
+      // Control-plane PublicUser emits header_image_url (not banner_url).
+      headerImageUrl: sanitizeProfileImageUrl(
+        typeof u.header_image_url === 'string'
+          ? u.header_image_url
+          : undefined,
+        this.origin,
+      ),
+      colorScheme:
+        typeof u.color_scheme === 'string' ? u.color_scheme : undefined,
+      emailVerified: u.email_verified === true,
+    };
+  }
+
+  async listServers(): Promise<ServerWithRole[]> {
+    const result = await this.call('GET', '/servers');
+    if (!Array.isArray(result.servers)) {
+      return [];
+    }
+    const out: ServerWithRole[] = [];
+    for (const raw of result.servers) {
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        continue;
+      }
+      const r = raw as Record<string, unknown>;
+      if (typeof r.id !== 'string' || typeof r.name !== 'string') {
+        continue;
+      }
+      out.push(r as unknown as ServerWithRole);
+    }
+    return out;
   }
 
   async wsTicket(): Promise<string> {

@@ -8,8 +8,10 @@ import { useDraftMessageStore } from './draftMessageStore';
 import { useFriendStore } from './friendStore';
 import { useMemberStore } from './memberStore';
 import { usePermissionStore } from './permissionStore';
+import { useProfileStore } from './profileStore';
 import { useSavedGifsStore } from './savedGifsStore';
 import { useServerStore } from './serverStore';
+import { useUIStore } from './uiStore';
 import { useUnreadStore } from './unreadStore';
 
 export function resetAllStores(): void {
@@ -24,4 +26,6 @@ export function resetAllStores(): void {
   useDraftMessageStore.getState().reset();
   useDraftMessageStore.persist.clearStorage();
   useSavedGifsStore.getState().reset();
+  useProfileStore.getState().reset();
+  useUIStore.getState().resetSessionState();
 }

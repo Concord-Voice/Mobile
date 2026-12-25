@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import {
+  clearAttachments,
+  createIdentity,
   deleteIdentity,
   deleteSession,
   type KeyHandle,
@@ -9,7 +11,6 @@ import {
   persistIdentity,
   randomId,
   releaseAll,
-  clearAttachments,
   releaseKey,
   saveSession,
   unlockIdentity,
@@ -36,6 +37,10 @@ import {
 export type Stage =
   | { kind: 'starting' }
   | { kind: 'signed_out' }
+  | { kind: 'register_verify'; pendingId: string; email: string }
+  | { kind: 'recovery_verify'; email: string; format: 'code' | 'token' }
+  | { kind: 'recovery_mfa'; challengeToken: string; methods: string[] }
+  | { kind: 'recovery_reset'; recoveryToken: string; hasRecoveryKey: boolean }
   | { kind: 'mfa'; challengeToken: string; methods: string[] }
   | { kind: 'signed_in'; userId: string };
 
@@ -43,7 +48,7 @@ export type SessionState = {
   stage: Stage;
   busy: boolean;
   error: string | null;
-  /** Shown while signed in: why biometric unlock did not turn on. */
+  /** Shown while signed in (biometric notice) or on auth completion (reset notice). */
   notice: string | null;
   api: ConcordApi | null;
   identity: KeyHandle | null;
@@ -51,6 +56,22 @@ export type SessionState = {
   canResume: boolean;
   restore(): Promise<void>;
   signIn(server: string, email: string, password: string): Promise<void>;
+  beginRegister(
+    server: string,
+    email: string,
+    username: string,
+    password: string,
+  ): Promise<void>;
+  verifyRegistration(code: string): Promise<void>;
+  resendRegistrationCode(): Promise<void>;
+  cancelRegistration(): Promise<void>;
+  beginRecovery(server: string, email: string): Promise<void>;
+  verifyRecovery(
+    input: { token: string } | { code: string },
+  ): Promise<void>;
+  verifyRecoveryMfa(method: MfaCodeMethod, code: string): Promise<void>;
+  completeRecoveryResetAccount(newPassword: string): Promise<void>;
+  cancelRecovery(): void;
   sendMfaEmail(): Promise<void>;
   verifyMfa(method: MfaCodeMethod, code: string): Promise<void>;
   signOut(): Promise<void>;
@@ -130,8 +151,28 @@ export function persistNotice(code: string | null): string {
   }
 }
 
+const API_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  email_already_registered: 'An account with this email already exists.',
+  username_taken: 'That username is already taken.',
+  registration_pending:
+    'A verification code was already sent to this email. Check your inbox or try again shortly.',
+  invalid_code: 'That code is not valid. Check it and try again.',
+  code_expired: 'That code expired. Request a new code to continue.',
+  too_many_attempts: 'Too many attempts. Try again later.',
+  pending_expired: 'Your registration expired. Start again to create an account.',
+  resends_exhausted:
+    'You have reached the resend limit. Start registration again later.',
+  cooldown_active: 'Please wait a moment before requesting another code.',
+};
+
 /** Maps HTTP failures without exposing server text or changing auth state. */
 function describeApiError(error: ApiError): string {
+  if (
+    error.code &&
+    Object.prototype.hasOwnProperty.call(API_ERROR_MESSAGES, error.code)
+  ) {
+    return API_ERROR_MESSAGES[error.code];
+  }
   if (error.status === 401) return 'Wrong email, password or code.';
   if (error.status === 429) return 'Too many attempts. Try again later.';
   if (
@@ -212,9 +253,36 @@ export function createSessionStore(
   },
 ) {
   // Held only between the password step and the MFA step, never in state.
+  // Monotonic TTL matches the server's 15-minute challenge window so OS autofill
+  // and switching to Mail/Authenticator never prematurely abort sign-in.
+  const PENDING_PASSWORD_TTL_MS = 15 * 60_000;
   let pendingPassword: string | null = null;
+  let pendingPasswordExpiresAt = 0;
+  // Held only between native keygen in beginRegister and confirm/cancel.
+  let pendingRegistrationHandle: KeyHandle | null = null;
+  let registeringInFlight = false;
   // Where the current api points, for persisting and forgetting its session.
   let origin: Origin | null = null;
+
+  const setPendingPassword = (value: string | null) => {
+    pendingPassword = value;
+    pendingPasswordExpiresAt = value ? Date.now() + PENDING_PASSWORD_TTL_MS : 0;
+  };
+
+  const readPendingPassword = (): string | null => {
+    if (pendingPassword !== null && Date.now() > pendingPasswordExpiresAt) {
+      setPendingPassword(null);
+    }
+    return pendingPassword;
+  };
+
+  const releasePendingRegistration = async () => {
+    const handle = pendingRegistrationHandle;
+    pendingRegistrationHandle = null;
+    if (handle) {
+      await releaseKey(handle).catch(ignoreCleanupError);
+    }
+  };
 
   /** Drops the saved session and the Face ID copy of the identity, retrying once; rejects if either survives. */
   const forget = async (p?: { server: string; userId: string }) => {
@@ -245,7 +313,8 @@ export function createSessionStore(
         // The api has already dropped its session, so its userId is gone: read ours.
         const { stage } = get();
         const userId = stage.kind === 'signed_in' ? stage.userId : knownUserId;
-        pendingPassword = null;
+        setPendingPassword(null);
+        releasePendingRegistration().catch(ignoreCleanupError);
         set({
           stage: { kind: 'signed_out' },
           api: null,
@@ -303,7 +372,7 @@ export function createSessionStore(
       keys: LoginKeys,
       password: string,
     ) => {
-      pendingPassword = null;
+      setPendingPassword(null);
       let identity: KeyHandle;
       try {
         identity = await unlockIdentity(
@@ -408,6 +477,8 @@ export function createSessionStore(
 
       signIn: (server, email, password) =>
         run(async () => {
+          setPendingPassword(null);
+          await releasePendingRegistration();
           const api = connect({
             server: withoutTrailingSlashes(server.trim()),
             // One id per sign-in, persisted with the session it belongs to.
@@ -416,7 +487,7 @@ export function createSessionStore(
           const result = await api.login(email.trim(), password);
           if (get().api !== api) return api.logout().catch(ignoreCleanupError);
           if (result.kind === 'mfa') {
-            pendingPassword = password;
+            setPendingPassword(password);
             set({
               stage: {
                 kind: 'mfa',
@@ -429,17 +500,240 @@ export function createSessionStore(
           await finish(api, result.keys, password);
         }),
 
+      beginRegister: (server, email, username, password) => {
+        if (registeringInFlight) return Promise.resolve();
+        registeringInFlight = true;
+        return run(async () => {
+          try {
+            setPendingPassword(null);
+            await releasePendingRegistration();
+            const api = connect({
+              server: withoutTrailingSlashes(server.trim()),
+              machineId: await randomId(),
+            });
+            const created = await createIdentity(password);
+            if (get().api !== api) {
+              await releaseKey(created.privateKeyHandle).catch(
+                ignoreCleanupError,
+              );
+              return;
+            }
+            pendingRegistrationHandle = created.privateKeyHandle;
+            let pendingId: string;
+            try {
+              pendingId = await api.register({
+                email: email.trim(),
+                username: username.trim(),
+                password,
+                publicKey: created.publicKeySpkiBase64,
+                wrappedPrivateKey: created.wrappedPrivateKeyBase64,
+                keyDerivationSalt: created.keyDerivationSalt,
+              });
+            } catch (error) {
+              await releasePendingRegistration();
+              throw error;
+            }
+            if (get().api !== api) {
+              await releasePendingRegistration();
+              return;
+            }
+            set({
+              stage: {
+                kind: 'register_verify',
+                pendingId,
+                email: email.trim(),
+              },
+            });
+          } finally {
+            registeringInFlight = false;
+          }
+        });
+      },
+
+      verifyRegistration: code =>
+        run(async () => {
+          const { api, stage } = get();
+          if (!api || stage.kind !== 'register_verify') {
+            throw new Error('No pending registration');
+          }
+          try {
+            await api.confirm(stage.pendingId, code.trim());
+          } catch (error) {
+            if (error instanceof ApiError && error.code === 'pending_expired') {
+              await releasePendingRegistration();
+              set({ stage: { kind: 'signed_out' }, api: null });
+            }
+            throw error;
+          }
+          const handle = pendingRegistrationHandle;
+          pendingRegistrationHandle = null;
+          if (get().api !== api) {
+            if (handle) {
+              await releaseKey(handle).catch(ignoreCleanupError);
+            }
+            await api.logout().catch(ignoreCleanupError);
+            return;
+          }
+          if (!handle) {
+            await api.logout().catch(ignoreCleanupError);
+            set({ stage: { kind: 'signed_out' }, api: null });
+            throw new Error('Concord native crypto is unavailable');
+          }
+          set({
+            identity: handle,
+            stage: { kind: 'signed_in', userId: api.userId },
+          });
+          await remember(api, handle);
+        }),
+
+      resendRegistrationCode: () =>
+        run(async () => {
+          const { api, stage } = get();
+          if (!api || stage.kind !== 'register_verify') {
+            throw new Error('No pending registration');
+          }
+          await api.resendRegistrationCode(stage.pendingId);
+        }),
+
+      cancelRegistration: async () => {
+        get().api?.wsReconnect.retire();
+        await releasePendingRegistration();
+        setPendingPassword(null);
+        set({
+          stage: { kind: 'signed_out' },
+          api: null,
+          error: null,
+          notice: null,
+        });
+      },
+
+      beginRecovery: (server, email) =>
+        run(async () => {
+          setPendingPassword(null);
+          await releasePendingRegistration();
+          const api = connect({
+            server: withoutTrailingSlashes(server.trim()),
+            machineId: await randomId(),
+          });
+          const res = await api.recoveryBegin(email.trim(), 'token');
+          if (get().api !== api) return;
+          set({
+            stage: {
+              kind: 'recovery_verify',
+              email: email.trim(),
+              format: res.format,
+            },
+          });
+        }),
+
+      verifyRecovery: input =>
+        run(async () => {
+          const { api, stage } = get();
+          if (!api || stage.kind !== 'recovery_verify') {
+            throw new Error('No recovery in progress');
+          }
+          const payload =
+            'token' in input
+              ? { token: input.token.replaceAll(/\s+/g, '') }
+              : { email: stage.email, code: input.code.trim() };
+          const result = await api.recoveryVerify(payload);
+          if (get().api !== api) return;
+          if (result.kind === 'mfa') {
+            set({
+              stage: {
+                kind: 'recovery_mfa',
+                challengeToken: result.challengeToken,
+                methods: result.methods,
+              },
+            });
+            return;
+          }
+          set({
+            stage: {
+              kind: 'recovery_reset',
+              recoveryToken: result.recoveryToken,
+              hasRecoveryKey: result.hasRecoveryKey,
+            },
+          });
+        }),
+
+      verifyRecoveryMfa: (method, code) =>
+        run(async () => {
+          const { api, stage } = get();
+          if (!api || stage.kind !== 'recovery_mfa') {
+            throw new Error('No recovery MFA challenge');
+          }
+          const recoveryToken = await api.verifyRecoveryMfa(
+            stage.challengeToken,
+            method,
+            code.trim(),
+          );
+          if (get().api !== api) return;
+          set({
+            stage: {
+              kind: 'recovery_reset',
+              recoveryToken,
+              hasRecoveryKey: false,
+            },
+          });
+        }),
+
+      completeRecoveryResetAccount: newPassword =>
+        run(async () => {
+          const { api, stage } = get();
+          if (!api || stage.kind !== 'recovery_reset') {
+            throw new Error('No recovery reset active');
+          }
+          const created = await createIdentity(newPassword);
+          try {
+            await api.recoveryResetAccount({
+              recoveryToken: stage.recoveryToken,
+              newPassword,
+              publicKey: created.publicKeySpkiBase64,
+              wrappedPrivateKey: created.wrappedPrivateKeyBase64,
+              keyDerivationSalt: created.keyDerivationSalt,
+            });
+          } finally {
+            // Reset endpoint does not mint a session; never leak the native handle.
+            await releaseKey(created.privateKeyHandle).catch(
+              ignoreCleanupError,
+            );
+          }
+          setPendingPassword(null);
+          await deleteSession().catch(ignoreCleanupError);
+          set({
+            stage: { kind: 'signed_out' },
+            api: null,
+            identity: null,
+            canResume: false,
+            notice: 'Account password reset. Log in with your new password.',
+          });
+        }),
+
+      cancelRecovery: () => {
+        get().api?.wsReconnect.retire();
+        releasePendingRegistration().catch(ignoreCleanupError);
+        setPendingPassword(null);
+        set({
+          stage: { kind: 'signed_out' },
+          api: null,
+          error: null,
+        });
+      },
+
       sendMfaEmail: () =>
         run(async () => {
           const { api, stage } = get();
-          if (!api || stage.kind !== 'mfa') throw new Error('No MFA challenge');
+          if (!api || (stage.kind !== 'mfa' && stage.kind !== 'recovery_mfa')) {
+            throw new Error('No MFA challenge');
+          }
           await api.sendMfaEmail(stage.challengeToken);
         }),
 
       verifyMfa: (method, code) =>
         run(async () => {
           const { api, stage } = get();
-          const password = pendingPassword;
+          const password = readPendingPassword();
           if (!api || stage.kind !== 'mfa' || password === null)
             throw new Error('No MFA challenge');
           const keys = await api.verifyMfa(
@@ -455,7 +749,9 @@ export function createSessionStore(
         const { api, stage } = get();
         api?.wsReconnect.retire();
         const at = origin;
-        pendingPassword = null;
+        setPendingPassword(null);
+        const regHandle = pendingRegistrationHandle;
+        pendingRegistrationHandle = null;
         set({
           stage: { kind: 'signed_out' },
           api: null,
@@ -467,8 +763,9 @@ export function createSessionStore(
         // Local state is gone first; server revocation, key release and deleting attachment
         // files are best effort.
         resetAllStores();
-        const [, , wiped] = await Promise.allSettled([
+        const [, , , wiped] = await Promise.allSettled([
           api?.logout(),
+          regHandle ? releaseKey(regHandle) : Promise.resolve(),
           releaseAll(),
           forget(
             at && stage.kind === 'signed_in'
