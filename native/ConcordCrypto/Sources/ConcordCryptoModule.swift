@@ -5,25 +5,38 @@ import React
 /// React Native bridge for ConcordCryptoService. Errors reject with a stable code only, never
 /// with key material, plaintext or an underlying system message.
 @objc(ConcordCryptoModule)
-final class ConcordCryptoModule: NSObject {
+final class ConcordCryptoModule: NSObject, RCTInvalidating {
   private let service = ConcordCryptoService()
+  private let sessions = ConcordSessionKeychain()
+  private let bindingStore = ConcordSessionBindingStore()
   // Argon2id holds 64 MiB for a few hundred milliseconds; keep it off the JS and main threads.
   private let queue = DispatchQueue(label: "com.concordvoice.mobile.crypto")
-  // Attachments get their own serial queue: one download or decrypt at a time, and a large
-  // file never holds up message crypto.
+  // Attachments get their own serial queue: one transfer at a time, never stalls message crypto.
   private let attachmentQueue = DispatchQueue(label: "com.concordvoice.mobile.attachments")
+  // Session persistence & ADR-0050 DPoP signing never stall behind biometrics or Argon2id.
+  private let sessionQueue = DispatchQueue(label: "com.concordvoice.mobile.session")
   // The previewer on screen and its data source, kept alive while it shows; main queue only.
   private weak var shown: QLPreviewController?
   private var preview: AttachmentPreview?
 
   override init() {
     super.init()
-    // Plaintext from an earlier run (a crash, a kill) never outlives a launch.
     let attachments = service.attachments
     attachmentQueue.async { attachments.clear() }
   }
 
   @objc static func requiresMainQueueSetup() -> Bool { false }
+
+  @objc func invalidate() {
+    service.attachments.cancel()
+    DispatchQueue.main.async {
+      self.shown?.dismiss(animated: false)
+      self.shown = nil
+      self.preview = nil
+    }
+    attachmentQueue.async { self.service.attachments.clear() }
+    queue.async { self.service.store.releaseAll() }
+  }
 
   private func run(
     _ resolve: @escaping RCTPromiseResolveBlock, _ reject: @escaping RCTPromiseRejectBlock,
@@ -33,30 +46,98 @@ final class ConcordCryptoModule: NSObject {
       do {
         resolve(try body())
       } catch let error as ConcordCryptoError {
-        reject("E_CONCORD_CRYPTO_\(String(describing: error).uppercased())", "Crypto operation failed", nil)
+        reject(
+          "E_CONCORD_CRYPTO_\(String(describing: error).uppercased())",
+          "Crypto operation failed", nil)
       } catch {
         reject("E_CONCORD_CRYPTO", "Crypto operation failed", nil)
       }
     }
   }
 
+  private func baseContextFromDict(_ dict: NSDictionary) throws -> ConcordNonmediaV1.AttachmentV4Base {
+    guard let realm = dict["realm"] as? String,
+      let scope = dict["scope"] as? String,
+      let scopeId = dict["scopeId"] as? String,
+      let fileId = dict["fileId"] as? String,
+      let uploaderId = dict["uploaderId"] as? String,
+      let epochNum = dict["keyEpoch"] as? NSNumber,
+      let keyEpoch = ConcordNonmediaV1.exactInt(epochNum)
+    else { throw ConcordCryptoError.invalidContext }
+    return ConcordNonmediaV1.AttachmentV4Base(
+      realm: realm, scope: scope, scopeId: scopeId, fileId: fileId, uploaderId: uploaderId,
+      keyEpoch: keyEpoch)
+  }
+
+  // MARK: Identity (backward-compatible + preferences bundle)
+
   @objc func unlockIdentity(
-    _ password: String, saltBase64: String, wrappedPrivateKeyBase64: String,
+    _ password: NSString, saltBase64: String, wrappedPrivateKeyBase64: String,
     resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
   ) {
     run(resolve, reject) {
-      try self.service.unlockIdentity(
-        password: password, saltBase64: saltBase64,
+      let clean = try ConcordCrypto.validateUnicodeScalars(password)
+      return try self.service.unlockIdentity(
+        password: clean, saltBase64: saltBase64,
         wrappedPrivateKeyBase64: wrappedPrivateKeyBase64)
     }
   }
 
-  @objc func createIdentity(
-    _ password: String, resolve: @escaping RCTPromiseResolveBlock,
+  @objc func unlockIdentityWithPreferences(
+    _ password: NSString, saltBase64: String, wrappedPrivateKeyBase64: String,
+    keyDerivationAlg: String, resolve: @escaping RCTPromiseResolveBlock,
     reject: @escaping RCTPromiseRejectBlock
   ) {
-    run(resolve, reject) { try self.service.createIdentity(password: password) }
+    run(resolve, reject) {
+      let clean = try ConcordCrypto.validateUnicodeScalars(password)
+      return try self.service.unlockIdentityWithPreferences(
+        password: clean, saltBase64: saltBase64,
+        wrappedPrivateKeyBase64: wrappedPrivateKeyBase64,
+        keyDerivationAlg: keyDerivationAlg)
+    }
   }
+
+  @objc func createIdentity(
+    _ password: NSString, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      let clean = try ConcordCrypto.validateUnicodeScalars(password)
+      return try self.service.createIdentity(password: clean)
+    }
+  }
+
+  @objc func createIdentityWithPreferences(
+    _ password: NSString, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      let clean = try ConcordCrypto.validateUnicodeScalars(password)
+      return try self.service.createIdentityWithPreferences(password: clean)
+    }
+  }
+
+  @objc func rewrapIdentityWithPassword(
+    _ privateKeyHandle: String, newPassword: NSString,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      let clean = try ConcordCrypto.validateUnicodeScalars(newPassword)
+      return try self.service.rewrapIdentityWithPassword(
+        privateKeyHandle: privateKeyHandle, newPassword: clean)
+    }
+  }
+
+  @objc func publicKeySpki(
+    _ privateKeyHandle: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.publicKeySpki(privateKeyHandle: privateKeyHandle)
+    }
+  }
+
+  // MARK: Channel Keys & Messages / Blobs
 
   @objc func generateChannelKey(
     _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
@@ -102,6 +183,24 @@ final class ConcordCryptoModule: NSObject {
     }
   }
 
+  @objc func encryptBlob(
+    _ plaintextJson: String, preferencesKeyHandle: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.encryptBlob(plaintextJson, preferencesKeyHandle: preferencesKeyHandle)
+    }
+  }
+
+  @objc func decryptBlob(
+    _ ciphertextBase64: String, preferencesKeyHandle: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.decryptBlob(ciphertextBase64, preferencesKeyHandle: preferencesKeyHandle)
+    }
+  }
+
   @objc func releaseKey(
     _ handle: String, resolve: @escaping RCTPromiseResolveBlock,
     reject: @escaping RCTPromiseRejectBlock
@@ -121,6 +220,8 @@ final class ConcordCryptoModule: NSObject {
     }
   }
 
+  // MARK: Biometric Identity Vault
+
   @objc func persistIdentity(
     _ privateKeyHandle: String, account: String,
     resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
@@ -131,13 +232,35 @@ final class ConcordCryptoModule: NSObject {
     }
   }
 
-  // Runs on the crypto queue: SecItemCopyMatching blocks while the Face ID sheet is up.
+  @objc func persistIdentityWithPreferences(
+    _ privateKeyHandle: String, preferencesKeyHandle: NSString?, account: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.persistIdentityWithPreferences(
+        privateKeyHandle: privateKeyHandle,
+        preferencesKeyHandle: preferencesKeyHandle as String?,
+        account: account)
+      return NSNull()
+    }
+  }
+
   @objc func loadIdentity(
     _ account: String, reason: String, allowUI: Bool,
     resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
   ) {
     run(resolve, reject) {
       try self.service.loadIdentity(account: account, reason: reason, allowUI: allowUI)
+    }
+  }
+
+  @objc func loadIdentityWithPreferences(
+    _ account: String, reason: String, allowUI: Bool,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.loadIdentityWithPreferences(
+        account: account, reason: reason, allowUI: allowUI)
     }
   }
 
@@ -151,13 +274,13 @@ final class ConcordCryptoModule: NSObject {
     }
   }
 
-  private let sessions = ConcordSessionKeychain()
+  // MARK: Session Vault & ADR-0050 Hardware DPoP Binding (sessionQueue)
 
   @objc func saveSession(
     _ record: String, resolve: @escaping RCTPromiseResolveBlock,
     reject: @escaping RCTPromiseRejectBlock
   ) {
-    run(resolve, reject) {
+    run(resolve, reject, on: sessionQueue) {
       try self.sessions.save(record)
       return NSNull()
     }
@@ -166,7 +289,7 @@ final class ConcordCryptoModule: NSObject {
   @objc func loadSession(
     _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
   ) {
-    run(resolve, reject) {
+    run(resolve, reject, on: sessionQueue) {
       guard let record = try self.sessions.load() else { return NSNull() }
       return record
     }
@@ -175,18 +298,279 @@ final class ConcordCryptoModule: NSObject {
   @objc func deleteSession(
     _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
   ) {
-    run(resolve, reject) {
+    run(resolve, reject, on: sessionQueue) {
       try self.sessions.delete()
       return NSNull()
     }
   }
+
+  @objc func createSessionBindingKey(
+    _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: sessionQueue) {
+      let created = try self.bindingStore.createKey()
+      return ["keyId": created.keyId, "jwkThumbprint": created.jwkThumbprint]
+    }
+  }
+
+  @objc func signSessionRefreshProof(
+    _ keyId: String, method: String, url: String, refreshToken: NSString?, iatSeconds: NSNumber?,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: sessionQueue) {
+      var iat: Int64?
+      if let iatSeconds {
+        guard let exact = ConcordNonmediaV1.exactInt(iatSeconds),
+          exact >= 0, exact <= ConcordNonmediaV1.maxSafeInt
+        else { throw ConcordCryptoError.invalidInput }
+        iat = exact
+      }
+      return try self.bindingStore.signProof(
+        keyId: keyId, method: method, url: url, refreshToken: refreshToken as String?,
+        iatSeconds: iat)
+    }
+  }
+
+  @objc func deleteSessionBindingKey(
+    _ keyId: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: sessionQueue) {
+      try self.bindingStore.deleteKey(keyId: keyId)
+      return NSNull()
+    }
+  }
+
+  @objc func deleteAllSessionBindingKeys(
+    _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: sessionQueue) {
+      try self.bindingStore.deleteAllKeys()
+      return NSNull()
+    }
+  }
+
+  // MARK: ADR-0051 v1 Dormant Readers & Credential Primitives
+
+  @objc func parseCredentialDescriptor(
+    _ authenticatedRealm: String, descriptorUtf8: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.parseCredentialDescriptor(
+        authenticatedRealm: authenticatedRealm, descriptorUtf8: descriptorUtf8)
+    }
+  }
+
+  @objc func channelKeyCapsuleLabel(
+    _ fields: NSArray, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.channelKeyCapsuleLabel(fields: fields as? [Any] ?? [])
+    }
+  }
+
+  @objc func deriveSplitCredential(
+    _ password: NSString, descriptorUtf8: String, authenticatedRealm: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      let clean = try ConcordCrypto.validateUnicodeScalars(password)
+      return try self.service.deriveSplitCredential(
+        password: clean, descriptorUtf8: descriptorUtf8, authenticatedRealm: authenticatedRealm)
+    }
+  }
+
+  @objc func computeLegacyLoginProof(
+    _ password: NSString, mKib: Double, t: Double, p: Double, legacySaltBase64: String,
+    realm: String, subjectBase64: String, emailUtf8: String, nonceBase64: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      let clean = try ConcordCrypto.validateUnicodeScalars(password)
+      guard let mVal = Int64(exactly: mKib), let tVal = Int64(exactly: t),
+        let pVal = Int64(exactly: p)
+      else { throw ConcordCryptoError.weakParameters }
+      return try self.service.computeLegacyLoginProof(
+        password: clean, mKib: mVal, t: tVal, p: pVal, legacySaltBase64: legacySaltBase64,
+        realm: realm, subjectBase64: subjectBase64, emailUtf8: emailUtf8, nonceBase64: nonceBase64)
+    }
+  }
+
+  @objc func openUpgradeChallenge(
+    _ challengeCiphertextBase64: String, ticketBase64: String, privateKeyHandle: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.openUpgradeChallenge(
+        challengeCiphertextBase64: challengeCiphertextBase64, ticketBase64: ticketBase64,
+        privateKeyHandle: privateKeyHandle)
+    }
+  }
+
+  @objc func computeUpgradeProof(
+    _ upgradeSecretHandle: String, ticketBase64: String, submissionFieldsUtf8: NSArray,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      guard let fields = submissionFieldsUtf8 as? [String] else {
+        throw ConcordCryptoError.invalidInput
+      }
+      return try self.service.computeUpgradeProof(
+        upgradeSecretHandle: upgradeSecretHandle, ticketBase64: ticketBase64,
+        submissionFieldsUtf8: fields)
+    }
+  }
+
+  @objc func rewrapIdentityWithSplitWrapKey(
+    _ privateKeyHandle: String, wrapKeyHandle: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.rewrapIdentityWithSplitWrapKey(
+        privateKeyHandle: privateKeyHandle, wrapKeyHandle: wrapKeyHandle)
+    }
+  }
+
+  @objc func decryptMessageV1(
+    _ envelope: String, channelKeyHandle: String, fields: NSArray,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.decryptMessageV1(
+        envelope: envelope, channelKeyHandle: channelKeyHandle, fields: fields as? [Any] ?? [])
+    }
+  }
+
+  @objc func decryptBlobV1(
+    _ envelope: String, preferencesKeyHandle: String, fields: NSArray,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.decryptBlobV1(
+        envelope: envelope, preferencesKeyHandle: preferencesKeyHandle,
+        fields: fields as? [Any] ?? [])
+    }
+  }
+
+  @objc func unwrapIdentityV1(
+    _ envelope: String, wrapKeyHandle: String, fields: NSArray,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.unwrapIdentityV1(
+        envelope: envelope, wrapKeyHandle: wrapKeyHandle, fields: fields as? [Any] ?? [])
+    }
+  }
+
+  @objc func unwrapRecoveryKeysV1(
+    _ privateEnvelope: String, privateFields: NSArray, prefsEnvelope: NSString?,
+    prefsFields: NSArray?, privateSaltBase64: String, prefsSaltBase64: NSString?,
+    recoveryKeyBase58: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.unwrapRecoveryKeysV1(
+        privateEnvelope: privateEnvelope,
+        privateFields: privateFields as? [Any] ?? [],
+        prefsEnvelope: prefsEnvelope as String?,
+        prefsFields: prefsFields as? [Any],
+        privateSaltBase64: privateSaltBase64,
+        prefsSaltBase64: prefsSaltBase64 as String?,
+        recoveryKeyBase58: recoveryKeyBase58)
+    }
+  }
+
+  // MARK: Recovery Key & TDR v2
+
+  @objc func generateRecoveryKey(
+    _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) { try self.service.generateRecoveryKey() }
+  }
+
+  @objc func wrapKeysWithRecoveryKey(
+    _ privateKeyHandle: String, preferencesKeyHandle: NSString?, recoveryKeyBase58: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.wrapKeysWithRecoveryKey(
+        privateKeyHandle: privateKeyHandle,
+        preferencesKeyHandle: preferencesKeyHandle as String?,
+        recoveryKeyBase58: recoveryKeyBase58)
+    }
+  }
+
+  @objc func unwrapKeysWithRecoveryKey(
+    _ wrappedPrivateKeyBase64: String, privateKeySaltBase64: String,
+    wrappedPreferencesKeyBase64: NSString?, preferencesKeySaltBase64: NSString?,
+    recoveryKeyBase58: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.unwrapKeysWithRecoveryKey(
+        wrappedPrivateKeyBase64: wrappedPrivateKeyBase64,
+        privateKeySaltBase64: privateKeySaltBase64,
+        wrappedPreferencesKeyBase64: wrappedPreferencesKeyBase64 as String?,
+        preferencesKeySaltBase64: preferencesKeySaltBase64 as String?,
+        recoveryKeyBase58: recoveryKeyBase58)
+    }
+  }
+
+  @objc func sha256Base64(
+    _ utf8Text: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) { self.service.sha256Base64(utf8Text) }
+  }
+
+  @objc func generateDeviceRecoveryKeyPair(
+    _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) { try self.service.generateDeviceRecoveryKeyPair() }
+  }
+
+  @objc func deriveDeviceRecoverySession(
+    _ privateKeyHandle: String, peerPublicKeyBase64: String, canonicalTranscriptUtf8: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.deriveDeviceRecoverySession(
+        privateKeyHandle: privateKeyHandle, peerPublicKeyBase64: peerPublicKeyBase64,
+        canonicalTranscriptUtf8: canonicalTranscriptUtf8)
+    }
+  }
+
+  @objc func encryptDeviceRecoveryApproval(
+    _ sessionKeyHandle: String, privateKeyHandle: String, transcriptHashBase64: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.encryptDeviceRecoveryApproval(
+        sessionKeyHandle: sessionKeyHandle, privateKeyHandle: privateKeyHandle,
+        transcriptHashBase64: transcriptHashBase64)
+    }
+  }
+
+  @objc func decryptDeviceRecoveryApproval(
+    _ sessionKeyHandle: String, payloadBase64: String, transcriptHashBase64: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.decryptDeviceRecoveryApproval(
+        sessionKeyHandle: sessionKeyHandle, payloadBase64: payloadBase64,
+        transcriptHashBase64: transcriptHashBase64)
+    }
+  }
+
+  // MARK: Attachments (Download, Decrypt, Streaming Upload)
 
   @objc func downloadAttachment(
     _ url: String, headers: NSDictionary, maxBytes: Double,
     resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
   ) {
     run(resolve, reject, on: attachmentQueue) {
-      // Int64(exactly:) refuses fractions, infinities and 2^63, which Int64() would trap on.
       guard let headers = headers as? [String: String], let cap = Int64(exactly: maxBytes),
         cap >= 1
       else { throw ConcordCryptoError.invalidInput }
@@ -204,13 +588,88 @@ final class ConcordCryptoModule: NSObject {
     }
   }
 
+  @objc func decryptAttachmentV4(
+    _ id: String, channelKeyHandle: String, fileExtension: String, context: NSDictionary,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: attachmentQueue) {
+      let base = try self.baseContextFromDict(context)
+      return try self.service.decryptAttachmentV4(
+        id: id, channelKeyHandle: channelKeyHandle, fileExtension: fileExtension, baseContext: base)
+    }
+  }
+
+  @objc func prepareAttachmentUpload(
+    _ sourceUri: String, envelopeVersion: Double, maxPlaintextBytes: Double,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: attachmentQueue) {
+      guard let cap = Int64(exactly: maxPlaintextBytes), cap >= 1 else {
+        throw ConcordCryptoError.invalidInput
+      }
+      guard let version = Int64(exactly: envelopeVersion),
+        let vByte = UInt8(exactly: version)
+      else { throw ConcordCryptoError.unsupportedFormat }
+      return try self.service.attachments.prepareUpload(
+        sourceUri: sourceUri, envelopeVersion: vByte, maxPlaintextBytes: cap)
+    }
+  }
+
+  @objc func encryptAttachmentChunk(
+    _ uploadId: String, chunkIndex: Double, channelKeyHandle: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: attachmentQueue) {
+      guard let idx64 = Int64(exactly: chunkIndex), let idx = UInt32(exactly: idx64) else {
+        throw ConcordCryptoError.invalidInput
+      }
+      return try self.service.encryptAttachmentChunk(
+        uploadId: uploadId, chunkIndex: idx, channelKeyHandle: channelKeyHandle)
+    }
+  }
+
+  @objc func uploadAttachmentChunk(
+    _ uploadId: String, partId: String, url: String, headers: NSDictionary,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: attachmentQueue) {
+      guard let headers = headers as? [String: String] else {
+        throw ConcordCryptoError.invalidInput
+      }
+      return try self.service.attachments.uploadChunk(
+        uploadId: uploadId, partId: partId, url: url, headers: headers)
+    }
+  }
+
+  @objc func resetAttachmentUpload(
+    _ uploadId: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: attachmentQueue) {
+      try self.service.attachments.resetUpload(uploadId: uploadId)
+      return NSNull()
+    }
+  }
+
+  @objc func disposeAttachmentUpload(
+    _ uploadId: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    service.attachments.cancel()
+    run(resolve, reject, on: attachmentQueue) {
+      self.service.attachments.disposeUpload(uploadId: uploadId)
+      return NSNull()
+    }
+  }
+
   @objc func readAttachmentText(
     _ uri: String, maxBytes: Double,
     resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
   ) {
     run(resolve, reject, on: attachmentQueue) {
-      // Double(Int64.max) rounds up to 2^63, so a range check would still let Int64() trap.
-      guard let cap = Int64(exactly: maxBytes), cap >= 0 else { throw ConcordCryptoError.invalidInput }
+      guard let cap = Int64(exactly: maxBytes), cap >= 0 else {
+        throw ConcordCryptoError.invalidInput
+      }
       return try self.service.attachments.readText(uri: uri, maxBytes: cap)
     }
   }
@@ -218,10 +677,7 @@ final class ConcordCryptoModule: NSObject {
   @objc func clearAttachments(
     _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
   ) {
-    // Cancelled first, off the queue: a running download would otherwise hold the clear back.
     service.attachments.cancel()
-    // At sign-out the previewer goes too, so no file it already loaded stays on screen. A
-    // dismissal in code skips the delegate, so the references are dropped here.
     DispatchQueue.main.async {
       self.shown?.dismiss(animated: false)
       self.shown = nil
@@ -240,27 +696,18 @@ final class ConcordCryptoModule: NSObject {
     run(resolve, reject, on: attachmentQueue) { try self.service.attachments.imageSize(uri: uri) }
   }
 
-  /// Shows a decrypted attachment in the system previewer, inside the app, at the user's tap.
-  /// Resolves false only when the file can't be previewed. True otherwise: once it is on screen,
-  /// or when nothing can show it now (a previewer is already open, or the screen is changing),
-  /// so the card goes back to its hint and a later tap can try again.
   @objc func previewAttachment(
     _ uri: String, resolve: @escaping RCTPromiseResolveBlock,
     reject: @escaping RCTPromiseRejectBlock
   ) {
-    // The same check as reads and deletes: only a file this module decrypted.
     guard let file = try? service.attachments.plaintext(uri) else {
       return reject("E_CONCORD_CRYPTO_INVALIDINPUT", "Crypto operation failed", nil)
     }
     DispatchQueue.main.async {
       guard QLPreviewController.canPreview(file as NSURL) else { return resolve(false) }
-      // UIKit drops a presentation from a controller that is leaving or already presenting,
-      // without calling back, so those cases resolve here instead.
       guard self.shown == nil, let host = RCTPresentedViewController(),
         host.viewIfLoaded?.window != nil, !host.isBeingDismissed, host.presentedViewController == nil
       else { return resolve(true) }
-      // ponytail: nothing holds the file in the app's cache while it shows; hold it from JS until
-      // the previewer closes if 256 MiB of other opens behind it ever evict one.
       let preview = AttachmentPreview(file) { [weak self] in self?.preview = nil }
       self.preview = preview
       let controller = QLPreviewController()

@@ -35,6 +35,8 @@ encrypted direct messages.
 
 ### Added
 
+- **Security:** Added hardware-backed P-256 session binding (`DPoP` ES256) on sign-in, MFA verification, and token refresh (ADR-0050), running on a dedicated session queue so refreshes never stall behind biometrics.
+- **Security:** Added native Swift and Kotlin E2EE parity primitives (ADR-0051 v1 dormant readers and credential proofs, streaming v2/v3 chunked attachment encryption and upload staging, legacy PBKDF2 unlock, domain-separated preferences keys with v2 biometric bundling, Recovery Key wrap/unwrap, and Trusted Device Recovery v2 P-384 ECDH) behind 7 purpose-separated opaque handle kinds.
 - **Messages:** Android now encrypts natively, the same way iOS does. Private keys stay in Android Keystore behind your fingerprint, and phones without secure hardware ask for your password instead.
 - **Messages:** Photos and animated images in direct messages now show inline, decrypted on your phone. Other files download only when you ask. On iPhone a tap opens them in a preview inside the app. On Android a hold shares or saves them, because there is no preview yet. Animated images follow your GIF setting, and wait for a tap while your phone asks for reduced motion. A photo with too many pixels to draw shows as a file card instead.
 - **Messages:** Text and Markdown files up to 1 MiB load once on screen into a short preview under the file, which you can expand with a tap. Markdown shows as written.

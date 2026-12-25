@@ -7,7 +7,23 @@ RCT_EXTERN_METHOD(unlockIdentity:(NSString *)password
                   wrappedPrivateKeyBase64:(NSString *)wrappedPrivateKeyBase64
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(unlockIdentityWithPreferences:(NSString *)password
+                  saltBase64:(NSString *)saltBase64
+                  wrappedPrivateKeyBase64:(NSString *)wrappedPrivateKeyBase64
+                  keyDerivationAlg:(NSString *)keyDerivationAlg
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(createIdentity:(NSString *)password
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(createIdentityWithPreferences:(NSString *)password
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(rewrapIdentityWithPassword:(NSString *)privateKeyHandle
+                  newPassword:(NSString *)newPassword
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(publicKeySpki:(NSString *)privateKeyHandle
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(generateChannelKey:(RCTPromiseResolveBlock)resolve
@@ -28,6 +44,14 @@ RCT_EXTERN_METHOD(decryptMessage:(NSString *)ciphertextBase64
                   channelKeyHandle:(NSString *)channelKeyHandle
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(encryptBlob:(NSString *)plaintextJson
+                  preferencesKeyHandle:(NSString *)preferencesKeyHandle
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(decryptBlob:(NSString *)ciphertextBase64
+                  preferencesKeyHandle:(NSString *)preferencesKeyHandle
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(releaseKey:(NSString *)handle
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
@@ -37,7 +61,17 @@ RCT_EXTERN_METHOD(persistIdentity:(NSString *)privateKeyHandle
                   account:(NSString *)account
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(persistIdentityWithPreferences:(NSString *)privateKeyHandle
+                  preferencesKeyHandle:(NSString * _Nullable)preferencesKeyHandle
+                  account:(NSString *)account
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(loadIdentity:(NSString *)account
+                  reason:(NSString *)reason
+                  allowUI:(BOOL)allowUI
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(loadIdentityWithPreferences:(NSString *)account
                   reason:(NSString *)reason
                   allowUI:(BOOL)allowUI
                   resolve:(RCTPromiseResolveBlock)resolve
@@ -52,6 +86,115 @@ RCT_EXTERN_METHOD(loadSession:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(deleteSession:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(createSessionBindingKey:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(signSessionRefreshProof:(NSString *)keyId
+                  method:(NSString *)method
+                  url:(NSString *)url
+                  refreshToken:(NSString * _Nullable)refreshToken
+                  iatSeconds:(NSNumber * _Nullable)iatSeconds
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(deleteSessionBindingKey:(NSString *)keyId
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(deleteAllSessionBindingKeys:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(parseCredentialDescriptor:(NSString *)authenticatedRealm
+                  descriptorUtf8:(NSString *)descriptorUtf8
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(channelKeyCapsuleLabel:(NSArray *)fields
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(deriveSplitCredential:(NSString *)password
+                  descriptorUtf8:(NSString *)descriptorUtf8
+                  authenticatedRealm:(NSString *)authenticatedRealm
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(computeLegacyLoginProof:(NSString *)password
+                  mKib:(double)mKib
+                  t:(double)t
+                  p:(double)p
+                  legacySaltBase64:(NSString *)legacySaltBase64
+                  realm:(NSString *)realm
+                  subjectBase64:(NSString *)subjectBase64
+                  emailUtf8:(NSString *)emailUtf8
+                  nonceBase64:(NSString *)nonceBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(openUpgradeChallenge:(NSString *)challengeCiphertextBase64
+                  ticketBase64:(NSString *)ticketBase64
+                  privateKeyHandle:(NSString *)privateKeyHandle
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(computeUpgradeProof:(NSString *)upgradeSecretHandle
+                  ticketBase64:(NSString *)ticketBase64
+                  submissionFieldsUtf8:(NSArray *)submissionFieldsUtf8
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(rewrapIdentityWithSplitWrapKey:(NSString *)privateKeyHandle
+                  wrapKeyHandle:(NSString *)wrapKeyHandle
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(decryptMessageV1:(NSString *)envelope
+                  channelKeyHandle:(NSString *)channelKeyHandle
+                  fields:(NSArray *)fields
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(decryptBlobV1:(NSString *)envelope
+                  preferencesKeyHandle:(NSString *)preferencesKeyHandle
+                  fields:(NSArray *)fields
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(unwrapIdentityV1:(NSString *)envelope
+                  wrapKeyHandle:(NSString *)wrapKeyHandle
+                  fields:(NSArray *)fields
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(unwrapRecoveryKeysV1:(NSString *)privateEnvelope
+                  privateFields:(NSArray *)privateFields
+                  prefsEnvelope:(NSString * _Nullable)prefsEnvelope
+                  prefsFields:(NSArray * _Nullable)prefsFields
+                  privateSaltBase64:(NSString *)privateSaltBase64
+                  prefsSaltBase64:(NSString * _Nullable)prefsSaltBase64
+                  recoveryKeyBase58:(NSString *)recoveryKeyBase58
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(generateRecoveryKey:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(wrapKeysWithRecoveryKey:(NSString *)privateKeyHandle
+                  preferencesKeyHandle:(NSString * _Nullable)preferencesKeyHandle
+                  recoveryKeyBase58:(NSString *)recoveryKeyBase58
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(unwrapKeysWithRecoveryKey:(NSString *)wrappedPrivateKeyBase64
+                  privateKeySaltBase64:(NSString *)privateKeySaltBase64
+                  wrappedPreferencesKeyBase64:(NSString * _Nullable)wrappedPreferencesKeyBase64
+                  preferencesKeySaltBase64:(NSString * _Nullable)preferencesKeySaltBase64
+                  recoveryKeyBase58:(NSString *)recoveryKeyBase58
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(sha256Base64:(NSString *)utf8Text
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(generateDeviceRecoveryKeyPair:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(deriveDeviceRecoverySession:(NSString *)privateKeyHandle
+                  peerPublicKeyBase64:(NSString *)peerPublicKeyBase64
+                  canonicalTranscriptUtf8:(NSString *)canonicalTranscriptUtf8
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(encryptDeviceRecoveryApproval:(NSString *)sessionKeyHandle
+                  privateKeyHandle:(NSString *)privateKeyHandle
+                  transcriptHashBase64:(NSString *)transcriptHashBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(decryptDeviceRecoveryApproval:(NSString *)sessionKeyHandle
+                  payloadBase64:(NSString *)payloadBase64
+                  transcriptHashBase64:(NSString *)transcriptHashBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(randomId:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(downloadAttachment:(NSString *)url
@@ -62,6 +205,34 @@ RCT_EXTERN_METHOD(downloadAttachment:(NSString *)url
 RCT_EXTERN_METHOD(decryptAttachment:(NSString *)fileId
                   channelKeyHandle:(NSString *)channelKeyHandle
                   fileExtension:(NSString *)fileExtension
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(decryptAttachmentV4:(NSString *)fileId
+                  channelKeyHandle:(NSString *)channelKeyHandle
+                  fileExtension:(NSString *)fileExtension
+                  context:(NSDictionary *)context
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(prepareAttachmentUpload:(NSString *)sourceUri
+                  envelopeVersion:(double)envelopeVersion
+                  maxPlaintextBytes:(double)maxPlaintextBytes
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(encryptAttachmentChunk:(NSString *)uploadId
+                  chunkIndex:(double)chunkIndex
+                  channelKeyHandle:(NSString *)channelKeyHandle
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(uploadAttachmentChunk:(NSString *)uploadId
+                  partId:(NSString *)partId
+                  url:(NSString *)url
+                  headers:(NSDictionary *)headers
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(resetAttachmentUpload:(NSString *)uploadId
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(disposeAttachmentUpload:(NSString *)uploadId
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(readAttachmentText:(NSString *)uri

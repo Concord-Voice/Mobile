@@ -209,8 +209,8 @@ class ConcordCryptoTest {
     val store = ConcordKeyStore()
     val one = ByteArray(32) { 7 }
     val two = ByteArray(32) { 9 }
-    store.release(store.add(ConcordKeyStore.Entry.Symmetric(one)))
-    store.add(ConcordKeyStore.Entry.Symmetric(two))
+    store.release(store.add(ConcordKeyStore.Entry.ChannelKey(one)))
+    store.add(ConcordKeyStore.Entry.ChannelKey(two))
     store.releaseAll()
     assertArrayEquals(ByteArray(32), one)
     assertArrayEquals(ByteArray(32), two)

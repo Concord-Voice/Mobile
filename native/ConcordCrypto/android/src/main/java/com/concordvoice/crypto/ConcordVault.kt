@@ -8,9 +8,15 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import android.util.AtomicFile
 import java.io.File
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.util.UUID
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -34,22 +40,23 @@ private fun keystoreCall(body: () -> Unit) {
 }
 
 /**
- * Keeps the unlocked identity key behind a strong biometric, the Android counterpart of
- * ConcordKeychain.swift. The PKCS#8 bytes are AES-GCM-encrypted under a Keystore key that never
- * leaves the TEE or StrongBox, needs a fresh strong biometric for every use, and is destroyed when
- * a fingerprint or face is enrolled. The blob lives in noBackupFilesDir, so it never leaves the
- * device. A key that is not in secure hardware is refused (NOSECUREHARDWARE): no software fallback.
+ * Keeps the unlocked identity key (and optionally its paired preferences key) behind a strong
+ * biometric, the Android counterpart of ConcordKeychain.swift.
  *
- * Unlike the iOS Keychain write, saving also prompts, because Keystore gates encryption with an
- * auth-bound AES key as well as decryption.
+ * Format:
+ * - v1 (legacy): raw DER PKCS#8 bytes (always begins with ASN.1 SEQUENCE tag 0x30)
+ * - v2 (bundle): 0x02 || rawPreferencesKey[32] || pkcs8Bytes[...]
  */
 class ConcordIdentityVault(
   private val dir: File,
   private val strongBox: Boolean,
-  /** Shows BiometricPrompt with the cipher as its CryptoObject; returns the unlocked cipher. */
   private val prompt: (Cipher, String) -> Cipher,
 ) {
-  fun save(privateKey: PrivateKey, account: String, reason: String) {
+  fun save(privateKey: PrivateKey, account: String, reason: String) =
+    saveBundle(privateKey, null, account, reason)
+
+  fun saveBundle(privateKey: PrivateKey, preferencesKey: ByteArray?, account: String, reason: String) {
+    if (preferencesKey != null && preferencesKey.size != ConcordCrypto.KEY_LENGTH) fail(Failure.INVALIDINPUT)
     delete(account)
     val name = name(account)
     lateinit var cipher: Cipher
@@ -63,16 +70,23 @@ class ConcordIdentityVault(
     }
     val unlocked = prompt(cipher, reason)
     val pkcs8 = ConcordCrypto.pkcs8(privateKey)
+    val payload = encodeBundle(pkcs8, preferencesKey)
     try {
-      // Keystore picks the IV (randomized encryption); store it in front, as the message framing.
-      keystoreCall { write(file(name), unlocked.iv + unlocked.doFinal(pkcs8)) }
+      keystoreCall { write(file(name), unlocked.iv + unlocked.doFinal(payload)) }
     } finally {
       pkcs8.fill(0)
+      payload.fill(0)
     }
   }
 
   /** With allowUI false the read must fail rather than prompt (INTERACTIONNOTALLOWED). */
   fun load(account: String, reason: String, allowUI: Boolean): PrivateKey {
+    val (privateKey, prefs) = loadBundle(account, reason, allowUI)
+    prefs?.fill(0)
+    return privateKey
+  }
+
+  fun loadBundle(account: String, reason: String, allowUI: Boolean): Pair<PrivateKey, ByteArray?> {
     val name = name(account)
     val file = file(name)
     if (!file.exists()) fail(Failure.NOTFOUND)
@@ -80,7 +94,6 @@ class ConcordIdentityVault(
     lateinit var cipher: Cipher
     keystoreCall {
       blob = AtomicFile(file).readFully()
-      // A blob without its key can never be read again: clear it rather than fail on every launch.
       val key =
         keyStore().getKey(name, null) as? SecretKey
           ?: run {
@@ -93,27 +106,29 @@ class ConcordIdentityVault(
         cipher.init(
           Cipher.DECRYPT_MODE, key, GCMParameterSpec(ConcordCrypto.TAG_LENGTH * 8, blob, 0, ConcordCrypto.IV_LENGTH))
       } catch (_: KeyPermanentlyInvalidatedException) {
-        // A biometric was enrolled since: the key is gone for good, so is the saved identity.
         delete(account)
         fail(Failure.NOTFOUND)
       }
     }
     val unlocked = if (allowUI) prompt(cipher, reason) else cipher
-    val pkcs8 =
+    val payload =
       try {
         unlocked.doFinal(blob, ConcordCrypto.IV_LENGTH, blob.size - ConcordCrypto.IV_LENGTH)
       } catch (_: AEADBadTagException) {
-        // The user authenticated but the blob does not verify: it is corrupt, so clear it.
         delete(account)
         fail(Failure.NOTFOUND)
       } catch (_: Exception) {
-        // Without the prompt Keystore refuses the auth-bound key: that is the silent-read proof.
         fail(if (allowUI) Failure.AUTHENTICATIONFAILED else Failure.INTERACTIONNOTALLOWED)
       }
     try {
-      return ConcordCrypto.privateKey(pkcs8)
+      val (pkcs8, prefs) = decodeBundle(payload)
+      try {
+        return ConcordCrypto.privateKey(pkcs8) to prefs
+      } finally {
+        pkcs8.fill(0)
+      }
     } finally {
-      pkcs8.fill(0)
+      payload.fill(0)
     }
   }
 
@@ -148,7 +163,6 @@ class ConcordIdentityVault(
     return try {
       generator.apply { init(spec(strongBox)) }.generateKey()
     } catch (e: Exception) {
-      // StrongBox is preferred; the TEE is the floor.
       if (!strongBox || Build.VERSION.SDK_INT < Build.VERSION_CODES.P || e !is StrongBoxUnavailableException) throw e
       generator.apply { init(spec(false)) }.generateKey()
     }
@@ -167,29 +181,47 @@ class ConcordIdentityVault(
     }
   }
 
-  /** Keystore alias and file name; hashed so any account string is a safe file name. */
   private fun name(account: String): String =
     "com.concordvoice.identity." +
       MessageDigest.getInstance("SHA-256").digest(account.toByteArray(Charsets.UTF_8)).joinToString("") {
         "%02x".format(it)
       }
+
+  companion object {
+    const val BUNDLE_VERSION: Byte = 0x02
+
+    fun encodeBundle(pkcs8: ByteArray, preferencesKey: ByteArray?): ByteArray =
+      if (preferencesKey == null) pkcs8.copyOf()
+      else byteArrayOf(BUNDLE_VERSION) + preferencesKey + pkcs8
+
+    fun decodeBundle(payload: ByteArray): Pair<ByteArray, ByteArray?> {
+      if (payload.isEmpty()) fail(Failure.KEYCHAINFAILURE)
+      if (payload[0] == BUNDLE_VERSION) {
+        if (payload.size <= 1 + ConcordCrypto.KEY_LENGTH) fail(Failure.KEYCHAINFAILURE)
+        val prefs = payload.copyOfRange(1, 1 + ConcordCrypto.KEY_LENGTH)
+        val pkcs8 = payload.copyOfRange(1 + ConcordCrypto.KEY_LENGTH, payload.size)
+        return pkcs8 to prefs
+      }
+      if (payload[0] == 0x30.toByte()) {
+        return payload.copyOf() to null
+      }
+      fail(Failure.KEYCHAINFAILURE)
+    }
+  }
 }
 
 /**
  * Keeps the signed-in session record so the app resumes after a relaunch, like
- * ConcordSessionKeychain.swift: device-only (noBackupFilesDir) and readable without a prompt. The
- * record alone opens no messages, because the identity key stays behind the biometric.
+ * ConcordSessionKeychain.swift: device-only (noBackupFilesDir) and readable without a prompt.
  */
 class ConcordSessionVault(private val file: File) {
   private val alias = "com.concordvoice.session"
 
-  /** AtomicFile: a failed write leaves the previous record rather than none. */
   fun save(record: String) = keystoreCall {
     val cipher = Cipher.getInstance(AES_GCM).apply { init(Cipher.ENCRYPT_MODE, key()) }
     write(file, cipher.iv + cipher.doFinal(record.toByteArray(Charsets.UTF_8)))
   }
 
-  /** Null when nothing is stored. */
   fun load(): String? {
     if (!file.exists()) return null
     var record: String? = null
@@ -219,6 +251,105 @@ class ConcordSessionVault(private val file: File) {
               .build())
         }
         .generateKey()
+}
+
+/**
+ * ADR-0050: Hardware-backed P-256 ECDSA session-binding keys (signing-only, never ECDH or
+ * encryption). StrongBox-preferred with TEE floor; software-backed keys are rejected and deleted
+ * with NOSECUREHARDWARE.
+ */
+class ConcordSessionBindingVault(private val strongBox: Boolean) {
+  private val prefix = "com.concordvoice.dpop."
+
+  fun createKey(): Pair<String, String> {
+    val keyId = UUID.randomUUID().toString().uppercase()
+    val alias = "$prefix$keyId"
+    lateinit var rawPub64: ByteArray
+    keystoreCall {
+      fun spec(strong: Boolean) =
+        KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+          .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+          .setDigests(KeyProperties.DIGEST_SHA256)
+          .setUserAuthenticationRequired(false)
+          .apply {
+            if (strong && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) setIsStrongBoxBacked(true)
+          }
+          .build()
+      val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE)
+      val kp =
+        try {
+          kpg.apply { initialize(spec(strongBox)) }.generateKeyPair()
+        } catch (e: Exception) {
+          if (!strongBox || Build.VERSION.SDK_INT < Build.VERSION_CODES.P || e !is StrongBoxUnavailableException) {
+            throw e
+          }
+          kpg.apply { initialize(spec(false)) }.generateKeyPair()
+        }
+      if (!inSecureHardware(kp.private)) {
+        keyStore().deleteEntry(alias)
+        fail(Failure.NOSECUREHARDWARE)
+      }
+      val pub = kp.public as ECPublicKey
+      rawPub64 = ConcordDPoP.padTo32(pub.w.affineX.toByteArray()) + ConcordDPoP.padTo32(pub.w.affineY.toByteArray())
+    }
+    val (_, _, jkt) = ConcordDPoP.jwkThumbprint(rawPub64)
+    return keyId to jkt
+  }
+
+  fun signProof(
+    keyId: String,
+    method: String,
+    url: String,
+    refreshToken: String?,
+    iatSeconds: Long?,
+  ): String {
+    if (!UUID_RE.matches(keyId)) fail(Failure.INVALIDINPUT)
+    val alias = "$prefix$keyId"
+    val ks = keyStore()
+    val entry = ks.getEntry(alias, null) as? KeyStore.PrivateKeyEntry ?: fail(Failure.NOTFOUND)
+    if (!inSecureHardware(entry.privateKey)) fail(Failure.NOSECUREHARDWARE)
+    val pub = entry.certificate.publicKey as ECPublicKey
+    val rawPub64 = ConcordDPoP.padTo32(pub.w.affineX.toByteArray()) + ConcordDPoP.padTo32(pub.w.affineY.toByteArray())
+    val iat = iatSeconds ?: (System.currentTimeMillis() / 1000L)
+    val jti = UUID.randomUUID().toString().lowercase()
+    return ConcordDPoP.formatProof(rawPub64, method, url, refreshToken, iat, jti) { input ->
+      val der =
+        Signature.getInstance("SHA256withECDSA").run {
+          initSign(entry.privateKey)
+          update(input)
+          sign()
+        }
+      ConcordDPoP.derToP1363(der)
+    }
+  }
+
+  fun deleteKey(keyId: String) {
+    if (!UUID_RE.matches(keyId)) fail(Failure.INVALIDINPUT)
+    keystoreCall { keyStore().deleteEntry("$prefix$keyId") }
+  }
+
+  fun deleteAllKeys() = keystoreCall {
+    val ks = keyStore()
+    val aliases = ks.aliases().toList().filter { it.startsWith(prefix) }
+    aliases.forEach(ks::deleteEntry)
+  }
+
+  private fun inSecureHardware(key: PrivateKey): Boolean {
+    val info = KeyFactory.getInstance(key.algorithm, KEYSTORE).getKeySpec(key, KeyInfo::class.java) as KeyInfo
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      info.securityLevel in
+        setOf(
+          KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT,
+          KeyProperties.SECURITY_LEVEL_STRONGBOX,
+          KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE)
+    } else {
+      @Suppress("DEPRECATION") info.isInsideSecureHardware
+    }
+  }
+
+  private companion object {
+    val UUID_RE = Regex("^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$")
+  }
 }
 
 private fun write(file: File, bytes: ByteArray) {
