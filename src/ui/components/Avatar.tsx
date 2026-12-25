@@ -45,12 +45,12 @@ export function Avatar({
   const safeImage = sanitizeProfileImageUrl(imageUrl, serverBase);
   const borderRadius = square ? Math.round(size * 0.32) : size / 2;
   const dotSize = Math.max(10, Math.round(size * 0.3));
-  const dotColor =
-    status === 'online'
-      ? theme.statusConnected
-      : status
-        ? PRESENCE_FALLBACK[status]
-        : undefined;
+  let dotColor: string | undefined;
+  if (status === 'online') {
+    dotColor = theme.statusConnected;
+  } else if (status) {
+    dotColor = PRESENCE_FALLBACK[status];
+  }
 
   return (
     <View style={[styles.wrap, { width: size, height: size }]}>

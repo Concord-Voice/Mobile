@@ -26,17 +26,16 @@ export function ConnectionBanner({
 
   const isOffline = state === 'offline';
   const isReconnecting = state === 'reconnecting';
-  const bg = isOffline
-    ? theme.danger
-    : isReconnecting
-      ? theme.statusConnecting
-      : theme.statusConnected;
+  let bg = theme.statusConnected;
+  let label = 'Connected';
+  if (isOffline) {
+    bg = theme.danger;
+    label = 'Offline — check your connection';
+  } else if (isReconnecting) {
+    bg = theme.statusConnecting;
+    label = 'Reconnecting…';
+  }
   const fg = isReconnecting ? '#0d0821' : '#ffffff';
-  const label = isOffline
-    ? 'Offline — check your connection'
-    : isReconnecting
-      ? 'Reconnecting…'
-      : 'Connected';
 
   return (
     <View

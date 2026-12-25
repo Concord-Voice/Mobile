@@ -50,6 +50,24 @@ export interface ParsedUri {
   readonly search: string;
 }
 
+function parseHostPort(
+  hostPort: string,
+): { host: string; port: string } | null {
+  if (hostPort.startsWith('[')) {
+    const close = hostPort.indexOf(']');
+    if (close === -1) return null;
+    const host = hostPort.slice(0, close + 1).toLowerCase();
+    const port = hostPort[close + 1] === ':' ? hostPort.slice(close + 2) : '';
+    if (!host || (port && !/^\d+$/.test(port))) return null;
+    return { host, port };
+  }
+  const colon = hostPort.lastIndexOf(':');
+  const host = (colon === -1 ? hostPort : hostPort.slice(0, colon)).toLowerCase();
+  const port = colon === -1 ? '' : hostPort.slice(colon + 1);
+  if (!host || (port && !/^\d+$/.test(port))) return null;
+  return { host, port };
+}
+
 export function parseStrictUri(raw: string): ParsedUri | null {
   const sep = raw.indexOf('://');
   if (sep <= 0) return null;
@@ -67,25 +85,8 @@ export function parseStrictUri(raw: string): ParsedUri | null {
     ? authority.slice(authority.lastIndexOf('@') + 1)
     : authority;
 
-  let host = '';
-  let port = '';
-  if (hostPort.startsWith('[')) {
-    const close = hostPort.indexOf(']');
-    if (close === -1) return null;
-    host = hostPort.slice(0, close + 1).toLowerCase();
-    if (hostPort[close + 1] === ':') {
-      port = hostPort.slice(close + 2);
-    }
-  } else {
-    const colon = hostPort.lastIndexOf(':');
-    if (colon !== -1) {
-      host = hostPort.slice(0, colon).toLowerCase();
-      port = hostPort.slice(colon + 1);
-    } else {
-      host = hostPort.toLowerCase();
-    }
-  }
-  if (!host || (port && !/^\d+$/.test(port))) return null;
+  const parsedHost = parseHostPort(hostPort);
+  if (!parsedHost) return null;
 
   const hashIdx = afterAuth.indexOf('#');
   const noHash = hashIdx === -1 ? afterAuth : afterAuth.slice(0, hashIdx);
@@ -93,7 +94,14 @@ export function parseStrictUri(raw: string): ParsedUri | null {
   const path = qIdx === -1 ? noHash || '/' : noHash.slice(0, qIdx) || '/';
   const search = qIdx === -1 ? '' : noHash.slice(qIdx + 1);
 
-  return { scheme, hasUserinfo, host, port, path, search };
+  return {
+    scheme,
+    hasUserinfo,
+    host: parsedHost.host,
+    port: parsedHost.port,
+    path,
+    search,
+  };
 }
 
 export function isValidPkceVerifier(verifier: string): boolean {
