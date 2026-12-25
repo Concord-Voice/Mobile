@@ -276,6 +276,10 @@ public enum ConcordCrypto {
   ])
 
   public static func spki(publicKey: SecKey) throws -> Data {
+    guard let attrs = SecKeyCopyAttributes(publicKey) as? [CFString: Any],
+      let keyClass = attrs[kSecAttrKeyClass],
+      CFEqual(keyClass as CFTypeRef, kSecAttrKeyClassPublic)
+    else { throw ConcordCryptoError.wrongKeyKind }
     let pkcs1 = try externalRepresentation(publicKey)
     return DER.sequence(rsaAlgorithmIdentifier + DER.element(0x03, Data([0x00]) + pkcs1))
   }
@@ -301,6 +305,10 @@ public enum ConcordCrypto {
   }
 
   public static func pkcs8(privateKey: SecKey) throws -> Data {
+    guard let attrs = SecKeyCopyAttributes(privateKey) as? [CFString: Any],
+      let keyClass = attrs[kSecAttrKeyClass],
+      CFEqual(keyClass as CFTypeRef, kSecAttrKeyClassPrivate)
+    else { throw ConcordCryptoError.wrongKeyKind }
     var pkcs1 = try externalRepresentation(privateKey)
     defer { pkcs1.resetBytes(in: 0..<pkcs1.count) }
     return DER.sequence(
@@ -847,7 +855,7 @@ public enum ConcordRecovery {
     defer { recoveryBytes.resetBytes(in: 0..<recoveryBytes.count) }
     let privWrapKey = try ConcordCrypto.deriveArgon2idRaw(secret: recoveryBytes, salt: privateKeySalt)
     let privateKey = try ConcordCrypto.unwrapPrivateKey(wrappedPrivateKey, wrappingKey: privWrapKey)
-    let spki = try ConcordCrypto.spki(publicKey: privateKey)
+    let spki = try ConcordCrypto.spki(privateKey: privateKey)
     if let wrappedPreferencesKey, let preferencesKeySalt {
       let prefsWrapKey = try ConcordCrypto.deriveArgon2idRaw(
         secret: recoveryBytes, salt: preferencesKeySalt)

@@ -106,6 +106,16 @@ final class ConcordCryptoParityTests: XCTestCase {
       newPassword: "new-password")
     XCTAssertEqual(rewrapped["publicKeySpkiBase64"], spki)
     XCTAssertEqual(rewrapped["keyDerivationAlg"], "argon2id")
+    let unlocked = try service.unlockIdentityWithPreferences(
+      password: "new-password",
+      saltBase64: try XCTUnwrap(rewrapped["keyDerivationSalt"]),
+      wrappedPrivateKeyBase64: try XCTUnwrap(rewrapped["wrappedPrivateKeyBase64"]),
+      keyDerivationAlg: "argon2id")
+    XCTAssertEqual(unlocked["publicKeySpkiBase64"], spki)
+    let rawPair = try ConcordCrypto.generateRSAKeyPair()
+    XCTAssertThrowsError(try ConcordCrypto.spki(publicKey: rawPair.privateKey)) {
+      XCTAssertEqual($0 as? ConcordCryptoError, .wrongKeyKind)
+    }
     service.store.releaseAll()
   }
 

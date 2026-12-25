@@ -125,7 +125,7 @@ class NonmediaVectorInstrumentedTest {
   @Test fun pinnedCorpusAndAllAcceptedCases() {
     assertEquals(
       "[\"concord-e2ee-context\",1,\"attachment-v4\",\"a/b\"]",
-      String(context("attachment-v4", listOf("a/b")), Charsets.US_ASCII),
+      String(ConcordNonmediaV1.encodeCanonicalArray(listOf("concord-e2ee-context", 1L, "attachment-v4", "a/b")), Charsets.US_ASCII),
     )
     val uuid = "00000000-0000-4000-8000-000000000000"
     val slashDescriptor = """["split-auth-wrap-v1","$uuid","${b64(ByteArray(32) { 0xff.toByte() })}",1,"${b64(ByteArray(16))}",65536,3,4]""".toByteArray(Charsets.US_ASCII)

@@ -181,7 +181,7 @@ public struct ConcordCryptoService {
       throw ConcordCryptoError.invalidInput
     }
     let privateKey = try ConcordCrypto.unwrapPrivateKey(wrapped, wrappingKey: wrappingKey)
-    let spki = try ConcordCrypto.spki(publicKey: privateKey)
+    let spki = try ConcordCrypto.spki(privateKey: privateKey)
     switch keyDerivationAlg {
     case "argon2id":
       prefsKey = try ConcordCrypto.derivePreferencesKeyArgon2id(password: password, salt: salt)
