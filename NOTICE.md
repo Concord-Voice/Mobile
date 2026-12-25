@@ -456,6 +456,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | yargs | 15.4.1 | MIT | https://github.com/yargs/yargs |
 | yargs | 17.7.3 | MIT | https://github.com/yargs/yargs |
 | yocto-queue | 0.1.0 | MIT | https://github.com/sindresorhus/yocto-queue |
+| zod | 4.6.7 | MIT | https://github.com/colinhacks/zod |
 | zustand | 5.1.0 | MIT | https://github.com/pmndrs/zustand |
 
 <!-- mobile-npm:end -->

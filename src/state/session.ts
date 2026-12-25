@@ -17,6 +17,7 @@ import {
 import { Platform } from 'react-native';
 import { version as appVersion } from '../../package.json';
 import { nativeAttester } from '../ConcordAttest';
+import { resetAllStores } from '../stores/resetAll';
 import {
   MessageStorageCapacityError,
   WsRateLimitedError,
@@ -255,6 +256,7 @@ export function createSessionStore(
         });
         releaseAll().catch(ignoreCleanupError);
         clearAttachments().catch(ignoreCleanupError);
+        resetAllStores();
         // A record that survives is refused again next launch, which retries this.
         forget(userId ? { ...at, userId } : undefined).catch(
           ignoreCleanupError,
@@ -464,6 +466,7 @@ export function createSessionStore(
         });
         // Local state is gone first; server revocation, key release and deleting attachment
         // files are best effort.
+        resetAllStores();
         const [, , wiped] = await Promise.allSettled([
           api?.logout(),
           releaseAll(),
