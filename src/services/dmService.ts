@@ -27,12 +27,29 @@ const MAX_RATE_LIMIT_MS = 60_000;
 
 let lifecycleGeneration = 0;
 const conversationQueues = new Map<string, Promise<unknown>>();
+const conversationGenerations = new Map<string, number>();
 const retryAfterUntil = new Map<string, number>();
 
 export function resetDmServiceState(): void {
   lifecycleGeneration += 1;
   conversationQueues.clear();
+  conversationGenerations.clear();
   retryAfterUntil.clear();
+}
+
+function getConversationGeneration(conversationId: string): number {
+  return conversationGenerations.get(conversationId) ?? 0;
+}
+
+/**
+ * Advances a conversation's generation after terminal removal (self-leave,
+ * kick, group delete) so in-flight refreshes never resurrect it.
+ */
+export function markConversationRemoved(conversationId: string): void {
+  conversationGenerations.set(
+    conversationId,
+    getConversationGeneration(conversationId) + 1,
+  );
 }
 
 function isLifecycleCurrent(gen: number): boolean {
@@ -156,7 +173,7 @@ async function fetchPublicKeys(
     }
     const res = await api.e2eeRawRequest(
       'GET',
-      `/e2ee/public-keys/${encodeURIComponent(userId)}`,
+      `/users/${encodeURIComponent(userId)}/public-key`,
     );
     if (!isLifecycleCurrent(gen)) {
       throw new Error('DM session reset');
@@ -252,9 +269,13 @@ export async function refreshConversation(
   conversationId: string,
 ): Promise<DMConversation | undefined> {
   const gen = lifecycleGeneration;
+  const convGen = getConversationGeneration(conversationId);
   return runSerialized(conversationId, gen, async () => {
     const conv = await api.getDmConversation(conversationId);
-    if (!isLifecycleCurrent(gen)) {
+    if (
+      !isLifecycleCurrent(gen) ||
+      getConversationGeneration(conversationId) !== convGen
+    ) {
       return undefined;
     }
     useDMStore.getState().upsertConversation(conv);
@@ -450,6 +471,7 @@ export async function leaveGroup(
     if (!isLifecycleCurrent(gen)) {
       return;
     }
+    markConversationRemoved(conversationId);
     e2eeService.revokeChannelAccess(conversationId);
     dmPreviewCache.forget(conversationId);
     useDMStore.getState().purgeConversation(conversationId);
@@ -511,6 +533,7 @@ export async function deleteGroup(
     if (!isLifecycleCurrent(gen)) {
       return;
     }
+    markConversationRemoved(conversationId);
     e2eeService.revokeChannelAccess(conversationId);
     dmPreviewCache.forget(conversationId);
     useDMStore.getState().purgeConversation(conversationId);

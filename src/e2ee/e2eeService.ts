@@ -1090,6 +1090,12 @@ export class E2EEService {
       return 'claimed';
     }
     if (res.status === 409) {
+      const code = (res.data as ErrorResponseShape | null)?.code;
+      if (code === 'stale_recipients') {
+        throw new DMRotationError(
+          'A participant changed their encryption key; please retry',
+        );
+      }
       this.invalidateChannelKey(conversationId);
       return 'already_claimed';
     }

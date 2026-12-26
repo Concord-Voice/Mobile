@@ -462,13 +462,14 @@ describe('E2EEService', () => {
     );
   });
 
-  it('claimDMSuccessorEpoch handles claimed, 409 already_claimed, invalid epoch, and errors', async () => {
+  it('claimDMSuccessorEpoch handles claimed, 409 already_claimed, 409 stale_recipients, invalid epoch, and errors', async () => {
     let postStatus = 200;
+    let postBody: Record<string, unknown> = {};
     const api = makeApi(async (method, path) => {
       if (method === 'GET' && path.startsWith('/users/')) {
         return makeRes(200, { public_key: 'pk', key_version: 2 });
       }
-      return makeRes(postStatus, {});
+      return makeRes(postStatus, postBody);
     });
     const svc = new E2EEService();
     svc.initialize(api, ID_HANDLE, PREFS_HANDLE);
@@ -483,7 +484,13 @@ describe('E2EEService', () => {
       'already_claimed',
     );
 
+    postBody = { code: 'stale_recipients' };
+    await expect(svc.claimDMSuccessorEpoch('dm-1', ['u1'], 3)).rejects.toBeInstanceOf(
+      DMRotationError,
+    );
+
     postStatus = 500;
+    postBody = {};
     await expect(svc.claimDMSuccessorEpoch('dm-1', ['u1'], 3)).rejects.toBeInstanceOf(
       DMRotationError,
     );

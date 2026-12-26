@@ -12,6 +12,7 @@ import {
   hideConversation,
   hydrateConversations,
   leaveGroup,
+  markConversationRemoved,
   openDm,
   openPersonalThread,
   refreshConversation,
@@ -69,7 +70,7 @@ function mockApi(overrides: Partial<Record<keyof ConcordApi, unknown>> = {}) {
     deleteGroupDm: jest.fn().mockResolvedValue(undefined),
     hideDmConversation: jest.fn().mockResolvedValue(undefined),
     e2eeRawRequest: jest.fn().mockImplementation((method: string, path: string) => {
-      if (method === 'GET' && path.startsWith('/e2ee/public-keys/')) {
+      if (method === 'GET' && path.endsWith('/public-key')) {
         return Promise.resolve({
           ok: true,
           status: 200,
@@ -357,11 +358,28 @@ describe('dmService', () => {
     expect(rotateSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('refreshConversation updates dmStore inside the serialized queue', async () => {
+  it('refreshConversation updates dmStore and fences against markConversationRemoved', async () => {
     const api = mockApi();
     const conv = await refreshConversation(api, 'conv-1');
     expect(conv?.name).toBe('Refreshed');
     expect(useDMStore.getState().conversations[0].name).toBe('Refreshed');
+
+    let resolveGet: ((v: DMConversation) => void) | undefined;
+    const raceApi = mockApi({
+      getDmConversation: jest.fn().mockImplementation(
+        () =>
+          new Promise<DMConversation>(resolve => {
+            resolveGet = resolve;
+          }),
+      ),
+    });
+    useDMStore.getState().purgeConversation('conv-1');
+    const pending = refreshConversation(raceApi, 'conv-1');
+    await Promise.resolve();
+    markConversationRemoved('conv-1');
+    resolveGet?.(makeConv({ name: 'Zombie' }));
+    expect(await pending).toBeUndefined();
+    expect(useDMStore.getState().conversations).toHaveLength(0);
   });
 
   it('fences queued serialized tasks across resetDmServiceState', async () => {

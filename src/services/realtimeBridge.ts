@@ -21,6 +21,7 @@ import { dmPreviewCache } from './dmPreviewCache';
 import {
   handleKeyRevocationRotation,
   hydrateConversations,
+  markConversationRemoved,
   refreshConversation,
 } from './dmService';
 
@@ -249,6 +250,7 @@ function handleParticipantRemoved(
   const d = event.data;
   const selfId = safeSelfUserId(api);
   if (selfId && d.user_id === selfId) {
+    markConversationRemoved(d.conversation_id);
     e2eeService.revokeChannelAccess(d.conversation_id);
     dmPreviewCache.forget(d.conversation_id);
     useDMStore.getState().purgeConversation(d.conversation_id);
@@ -409,6 +411,7 @@ export function attachRealtimeBridge(
     }),
     ws.on('dm_group_deleted', event => {
       const convId = event.data.conversation_id;
+      markConversationRemoved(convId);
       e2eeService.revokeChannelAccess(convId);
       dmPreviewCache.forget(convId);
       useDMStore.getState().purgeConversation(convId);
@@ -432,10 +435,31 @@ export function attachRealtimeBridge(
       useDMStore.getState().updateConversation(convId, { lastMessage: null });
     }),
     ws.on('dm_purged', event => {
-      const convId = event.data.conversation_id;
+      const d = event.data;
+      const convId = d.conversation_id;
       dmPreviewCache.forget(convId);
-      useChatStore.getState().clearMessages(convId);
-      useDMStore.getState().updateConversation(convId, { lastMessage: null });
+      if ('range' in d && d.range === 'all') {
+        useChatStore.getState().clearMessages(convId);
+        useDMStore.getState().updateConversation(convId, { lastMessage: null });
+        return;
+      }
+      if ('reason' in d && d.reason === 'expiry') {
+        const cutoff = Date.parse(d.expires_before);
+        if (Number.isFinite(cutoff)) {
+          const existing = useChatStore.getState().messagesByScope.get(convId);
+          if (existing) {
+            useChatStore
+              .getState()
+              .setMessages(
+                convId,
+                existing.filter(m => Date.parse(m.created_at) >= cutoff),
+              );
+          }
+        }
+      }
+      if (isActive()) {
+        refreshConversation(api, convId).catch(() => {});
+      }
     }),
     ws.on('dm_message', event => handleDmMessage(event, api)),
     ws.on('dm_unread_notify', handleDmUnreadNotify),

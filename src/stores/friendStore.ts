@@ -34,6 +34,7 @@ export interface FriendRequest {
 
 export interface FriendState {
   friends: Friend[];
+  presenceByUserId: Map<string, PresenceStatus>;
   incomingRequests: FriendRequest[];
   outgoingRequests: FriendRequest[];
   blockedUserIds: Set<string>;
@@ -64,6 +65,7 @@ export interface FriendState {
 function initialState() {
   return {
     friends: [] as Friend[],
+    presenceByUserId: new Map<string, PresenceStatus>(),
     incomingRequests: [] as FriendRequest[],
     outgoingRequests: [] as FriendRequest[],
     blockedUserIds: new Set<string>(),
@@ -74,15 +76,16 @@ export const useFriendStore = create<FriendState>((set, get) => ({
   ...initialState(),
 
   setFriends(friends) {
-    // GET /friends omits presence status; preserve any live presence we already hold.
+    // GET /friends omits presence status; overlay retained live presence.
     const existingStatus = new Map<string, PresenceStatus>();
     for (const f of get().friends) {
       existingStatus.set(f.userId, f.status);
     }
+    const livePresence = get().presenceByUserId;
     const merged = friends.map(f => {
-      const prior = existingStatus.get(f.userId);
-      if (prior && f.status === 'offline' && prior !== 'offline') {
-        return { ...f, status: prior };
+      const retained = livePresence.get(f.userId) ?? existingStatus.get(f.userId);
+      if (retained && f.status === 'offline' && retained !== 'offline') {
+        return { ...f, status: retained };
       }
       return f;
     });
@@ -112,17 +115,32 @@ export const useFriendStore = create<FriendState>((set, get) => ({
   },
 
   setFriendPresence(userId, status) {
+    const nextPresence = new Map(get().presenceByUserId);
+    const presenceChanged = nextPresence.get(userId) !== status;
+    nextPresence.set(userId, status);
+
     const current = get().friends;
     const idx = current.findIndex(f => f.userId === userId);
     if (idx === -1 || current[idx].status === status) {
+      if (presenceChanged) {
+        set({ presenceByUserId: nextPresence });
+      }
       return;
     }
     const next = current.slice();
     next[idx] = { ...current[idx], status };
-    set({ friends: next });
+    set({ friends: next, presenceByUserId: nextPresence });
   },
 
   applyPresenceSnapshot(statuses, markOmittedOffline = false) {
+    const nextPresence = markOmittedOffline
+      ? new Map(statuses)
+      : new Map(get().presenceByUserId);
+    if (!markOmittedOffline) {
+      for (const [id, st] of statuses) {
+        nextPresence.set(id, st);
+      }
+    }
     const current = get().friends;
     let changed = false;
     const next = current.map(f => {
@@ -136,8 +154,10 @@ export const useFriendStore = create<FriendState>((set, get) => ({
       return { ...f, status: target };
     });
     if (changed) {
-      set({ friends: next });
+      set({ friends: next, presenceByUserId: nextPresence });
+      return;
     }
+    set({ presenceByUserId: nextPresence });
   },
 
   setIncomingRequests(requests) {

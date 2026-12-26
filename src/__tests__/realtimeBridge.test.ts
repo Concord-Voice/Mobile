@@ -406,4 +406,49 @@ describe('realtimeBridge', () => {
     expect(revokeSpy).toHaveBeenCalledWith('conv-1');
     expect(useDMStore.getState().conversations).toHaveLength(0);
   });
+
+  it('retains presence snapshot arriving before friends hydrate and preserves newer messages on expiry purge', () => {
+    const api = mockApi();
+    const fake = createFakeWs();
+    attachRealtimeBridge(fake.ws, api);
+
+    // Snapshot arrives BEFORE hydrateFriends/setFriends
+    fake.emit('presence_snapshot', {
+      users: [{ user_id: 'u-9', status: 'dnd' }],
+    });
+    useFriendStore.getState().setFriends([
+      { userId: 'u-9', username: 'zoe', status: 'offline' },
+    ]);
+    expect(useFriendStore.getState().friends[0].status).toBe('dnd');
+
+    // Expiry purge keeps messages newer than expires_before
+    useChatStore.getState().setMessages('conv-1', [
+      {
+        id: 'old-m',
+        channel_id: 'conv-1',
+        user_id: 'self',
+        username: 'me',
+        content: 'old',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'new-m',
+        channel_id: 'conv-1',
+        user_id: 'self',
+        username: 'me',
+        content: 'new',
+        created_at: '2026-02-01T00:00:00.000Z',
+        updated_at: '2026-02-01T00:00:00.000Z',
+      },
+    ]);
+    fake.emit('dm_purged', {
+      conversation_id: 'conv-1',
+      reason: 'expiry',
+      purged_by: null,
+      expires_before: '2026-01-15T00:00:00.000Z',
+    });
+    const remaining = useChatStore.getState().messagesByScope.get('conv-1') ?? [];
+    expect(remaining.map(m => m.id)).toEqual(['new-m']);
+  });
 });
