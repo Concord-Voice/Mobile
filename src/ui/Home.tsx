@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  FlatList,
   PanResponder,
   Pressable,
   StyleSheet,
@@ -9,7 +8,10 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { DmSummary } from '../core/ConcordApi';
-import { describeError, useSession } from '../state/session';
+import { MobileWebSocketClient } from '../core/MobileWebSocketClient';
+import { attachRealtimeBridge } from '../services/realtimeBridge';
+import { useSession } from '../state/session';
+import { type DMConversation, useDMStore } from '../stores/dmStore';
 import { useProfileStore } from '../stores/profileStore';
 import { useUIStore } from '../stores/uiStore';
 import { useUnreadStore } from '../stores/unreadStore';
@@ -18,8 +20,8 @@ import { AlertsTab } from './AlertsTab';
 import { Chat } from './Chat';
 import { Avatar } from './components/Avatar';
 import { ConnectionBanner } from './components/ConnectionBanner';
-import { EmptyState } from './components/EmptyState';
-import { SkeletonList } from './components/SkeletonList';
+import { GroupInfoSheet } from './GroupInfoSheet';
+import { MessagesTab, resolveConversationTitle } from './MessagesTab';
 import { ServerDrawer } from './ServerDrawer';
 import { ServersTab } from './ServersTab';
 import { bodyFontStyle, displayFontStyle, useTheme } from './theme';
@@ -28,72 +30,13 @@ import { YouTab } from './YouTab';
 const TABS = ['Messages', 'Servers', 'Alerts', 'You'] as const;
 type Tab = (typeof TABS)[number];
 
-function Messages({ onOpen }: Readonly<{ onOpen: (dm: DmSummary) => void }>) {
-  const theme = useTheme();
-  const api = useSession(s => s.api);
-  const [dms, setDms] = useState<DmSummary[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    api
-      ?.conversations()
-      .then(list => live && setDms(list))
-      .catch(e => live && setError(describeError(e)));
-    return () => {
-      live = false;
-    };
-  }, [api]);
-
-  if (error) {
-    return <EmptyState title="Couldn't load messages" body={error} />;
-  }
-  if (!dms) {
-    return <SkeletonList rows={6} />;
-  }
-  if (dms.length === 0) {
-    return (
-      <EmptyState
-        title="No conversations yet"
-        body="Start a direct message to chat with end-to-end encryption."
-      />
-    );
-  }
-
-  return (
-    <FlatList
-      data={dms}
-      keyExtractor={d => d.id}
-      renderItem={({ item }) => (
-        <Pressable
-          accessibilityRole="button"
-          style={[styles.row, { borderBottomColor: theme.border }]}
-          onPress={() => onOpen(item)}
-        >
-          <Avatar name={item.title} size={42} />
-          <Text
-            style={[bodyFontStyle(16, item.unreadCount > 0), styles.rowTitle, { color: theme.text }]}
-            numberOfLines={1}
-          >
-            {item.title}
-          </Text>
-          {item.unreadCount > 0 ? (
-            <Text
-              style={[
-                styles.badge,
-                {
-                  color: theme.onBrand,
-                  backgroundColor: theme.accent,
-                },
-              ]}
-            >
-              {item.unreadCount}
-            </Text>
-          ) : null}
-        </Pressable>
-      )}
-    />
-  );
+function toDmSummary(conv: DMConversation, selfId: string | null): DmSummary {
+  return {
+    id: conv.id,
+    title: resolveConversationTitle(conv, selfId),
+    unreadCount: conv.unreadCount,
+    lastActivity: conv.lastMessage?.createdAt ?? conv.createdAt,
+  };
 }
 
 function HomeTabBar({
@@ -123,6 +66,7 @@ function HomeTabBar({
     >
       {TABS.map(t => {
         const active = t === tab;
+        const avatarBorder = active ? theme.accent : 'transparent';
         return (
           <Pressable
             key={t}
@@ -136,7 +80,7 @@ function HomeTabBar({
                 name={profile?.displayName ?? profile?.username ?? 'You'}
                 size={22}
                 colorScheme={profile?.colorScheme}
-                borderColor={active ? theme.accent : 'transparent'}
+                borderColor={avatarBorder}
               />
             ) : null}
             <Text
@@ -165,14 +109,46 @@ export function Home() {
   const theme = useTheme();
   const [tab, setTab] = useState<Tab>('Messages');
   const [openDm, setOpenDm] = useState<DmSummary | null>(null);
+  const [groupInfoOpen, setGroupInfoOpen] = useState(false);
   const [drawerServer, setDrawerServer] = useState<ServerWithRole | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const api = useSession(s => s.api);
+  const stage = useSession(s => s.stage);
   const notice = useSession(s => s.notice);
   const connectionState = useUIStore(s => s.connectionState);
   const setConnectionState = useUIStore(s => s.setConnectionState);
-  const totalUnread = useUnreadStore(s => s.getTotalUnread());
+  const serverUnread = useUnreadStore(s => s.getTotalUnread());
+  const conversations = useDMStore(s => s.conversations);
+  const dmUnread = useMemo(
+    () => conversations.reduce((sum, c) => sum + c.unreadCount, 0),
+    [conversations],
+  );
+  const totalUnread = serverUnread + dmUnread;
+  const selfId = stage.kind === 'signed_in' ? stage.userId : null;
   // Android draws edge to edge, so pad for the status and navigation bars ourselves.
   const insets = useSafeAreaInsets();
+
+  useEffect(() => {
+    if (!api || typeof api.wsTicket !== 'function' || !api.wsReconnect) {
+      return;
+    }
+    const ws = new MobileWebSocketClient(api);
+    const detach = attachRealtimeBridge(ws, api);
+    const prevRenew = api.onTokenRefreshed;
+    const nextRenew = (accessToken: string, authGeneration: number) => {
+      prevRenew?.(accessToken, authGeneration);
+      ws.renewToken(accessToken, authGeneration);
+    };
+    api.onTokenRefreshed = nextRenew;
+    ws.connect();
+    return () => {
+      if (api.onTokenRefreshed === nextRenew) {
+        api.onTokenRefreshed = prevRenew;
+      }
+      detach();
+      ws.disconnect();
+    };
+  }, [api]);
 
   const edgeResponder = useMemo(
     () =>
@@ -189,7 +165,42 @@ export function Home() {
     [drawerServer],
   );
 
-  if (openDm) return <Chat dm={openDm} onBack={() => setOpenDm(null)} />;
+  const openConversation = (conv: DMConversation) => {
+    useDMStore.getState().setActiveConversation(conv.id);
+    setOpenDm(toDmSummary(conv, selfId));
+  };
+
+  const closeConversation = () => {
+    setGroupInfoOpen(false);
+    useDMStore.getState().setActiveConversation(null);
+    setOpenDm(null);
+  };
+
+  const liveConversation = openDm
+    ? conversations.find(c => c.id === openDm.id)
+    : undefined;
+
+  if (openDm) {
+    const summary = liveConversation
+      ? toDmSummary(liveConversation, selfId)
+      : openDm;
+    return (
+      <View style={styles.screen}>
+        <Chat
+          dm={summary}
+          conversation={liveConversation}
+          onBack={closeConversation}
+          onOpenGroupInfo={() => setGroupInfoOpen(true)}
+        />
+        <GroupInfoSheet
+          visible={groupInfoOpen}
+          conversation={liveConversation ?? null}
+          onClose={() => setGroupInfoOpen(false)}
+          onLeftOrDeleted={closeConversation}
+        />
+      </View>
+    );
+  }
 
   return (
     <View
@@ -232,7 +243,9 @@ export function Home() {
         </Text>
       ) : null}
       <View style={styles.pane} {...edgeResponder.panHandlers}>
-        {tab === 'Messages' ? <Messages onOpen={setOpenDm} /> : null}
+        {tab === 'Messages' ? (
+          <MessagesTab onOpenConversation={openConversation} />
+        ) : null}
         {tab === 'Servers' ? (
           <ServersTab
             onSelectServer={srv => {
@@ -276,23 +289,6 @@ const styles = StyleSheet.create({
   },
   pane: { flex: 1 },
   note: { paddingHorizontal: 16, paddingBottom: 8 },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  rowTitle: { flex: 1 },
-  badge: {
-    borderRadius: 10,
-    overflow: 'hidden',
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    fontSize: 12,
-    fontWeight: '700',
-  },
   tabs: {
     flexDirection: 'row',
     borderTopWidth: StyleSheet.hairlineWidth,
