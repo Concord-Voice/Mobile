@@ -152,7 +152,7 @@ export function PrivacySafetyScreen({
       </Pressable>
 
       <Text style={[displayFontStyle(24), { color: theme.text }]}>
-        Privacy & Safety
+        Privacy {'&'} Safety
       </Text>
 
       <View
@@ -309,7 +309,7 @@ export function PrivacySafetyScreen({
         ]}
       >
         <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
-          Safety Number & Verified Devices
+          Safety Number {'&'} Verified Devices
         </Text>
         {ownSafetyNumber ? (
           <Text
