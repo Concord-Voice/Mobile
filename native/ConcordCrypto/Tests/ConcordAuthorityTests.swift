@@ -9,13 +9,20 @@ private final class InMemoryAuthorityBacking: ConcordAuthorityBacking {
   var headers: [String: Data] = [:]
   var blobs: [String: Data] = [:]
   var highWaters: [String: Data] = [:]
+  var failNextHeaderWrite = false
 
   func readKey() throws -> Data? { key }
   func writeKey(_ key: Data) throws { self.key = key }
   func readHeader(account: String) throws -> Data? { headers[account] }
-  func writeHeader(account: String, data: Data) throws { headers[account] = data }
-  func readBlob(account: String) throws -> Data? { blobs[account] }
-  func writeBlob(account: String, data: Data) throws { blobs[account] = data }
+  func writeHeader(account: String, data: Data) throws {
+    if failNextHeaderWrite {
+      failNextHeaderWrite = false
+      throw ConcordCryptoError.keychainFailure
+    }
+    headers[account] = data
+  }
+  func readBlob(account: String, slot: Int) throws -> Data? { blobs["\(account)-\(slot)"] }
+  func writeBlob(account: String, slot: Int, data: Data) throws { blobs["\(account)-\(slot)"] = data }
   func readHighWater(realmKey: String) throws -> Data? { highWaters[realmKey] }
   func writeHighWater(realmKey: String, data: Data) throws { highWaters[realmKey] = data }
   func clearAll() throws {
@@ -268,6 +275,17 @@ final class ConcordAuthorityTests: XCTestCase {
     XCTAssertNil(try store.loadHead(realmId: realmId, accountId: accountId))
 
     let h0 = makeChainHeadB64(seq: 0, marker: "g")
+    // Interrupted first save leaves no committed header and must not brick subsequent loads/saves.
+    backing.failNextHeaderWrite = true
+    XCTAssertThrowsError(
+      try store.saveHead(
+        realmId: realmId, accountId: accountId,
+        chainHeadBase64: h0, deviceHeadBase64: nil,
+        everEnrolled: false, pinBase64: "", acceptedPinBase64: ""
+      )
+    )
+    XCTAssertNil(try store.loadHead(realmId: realmId, accountId: accountId))
+
     try store.saveHead(
       realmId: realmId, accountId: accountId,
       chainHeadBase64: h0, deviceHeadBase64: nil,
@@ -275,6 +293,20 @@ final class ConcordAuthorityTests: XCTestCase {
     )
 
     let h1 = makeChainHeadB64(seq: 1, marker: "a")
+    // Interrupted update preserves the previously committed slot (h0) intact.
+    backing.failNextHeaderWrite = true
+    XCTAssertThrowsError(
+      try store.saveHead(
+        realmId: realmId, accountId: accountId,
+        chainHeadBase64: h1, deviceHeadBase64: nil,
+        everEnrolled: true, pinBase64: pin, acceptedPinBase64: ""
+      )
+    )
+    XCTAssertEqual(
+      try store.loadHead(realmId: realmId, accountId: accountId)?.chainHeadBase64,
+      h0
+    )
+
     try store.saveHead(
       realmId: realmId, accountId: accountId,
       chainHeadBase64: h1, deviceHeadBase64: nil,
@@ -316,11 +348,12 @@ final class ConcordAuthorityTests: XCTestCase {
       try store.saveHighWater(realmId: realmId, gen: 1, serial: 4, minValid: 9)
     ) { err in XCTAssertEqual(err as? ConcordCryptoError, .rollbackRefused) }
 
-    // Tampered encrypted blob fails closed and is NEVER deleted.
-    let key = backing.blobs.keys.first!
-    var tampered = backing.blobs[key]!
-    tampered[tampered.count - 1] ^= 0xff
-    backing.blobs[key] = tampered
+    // Tampered active encrypted slot fails closed and is NEVER deleted.
+    for key in Array(backing.blobs.keys) {
+      var tampered = backing.blobs[key]!
+      tampered[tampered.count - 1] ^= 0xff
+      backing.blobs[key] = tampered
+    }
     XCTAssertThrowsError(try store.loadHead(realmId: realmId, accountId: accountId)) { err in
       XCTAssertEqual(err as? ConcordCryptoError, .headTampered)
     }

@@ -333,8 +333,8 @@ public protocol ConcordAuthorityBacking {
   func writeKey(_ key: Data) throws
   func readHeader(account: String) throws -> Data?
   func writeHeader(account: String, data: Data) throws
-  func readBlob(account: String) throws -> Data?
-  func writeBlob(account: String, data: Data) throws
+  func readBlob(account: String, slot: Int) throws -> Data?
+  func writeBlob(account: String, slot: Int, data: Data) throws
   func readHighWater(realmKey: String) throws -> Data?
   func writeHighWater(realmKey: String, data: Data) throws
   func clearAll() throws
@@ -398,8 +398,8 @@ public struct ConcordAuthorityKeychainBacking: ConcordAuthorityBacking {
     }
   }
 
-  private func blobURL(account: String) -> URL {
-    directory.appendingPathComponent("head-\(account).bin")
+  private func blobURL(account: String, slot: Int) -> URL {
+    directory.appendingPathComponent("head-\(account)-\(slot).bin")
   }
 
   public func readKey() throws -> Data? {
@@ -418,8 +418,8 @@ public struct ConcordAuthorityKeychainBacking: ConcordAuthorityBacking {
     try keychainWrite(service: headService, account: account, data: data)
   }
 
-  public func readBlob(account: String) throws -> Data? {
-    let url = blobURL(account: account)
+  public func readBlob(account: String, slot: Int) throws -> Data? {
+    let url = blobURL(account: account, slot: slot)
     guard FileManager.default.fileExists(atPath: url.path) else { return nil }
     do {
       return try Data(contentsOf: url)
@@ -428,9 +428,9 @@ public struct ConcordAuthorityKeychainBacking: ConcordAuthorityBacking {
     }
   }
 
-  public func writeBlob(account: String, data: Data) throws {
+  public func writeBlob(account: String, slot: Int, data: Data) throws {
     try ensureDirectory()
-    let url = blobURL(account: account)
+    let url = blobURL(account: account, slot: slot)
     try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     var values = URLResourceValues()
     values.isExcludedFromBackup = true
@@ -482,6 +482,7 @@ public final class ConcordAuthorityStore {
 
   private struct CommitHeader: Codable {
     let v: Int
+    let blob_slot: Int
     let realm_id: String
     let account_id: String
     let chain_seq: Int64
@@ -635,21 +636,23 @@ public final class ConcordAuthorityStore {
     realmId: String, accountId: String
   ) throws -> (header: CommitHeader, payload: BlobPayload)? {
     let key = Self.accountKey(realmId: realmId, accountId: accountId)
-    let headerData = try backing.readHeader(account: key)
-    let blobData = try backing.readBlob(account: key)
-    if headerData == nil && blobData == nil { return nil }
-    // Missing either half of the pair is tampering (never reset to genesis).
-    guard let headerBytes = headerData, let encrypted = blobData,
-      headerBytes.first == Self.formatVersion,
-      encrypted.first == Self.formatVersion,
-      encrypted.count >= 1 + 12 + 16
+    guard let headerBytes = try backing.readHeader(account: key) else {
+      // No committed Keychain header: treat uncommitted blobs from an interrupted first save as absent.
+      return nil
+    }
+    guard headerBytes.first == Self.formatVersion,
+      let header = try? JSONDecoder().decode(CommitHeader.self, from: headerBytes.dropFirst()),
+      header.v == 1,
+      (header.blob_slot == 0 || header.blob_slot == 1),
+      header.realm_id == realmId,
+      header.account_id == accountId
     else {
       throw ConcordCryptoError.headTampered
     }
-    guard let header = try? JSONDecoder().decode(CommitHeader.self, from: headerBytes.dropFirst()),
-      header.v == 1,
-      header.realm_id == realmId,
-      header.account_id == accountId
+    // Missing or corrupted active slot is tampering (never reset to genesis).
+    guard let encrypted = try backing.readBlob(account: key, slot: header.blob_slot),
+      encrypted.first == Self.formatVersion,
+      encrypted.count >= 1 + 12 + 16
     else {
       throw ConcordCryptoError.headTampered
     }
@@ -747,7 +750,8 @@ public final class ConcordAuthorityStore {
     }
 
     // Load & verify existing state (throws .headTampered if tampered — NEVER overwrites).
-    if let existing = try loadHeaderAndVerify(realmId: realmId, accountId: accountId)?.header {
+    let existingHeader = try loadHeaderAndVerify(realmId: realmId, accountId: accountId)?.header
+    if let existing = existingHeader {
       if chainMeta.seq < existing.chain_seq { throw ConcordCryptoError.rollbackRefused }
       if chainMeta.seq == existing.chain_seq && existing.chain_seq > 0 && chainMeta.entryB64 != existing.chain_head_entry_b64 {
         throw ConcordCryptoError.rollbackRefused
@@ -765,6 +769,7 @@ public final class ConcordAuthorityStore {
       }
     }
 
+    let nextSlot = existingHeader.map { 1 - $0.blob_slot } ?? 0
     let key = Self.accountKey(realmId: realmId, accountId: accountId)
     let masterKey = try loadOrCreateMasterKey(createIfMissing: true)
     let payload = BlobPayload(
@@ -783,6 +788,7 @@ public final class ConcordAuthorityStore {
 
     let header = CommitHeader(
       v: 1,
+      blob_slot: nextSlot,
       realm_id: realmId,
       account_id: accountId,
       chain_seq: chainMeta.seq,
@@ -799,7 +805,8 @@ public final class ConcordAuthorityStore {
     var headerData = Data([Self.formatVersion])
     headerData.append(try JSONEncoder().encode(header))
 
-    try backing.writeBlob(account: key, data: encrypted)
+    // Write the inactive slot first so an interrupted write preserves the committed blob.
+    try backing.writeBlob(account: key, slot: nextSlot, data: encrypted)
     try backing.writeHeader(account: key, data: headerData)
   }
 
