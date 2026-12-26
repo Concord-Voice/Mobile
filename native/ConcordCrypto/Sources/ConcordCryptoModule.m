@@ -250,5 +250,85 @@ RCT_EXTERN_METHOD(previewAttachment:(NSString *)uri
 RCT_EXTERN_METHOD(deleteAttachment:(NSString *)uri
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(sha384Base64:(NSString *)dataBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(sha512Base64:(NSString *)dataBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(validateRsa4096EkSpki:(NSString *)spkiBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(p384TlsPin:(NSString *)pointBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(verifyP384Signature:(NSString *)pointBase64
+                  messageBase64:(NSString *)messageBase64
+                  signatureBase64:(NSString *)signatureBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(verifyRsaPssSha256:(NSString *)spkiBase64
+                  messageBase64:(NSString *)messageBase64
+                  signatureBase64:(NSString *)signatureBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(generateAuthorityDkxKeyPair:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(openDeviceWrap:(NSString *)dkxPrivateKeyHandle
+                  realmId:(NSString *)realmId
+                  accountId:(NSString *)accountId
+                  recipientDeviceId:(NSString *)recipientDeviceId
+                  deviceEntryDigestBase64:(NSString *)deviceEntryDigestBase64
+                  epkBase64:(NSString *)epkBase64
+                  nonceBase64:(NSString *)nonceBase64
+                  ciphertextBase64:(NSString *)ciphertextBase64
+                  expectRoot:(BOOL)expectRoot
+                  expectedRootPointBase64:(NSString * _Nullable)expectedRootPointBase64
+                  expectedEkSpkiBase64:(NSString *)expectedEkSpkiBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(sealDeviceWrap:(NSString *)realmId
+                  accountId:(NSString *)accountId
+                  recipientDeviceId:(NSString *)recipientDeviceId
+                  recipientDkxBase64:(NSString *)recipientDkxBase64
+                  deviceEntryDigestBase64:(NSString *)deviceEntryDigestBase64
+                  ekPrivateKeyHandle:(NSString *)ekPrivateKeyHandle
+                  rootPrivateKeyHandle:(NSString * _Nullable)rootPrivateKeyHandle
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(loadAuthorityHead:(NSString *)realmId
+                  accountId:(NSString *)accountId
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(saveAuthorityHead:(NSString *)realmId
+                  accountId:(NSString *)accountId
+                  chainHeadBase64:(NSString *)chainHeadBase64
+                  deviceHeadBase64:(NSString * _Nullable)deviceHeadBase64
+                  everEnrolled:(BOOL)everEnrolled
+                  pinBase64:(NSString *)pinBase64
+                  acceptedPinBase64:(NSString *)acceptedPinBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(loadRealmHighWater:(NSString *)realmId
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(saveRealmHighWater:(NSString *)realmId
+                  gen:(double)gen
+                  serial:(double)serial
+                  minValid:(double)minValid
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(clearAllAuthorityState:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(getSecurityPrefs:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(setSecurityPrefs:(BOOL)appLockEnabled
+                  inactivityTimeoutSec:(double)inactivityTimeoutSec
+                  privacyScreenEnabled:(BOOL)privacyScreenEnabled
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(authenticateAppLock:(NSString *)reason
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
 
 @end

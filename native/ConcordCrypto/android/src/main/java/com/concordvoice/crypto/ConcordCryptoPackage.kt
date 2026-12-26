@@ -7,7 +7,7 @@ import com.facebook.react.uimanager.ViewManager
 
 class ConcordCryptoPackage : ReactPackage {
   override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> =
-    listOf(ConcordCryptoModule(context))
+    listOf(ConcordCryptoModule(context), ConcordAttestModule(context))
 
   override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> = emptyList()
 }

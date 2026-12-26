@@ -346,6 +346,61 @@ type NativeCrypto = {
   clearAttachments(): Promise<unknown>;
   attachmentImageSize(uri: string): Promise<unknown>;
   deleteAttachment(uri: string): Promise<unknown>;
+  sha384Base64(dataBase64: string): Promise<unknown>;
+  sha512Base64(dataBase64: string): Promise<unknown>;
+  validateRsa4096EkSpki(spkiBase64: string): Promise<unknown>;
+  p384TlsPin(pointBase64: string): Promise<unknown>;
+  verifyP384Signature(
+    pointBase64: string,
+    messageBase64: string,
+    signatureBase64: string,
+  ): Promise<unknown>;
+  verifyRsaPssSha256(
+    spkiBase64: string,
+    messageBase64: string,
+    signatureBase64: string,
+  ): Promise<unknown>;
+  generateAuthorityDkxKeyPair(): Promise<unknown>;
+  openDeviceWrap(
+    dkxPrivateKeyHandle: string,
+    realmId: string,
+    accountId: string,
+    recipientDeviceId: string,
+    deviceEntryDigestBase64: string,
+    epkBase64: string,
+    nonceBase64: string,
+    ciphertextBase64: string,
+    expectRoot: boolean,
+    expectedRootPointBase64: string | null,
+    expectedEkSpkiBase64: string,
+  ): Promise<unknown>;
+  sealDeviceWrap(
+    realmId: string,
+    accountId: string,
+    recipientDeviceId: string,
+    recipientDkxBase64: string,
+    deviceEntryDigestBase64: string,
+    ekPrivateKeyHandle: string,
+    rootPrivateKeyHandle: string | null,
+  ): Promise<unknown>;
+  loadAuthorityHead(realmId: string, accountId: string): Promise<unknown>;
+  saveAuthorityHead(
+    realmId: string,
+    accountId: string,
+    chainHeadBase64: string,
+    deviceHeadBase64: string | null,
+    everEnrolled: boolean,
+    pinBase64: string,
+    acceptedPinBase64: string,
+  ): Promise<unknown>;
+  loadRealmHighWater(realmId: string): Promise<unknown>;
+  saveRealmHighWater(
+    realmId: string,
+    gen: number,
+    serial: number,
+    minValid: number,
+  ): Promise<unknown>;
+  clearAllAuthorityState(): Promise<unknown>;
   shareAttachment?(uri: string): Promise<unknown>;
   previewAttachment?(uri: string): Promise<unknown>;
   saveAttachment?(uri: string): Promise<unknown>;
@@ -1240,4 +1295,249 @@ export async function saveAttachment(uri: string): Promise<boolean> {
   const module = native();
   if (!module.saveAttachment) throw new Error('Saving is not available');
   return flag(await module.saveAttachment(uri));
+}
+
+// --- Account-Key Authority v1 (ADR-0045) ---
+
+export type AuthorityDkxKeyPair = {
+  privateKeyHandle: KeyHandle;
+  publicKeyBase64: string;
+};
+
+export type OpenedDeviceWrap = {
+  ekPrivateKeyHandle: KeyHandle;
+  rootPrivateKeyHandle: KeyHandle | null;
+};
+
+export type SealedDeviceWrap = {
+  epkBase64: string;
+  nonceBase64: string;
+  ciphertextBase64: string;
+};
+
+export type StoredAuthorityHead = {
+  chainHeadBase64: string;
+  deviceHeadBase64: string | null;
+  everEnrolled: boolean;
+  pinBase64: string;
+  acceptedPinBase64: string;
+};
+
+export type RealmHighWater = {
+  gen: number;
+  serial: number;
+  minValid: number;
+};
+
+const LOWER_UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function canonicalUuid(value: string, label: string): string {
+  if (typeof value !== 'string' || !LOWER_UUID.test(value)) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return value;
+}
+
+function nonNegativeSafeInt(value: number, label: string): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return value;
+}
+
+export async function sha384Base64(dataBase64: string): Promise<string> {
+  return text(await native().sha384Base64(dataBase64));
+}
+
+export async function sha512Base64(dataBase64: string): Promise<string> {
+  return text(await native().sha512Base64(dataBase64));
+}
+
+export async function validateRsa4096EkSpki(
+  spkiBase64: string,
+): Promise<boolean> {
+  return flag(await native().validateRsa4096EkSpki(spkiBase64));
+}
+
+export async function p384TlsPin(pointBase64: string): Promise<string> {
+  return text(await native().p384TlsPin(pointBase64));
+}
+
+export async function verifyP384Signature(
+  pointBase64: string,
+  messageBase64: string,
+  signatureBase64: string,
+): Promise<boolean> {
+  return flag(
+    await native().verifyP384Signature(
+      pointBase64,
+      messageBase64,
+      signatureBase64,
+    ),
+  );
+}
+
+export async function verifyRsaPssSha256(
+  spkiBase64: string,
+  messageBase64: string,
+  signatureBase64: string,
+): Promise<boolean> {
+  return flag(
+    await native().verifyRsaPssSha256(
+      spkiBase64,
+      messageBase64,
+      signatureBase64,
+    ),
+  );
+}
+
+export async function generateAuthorityDkxKeyPair(): Promise<AuthorityDkxKeyPair> {
+  const record = asRecord(await native().generateAuthorityDkxKeyPair());
+  return {
+    privateKeyHandle: handle(record.privateKeyHandle),
+    publicKeyBase64: text(record.publicKeyBase64),
+  };
+}
+
+export async function openDeviceWrap(params: {
+  dkxPrivateKeyHandle: KeyHandle;
+  realmId: string;
+  accountId: string;
+  recipientDeviceId: string;
+  deviceEntryDigestBase64: string;
+  epkBase64: string;
+  nonceBase64: string;
+  ciphertextBase64: string;
+  expectRoot: boolean;
+  expectedRootPointBase64: string | null;
+  expectedEkSpkiBase64: string;
+}): Promise<OpenedDeviceWrap> {
+  const record = asRecord(
+    await native().openDeviceWrap(
+      handle(params.dkxPrivateKeyHandle),
+      canonicalUuid(params.realmId, 'realmId'),
+      canonicalUuid(params.accountId, 'accountId'),
+      canonicalUuid(params.recipientDeviceId, 'recipientDeviceId'),
+      params.deviceEntryDigestBase64,
+      params.epkBase64,
+      params.nonceBase64,
+      params.ciphertextBase64,
+      params.expectRoot,
+      params.expectedRootPointBase64,
+      params.expectedEkSpkiBase64,
+    ),
+  );
+  return {
+    ekPrivateKeyHandle: handle(record.ekPrivateKeyHandle),
+    rootPrivateKeyHandle:
+      record.rootPrivateKeyHandle == null
+        ? null
+        : handle(record.rootPrivateKeyHandle),
+  };
+}
+
+export async function sealDeviceWrap(params: {
+  realmId: string;
+  accountId: string;
+  recipientDeviceId: string;
+  recipientDkxBase64: string;
+  deviceEntryDigestBase64: string;
+  ekPrivateKeyHandle: KeyHandle;
+  rootPrivateKeyHandle: KeyHandle | null;
+}): Promise<SealedDeviceWrap> {
+  const record = asRecord(
+    await native().sealDeviceWrap(
+      canonicalUuid(params.realmId, 'realmId'),
+      canonicalUuid(params.accountId, 'accountId'),
+      canonicalUuid(params.recipientDeviceId, 'recipientDeviceId'),
+      params.recipientDkxBase64,
+      params.deviceEntryDigestBase64,
+      handle(params.ekPrivateKeyHandle),
+      params.rootPrivateKeyHandle == null
+        ? null
+        : handle(params.rootPrivateKeyHandle),
+    ),
+  );
+  return {
+    epkBase64: text(record.epkBase64),
+    nonceBase64: text(record.nonceBase64),
+    ciphertextBase64: text(record.ciphertextBase64),
+  };
+}
+
+export async function loadAuthorityHead(
+  realmId: string,
+  accountId: string,
+): Promise<StoredAuthorityHead | null> {
+  const raw = await native().loadAuthorityHead(
+    canonicalUuid(realmId, 'realmId'),
+    canonicalUuid(accountId, 'accountId'),
+  );
+  if (raw == null) return null;
+  const record = asRecord(raw);
+  return {
+    chainHeadBase64: text(record.chainHeadBase64),
+    deviceHeadBase64:
+      record.deviceHeadBase64 == null ? null : text(record.deviceHeadBase64),
+    everEnrolled: flag(record.everEnrolled),
+    pinBase64: typeof record.pinBase64 === 'string' ? record.pinBase64 : '',
+    acceptedPinBase64:
+      typeof record.acceptedPinBase64 === 'string'
+        ? record.acceptedPinBase64
+        : '',
+  };
+}
+
+export async function saveAuthorityHead(params: {
+  realmId: string;
+  accountId: string;
+  chainHeadBase64: string;
+  deviceHeadBase64: string | null;
+  everEnrolled: boolean;
+  pinBase64: string;
+  acceptedPinBase64: string;
+}): Promise<void> {
+  await native().saveAuthorityHead(
+    canonicalUuid(params.realmId, 'realmId'),
+    canonicalUuid(params.accountId, 'accountId'),
+    params.chainHeadBase64,
+    params.deviceHeadBase64,
+    params.everEnrolled,
+    params.pinBase64,
+    params.acceptedPinBase64,
+  );
+}
+
+export async function loadRealmHighWater(
+  realmId: string,
+): Promise<RealmHighWater | null> {
+  const raw = await native().loadRealmHighWater(
+    canonicalUuid(realmId, 'realmId'),
+  );
+  if (raw == null) return null;
+  const record = asRecord(raw);
+  return {
+    gen: nonNegativeSafeInt(record.gen as number, 'gen'),
+    serial: nonNegativeSafeInt(record.serial as number, 'serial'),
+    minValid: nonNegativeSafeInt(record.minValid as number, 'minValid'),
+  };
+}
+
+export async function saveRealmHighWater(params: {
+  realmId: string;
+  gen: number;
+  serial: number;
+  minValid: number;
+}): Promise<void> {
+  await native().saveRealmHighWater(
+    canonicalUuid(params.realmId, 'realmId'),
+    nonNegativeSafeInt(params.gen, 'gen'),
+    nonNegativeSafeInt(params.serial, 'serial'),
+    nonNegativeSafeInt(params.minValid, 'minValid'),
+  );
+}
+
+export async function clearAllAuthorityState(): Promise<void> {
+  await native().clearAllAuthorityState();
 }

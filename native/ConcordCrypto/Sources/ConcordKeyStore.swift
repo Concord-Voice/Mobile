@@ -14,6 +14,8 @@ public final class ConcordKeyStore {
     case tdrSessionKey(SymmetricKey)
     case splitWrapKey(SymmetricKey)
     case upgradeSecret(SymmetricKey)
+    case authorityDkx(P384.KeyAgreement.PrivateKey)
+    case authorityRoot(P384.Signing.PrivateKey)
   }
 
   private var entries: [String: Entry] = [:]
@@ -79,6 +81,20 @@ public final class ConcordKeyStore {
     guard let entry = entries[handle] else { throw ConcordCryptoError.unknownHandle }
     guard case .upgradeSecret(let key) = entry else { throw ConcordCryptoError.wrongKeyKind }
     entries.removeValue(forKey: handle)
+    return key
+  }
+
+  func authorityDkx(_ handle: String) throws -> P384.KeyAgreement.PrivateKey {
+    guard case .authorityDkx(let key) = try entry(handle) else {
+      throw ConcordCryptoError.wrongKeyKind
+    }
+    return key
+  }
+
+  func authorityRoot(_ handle: String) throws -> P384.Signing.PrivateKey {
+    guard case .authorityRoot(let key) = try entry(handle) else {
+      throw ConcordCryptoError.wrongKeyKind
+    }
     return key
   }
 
@@ -574,6 +590,138 @@ public struct ConcordCryptoService {
     return [
       "privateKeyHandle": store.add(.rsaPrivate(privateKey)),
       "publicKeySpkiBase64": spki.base64EncodedString(),
+    ]
+  }
+
+  public func sha384Base64(_ dataBase64: String) throws -> String {
+    let data = try ConcordAuthorityCrypto.decodeCanonicalBase64(dataBase64, allowEmpty: true)
+    return ConcordAuthorityCrypto.sha384(data).base64EncodedString()
+  }
+
+  public func sha512Base64(_ dataBase64: String) throws -> String {
+    let data = try ConcordAuthorityCrypto.decodeCanonicalBase64(dataBase64, allowEmpty: true)
+    return ConcordAuthorityCrypto.sha512(data).base64EncodedString()
+  }
+
+  public func validateRsa4096EkSpki(_ spkiBase64: String) throws -> Bool {
+    let spki = try ConcordAuthorityCrypto.decodeCanonicalBase64(spkiBase64)
+    return ConcordAuthorityCrypto.validateRsa4096EkSpki(spki)
+  }
+
+  public func p384TlsPin(_ pointBase64: String) throws -> String {
+    let point = try ConcordAuthorityCrypto.decodeCanonicalBase64(pointBase64)
+    return try ConcordAuthorityCrypto.p384TlsPin(point).base64EncodedString()
+  }
+
+  public func verifyP384Signature(
+    pointBase64: String, messageBase64: String, signatureBase64: String
+  ) throws -> Bool {
+    let point = try ConcordAuthorityCrypto.decodeCanonicalBase64(pointBase64)
+    let message = try ConcordAuthorityCrypto.decodeCanonicalBase64(messageBase64, allowEmpty: true)
+    let sig = try ConcordAuthorityCrypto.decodeCanonicalBase64(signatureBase64)
+    return ConcordAuthorityCrypto.verifyP384Signature(point: point, message: message, signature: sig)
+  }
+
+  public func verifyRsaPssSha256(
+    spkiBase64: String, messageBase64: String, signatureBase64: String
+  ) throws -> Bool {
+    let spki = try ConcordAuthorityCrypto.decodeCanonicalBase64(spkiBase64)
+    let message = try ConcordAuthorityCrypto.decodeCanonicalBase64(messageBase64, allowEmpty: true)
+    let sig = try ConcordAuthorityCrypto.decodeCanonicalBase64(signatureBase64)
+    return ConcordAuthorityCrypto.verifyRsaPssSha256(spki: spki, message: message, signature: sig)
+  }
+
+  public func generateAuthorityDkxKeyPair() -> [String: String] {
+    let key = P384.KeyAgreement.PrivateKey()
+    return [
+      "privateKeyHandle": store.add(.authorityDkx(key)),
+      "publicKeyBase64": key.publicKey.x963Representation.base64EncodedString(),
+    ]
+  }
+
+  public func openDeviceWrap(
+    dkxPrivateKeyHandle: String,
+    realmId: String,
+    accountId: String,
+    recipientDeviceId: String,
+    deviceEntryDigestBase64: String,
+    epkBase64: String,
+    nonceBase64: String,
+    ciphertextBase64: String,
+    expectRoot: Bool,
+    expectedRootPointBase64: String?,
+    expectedEkSpkiBase64: String
+  ) throws -> [String: Any] {
+    let dkx = try store.authorityDkx(dkxPrivateKeyHandle)
+    let digest = try ConcordAuthorityCrypto.decodeCanonicalBase64(deviceEntryDigestBase64)
+    let epk = try ConcordAuthorityCrypto.decodeCanonicalBase64(epkBase64)
+    let nonce = try ConcordAuthorityCrypto.decodeCanonicalBase64(nonceBase64)
+    let ct = try ConcordAuthorityCrypto.decodeCanonicalBase64(ciphertextBase64)
+    let expectedRoot: Data?
+    if let rootB64 = expectedRootPointBase64, !rootB64.isEmpty {
+      expectedRoot = try ConcordAuthorityCrypto.decodeCanonicalBase64(rootB64)
+    } else {
+      expectedRoot = nil
+    }
+    let expectedEk = try ConcordAuthorityCrypto.decodeCanonicalBase64(expectedEkSpkiBase64)
+    let opened = try ConcordAuthorityCrypto.openWrapAndVerify(
+      dkxPrivateKey: dkx,
+      realmId: realmId,
+      accountId: accountId,
+      recipientDeviceId: recipientDeviceId,
+      deviceEntryDigest: digest,
+      epk: epk,
+      nonce: nonce,
+      ciphertext: ct,
+      expectRoot: expectRoot,
+      expectedRootPoint: expectedRoot,
+      expectedEkSpki: expectedEk
+    )
+    let ekHandle = store.add(.rsaPrivate(opened.ekPrivateKey))
+    let rootHandle: Any = opened.rootPrivateKey.map { store.add(.authorityRoot($0)) } ?? NSNull()
+    return [
+      "ekPrivateKeyHandle": ekHandle,
+      "rootPrivateKeyHandle": rootHandle,
+    ]
+  }
+
+  public func sealDeviceWrap(
+    realmId: String,
+    accountId: String,
+    recipientDeviceId: String,
+    recipientDkxBase64: String,
+    deviceEntryDigestBase64: String,
+    ekPrivateKeyHandle: String,
+    rootPrivateKeyHandle: String?
+  ) throws -> [String: String] {
+    let recipientDkx = try ConcordAuthorityCrypto.decodeCanonicalBase64(recipientDkxBase64)
+    let digest = try ConcordAuthorityCrypto.decodeCanonicalBase64(deviceEntryDigestBase64)
+    let ekPriv = try store.rsaPrivate(ekPrivateKeyHandle)
+    var ekPkcs8 = try ConcordCrypto.pkcs8(privateKey: ekPriv)
+    defer { ekPkcs8.resetBytes(in: 0..<ekPkcs8.count) }
+    var rootPkcs8 = Data()
+    if let rh = rootPrivateKeyHandle, !rh.isEmpty {
+      let rootPriv = try store.authorityRoot(rh)
+      rootPkcs8 = ConcordAuthorityCrypto.encodeCanonicalP384Pkcs8(rootPriv)
+    }
+    defer { rootPkcs8.resetBytes(in: 0..<rootPkcs8.count) }
+    let eph = P384.KeyAgreement.PrivateKey()
+    let nonce = try ConcordCrypto.randomBytes(ConcordAuthorityCrypto.wrapNonceLength)
+    let sealed = try ConcordAuthorityCrypto.sealWrapDeterministic(
+      ephemeralKey: eph,
+      nonce: nonce,
+      realmId: realmId,
+      accountId: accountId,
+      recipientDeviceId: recipientDeviceId,
+      recipientDkx: recipientDkx,
+      deviceEntryDigest: digest,
+      rootPkcs8: rootPkcs8,
+      ekPkcs8: ekPkcs8
+    )
+    return [
+      "epkBase64": sealed.epk.base64EncodedString(),
+      "nonceBase64": sealed.nonce.base64EncodedString(),
+      "ciphertextBase64": sealed.ciphertext.base64EncodedString(),
     ]
   }
 

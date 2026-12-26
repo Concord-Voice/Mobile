@@ -3,14 +3,18 @@ package com.concordvoice.crypto
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -48,6 +52,14 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
   private val attachmentExecutor = Executors.newSingleThreadExecutor()
   // Separate thread for session vault and ADR-0050 DPoP signing (never blocked by biometrics).
   private val sessionExecutor = Executors.newSingleThreadExecutor()
+  // Dedicated serial thread for Account-Key Authority verification & monotonic head storage.
+  private val authorityExecutor = Executors.newSingleThreadExecutor()
+  private val authorityStore =
+    ConcordAuthorityStore(
+      AndroidAuthorityVaultBacking(File(context.noBackupFilesDir, "concord-authority"), strongBox),
+    )
+  private val securityPrefs =
+    context.getSharedPreferences("com.concordvoice.security", Context.MODE_PRIVATE)
   private val identities =
     ConcordIdentityVault(File(context.noBackupFilesDir, "concord-identity"), strongBox, ::authenticate)
   private val sessions = ConcordSessionVault(File(context.noBackupFilesDir, "concord-session.bin"))
@@ -94,6 +106,7 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
     executor.shutdownNow()
     attachmentExecutor.shutdownNow()
     sessionExecutor.shutdownNow()
+    authorityExecutor.shutdownNow()
     service.store.releaseAll()
     super.invalidate()
   }
@@ -754,6 +767,268 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
       throw ConcordCryptoException(Failure.INTERACTIONNOTALLOWED)
     } catch (e: ExecutionException) {
       throw e.cause as? ConcordCryptoException ?: ConcordCryptoException(Failure.AUTHENTICATIONFAILED)
+    }
+  }
+
+  @ReactMethod
+  fun sha384Base64(dataBase64: String, promise: Promise) =
+    run(promise, authorityExecutor) { service.sha384Base64(dataBase64) }
+
+  @ReactMethod
+  fun sha512Base64(dataBase64: String, promise: Promise) =
+    run(promise, authorityExecutor) { service.sha512Base64(dataBase64) }
+
+  @ReactMethod
+  fun validateRsa4096EkSpki(spkiBase64: String, promise: Promise) =
+    run(promise, authorityExecutor) { service.validateRsa4096EkSpki(spkiBase64) }
+
+  @ReactMethod
+  fun p384TlsPin(pointBase64: String, promise: Promise) =
+    run(promise, authorityExecutor) { service.p384TlsPin(pointBase64) }
+
+  @ReactMethod
+  fun verifyP384Signature(pointBase64: String, messageBase64: String, signatureBase64: String, promise: Promise) =
+    run(promise, authorityExecutor) { service.verifyP384Signature(pointBase64, messageBase64, signatureBase64) }
+
+  @ReactMethod
+  fun verifyRsaPssSha256(spkiBase64: String, messageBase64: String, signatureBase64: String, promise: Promise) =
+    run(promise, authorityExecutor) { service.verifyRsaPssSha256(spkiBase64, messageBase64, signatureBase64) }
+
+  @ReactMethod
+  fun generateAuthorityDkxKeyPair(promise: Promise) =
+    run(promise, authorityExecutor) {
+      val map = service.generateAuthorityDkxKeyPair()
+      Arguments.createMap().apply {
+        putString("privateKeyHandle", map["privateKeyHandle"])
+        putString("publicKeyBase64", map["publicKeyBase64"])
+      }
+    }
+
+  @ReactMethod
+  fun openDeviceWrap(
+    dkxPrivateKeyHandle: String,
+    realmId: String,
+    accountId: String,
+    recipientDeviceId: String,
+    deviceEntryDigestBase64: String,
+    epkBase64: String,
+    nonceBase64: String,
+    ciphertextBase64: String,
+    expectRoot: Boolean,
+    expectedRootPointBase64: String?,
+    expectedEkSpkiBase64: String,
+    promise: Promise,
+  ) = run(promise, authorityExecutor) {
+    val map =
+      service.openDeviceWrap(
+        dkxPrivateKeyHandle,
+        realmId,
+        accountId,
+        recipientDeviceId,
+        deviceEntryDigestBase64,
+        epkBase64,
+        nonceBase64,
+        ciphertextBase64,
+        expectRoot,
+        expectedRootPointBase64,
+        expectedEkSpkiBase64,
+      )
+    Arguments.createMap().apply {
+      putString("ekPrivateKeyHandle", map["ekPrivateKeyHandle"])
+      val rh = map["rootPrivateKeyHandle"]
+      if (rh != null) putString("rootPrivateKeyHandle", rh) else putNull("rootPrivateKeyHandle")
+    }
+  }
+
+  @ReactMethod
+  fun sealDeviceWrap(
+    realmId: String,
+    accountId: String,
+    recipientDeviceId: String,
+    recipientDkxBase64: String,
+    deviceEntryDigestBase64: String,
+    ekPrivateKeyHandle: String,
+    rootPrivateKeyHandle: String?,
+    promise: Promise,
+  ) = run(promise, authorityExecutor) {
+    val map =
+      service.sealDeviceWrap(
+        realmId,
+        accountId,
+        recipientDeviceId,
+        recipientDkxBase64,
+        deviceEntryDigestBase64,
+        ekPrivateKeyHandle,
+        rootPrivateKeyHandle,
+      )
+    Arguments.createMap().apply {
+      putString("epkBase64", map["epkBase64"])
+      putString("nonceBase64", map["nonceBase64"])
+      putString("ciphertextBase64", map["ciphertextBase64"])
+    }
+  }
+
+  @ReactMethod
+  fun loadAuthorityHead(realmId: String, accountId: String, promise: Promise) =
+    run(promise, authorityExecutor) {
+      val head = authorityStore.loadHead(realmId, accountId) ?: return@run null
+      Arguments.createMap().apply {
+        putString("chainHeadBase64", head.chainHeadBase64)
+        if (head.deviceHeadBase64 != null) putString("deviceHeadBase64", head.deviceHeadBase64)
+        else putNull("deviceHeadBase64")
+        putBoolean("everEnrolled", head.everEnrolled)
+        putString("pinBase64", head.pinBase64)
+        putString("acceptedPinBase64", head.acceptedPinBase64)
+      }
+    }
+
+  @ReactMethod
+  fun saveAuthorityHead(
+    realmId: String,
+    accountId: String,
+    chainHeadBase64: String,
+    deviceHeadBase64: String?,
+    everEnrolled: Boolean,
+    pinBase64: String,
+    acceptedPinBase64: String,
+    promise: Promise,
+  ) = run(promise, authorityExecutor) {
+    authorityStore.saveHead(
+      realmId,
+      accountId,
+      chainHeadBase64,
+      deviceHeadBase64,
+      everEnrolled,
+      pinBase64,
+      acceptedPinBase64,
+    )
+    null
+  }
+
+  @ReactMethod
+  fun loadRealmHighWater(realmId: String, promise: Promise) =
+    run(promise, authorityExecutor) {
+      val hw = authorityStore.loadHighWater(realmId) ?: return@run null
+      Arguments.createMap().apply {
+        putDouble("gen", hw.gen.toDouble())
+        putDouble("serial", hw.serial.toDouble())
+        putDouble("minValid", hw.minValid.toDouble())
+      }
+    }
+
+  @ReactMethod
+  fun saveRealmHighWater(realmId: String, gen: Double, serial: Double, minValid: Double, promise: Promise) =
+    run(promise, authorityExecutor) {
+      val g = ConcordNonmediaV1.exactInt(gen) ?: fail(Failure.INVALIDINPUT)
+      val s = ConcordNonmediaV1.exactInt(serial) ?: fail(Failure.INVALIDINPUT)
+      val m = ConcordNonmediaV1.exactInt(minValid) ?: fail(Failure.INVALIDINPUT)
+      if (g < 0L || s < 0L || m < 0L) fail(Failure.INVALIDINPUT)
+      authorityStore.saveHighWater(realmId, g, s, m)
+      null
+    }
+
+  @ReactMethod
+  fun clearAllAuthorityState(promise: Promise) =
+    run(promise, authorityExecutor) {
+      authorityStore.clearAll()
+      null
+    }
+
+  @ReactMethod
+  fun getSecurityPrefs(promise: Promise) {
+    promise.resolve(
+      Arguments.createMap().apply {
+        putBoolean("appLockEnabled", securityPrefs.getBoolean("app_lock_enabled", false))
+        putInt("inactivityTimeoutSec", securityPrefs.getInt("inactivity_timeout_sec", 300))
+        putBoolean("privacyScreenEnabled", securityPrefs.getBoolean("privacy_screen_enabled", true))
+      },
+    )
+  }
+
+  @ReactMethod
+  fun setSecurityPrefs(
+    appLockEnabled: Boolean,
+    inactivityTimeoutSec: Double,
+    privacyScreenEnabled: Boolean,
+    promise: Promise,
+  ) {
+    val timeout = inactivityTimeoutSec.toInt()
+    if (!inactivityTimeoutSec.isFinite() || timeout.toDouble() != inactivityTimeoutSec || timeout < 0 || timeout > 86_400) {
+      promise.reject("E_CONCORD_CRYPTO_INVALIDINPUT", "Crypto operation failed")
+      return
+    }
+    securityPrefs.edit()
+      .putBoolean("app_lock_enabled", appLockEnabled)
+      .putInt("inactivity_timeout_sec", timeout)
+      .putBoolean("privacy_screen_enabled", privacyScreenEnabled)
+      .apply()
+    val activity = context.currentActivity
+    if (activity != null) {
+      UiThreadUtil.runOnUiThread {
+        if (privacyScreenEnabled) {
+          activity.window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE,
+          )
+        } else {
+          activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          activity.setRecentsScreenshotEnabled(!privacyScreenEnabled)
+        }
+      }
+    }
+    promise.resolve(null)
+  }
+
+  @ReactMethod
+  fun authenticateAppLock(reason: String, promise: Promise) {
+    val activity = context.currentActivity as? FragmentActivity
+    if (activity == null || activity.isFinishing || activity.supportFragmentManager.isStateSaved) {
+      promise.reject("E_CONCORD_CRYPTO_INTERACTIONNOTALLOWED", "Crypto operation failed")
+      return
+    }
+    val authenticators =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) BIOMETRIC_STRONG or DEVICE_CREDENTIAL
+      else BIOMETRIC_STRONG
+    val status = BiometricManager.from(context).canAuthenticate(authenticators)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && status != BiometricManager.BIOMETRIC_SUCCESS) {
+      promise.reject("E_CONCORD_CRYPTO_NOBIOMETRICS", "Crypto operation failed")
+      return
+    }
+    val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+    activity.runOnUiThread {
+      val callback =
+        object : BiometricPrompt.AuthenticationCallback() {
+          override fun onAuthenticationSucceeded(authResult: BiometricPrompt.AuthenticationResult) {
+            if (settled.compareAndSet(false, true)) promise.resolve(null)
+          }
+
+          override fun onAuthenticationError(code: Int, message: CharSequence) {
+            if (!settled.compareAndSet(false, true)) return
+            val cancelled =
+              code == BiometricPrompt.ERROR_USER_CANCELED ||
+                code == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                code == BiometricPrompt.ERROR_CANCELED
+            val errCode = if (cancelled) "USERCANCELLED" else "AUTHENTICATIONFAILED"
+            promise.reject("E_CONCORD_CRYPTO_$errCode", "Crypto operation failed")
+          }
+        }
+      val builder = BiometricPrompt.PromptInfo.Builder().setTitle(reason)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        builder.setAllowedAuthenticators(authenticators)
+      } else {
+        @Suppress("DEPRECATION")
+        builder.setDeviceCredentialAllowed(true)
+      }
+      try {
+        BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), callback)
+          .authenticate(builder.build())
+      } catch (_: Exception) {
+        if (settled.compareAndSet(false, true)) {
+          promise.reject("E_CONCORD_CRYPTO_INTERACTIONNOTALLOWED", "Crypto operation failed")
+        }
+      }
     }
   }
 

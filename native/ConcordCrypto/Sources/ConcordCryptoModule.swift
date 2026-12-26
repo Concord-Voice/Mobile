@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import QuickLook
 import React
 
@@ -15,6 +16,15 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
   private let attachmentQueue = DispatchQueue(label: "com.concordvoice.mobile.attachments")
   // Session persistence & ADR-0050 DPoP signing never stall behind biometrics or Argon2id.
   private let sessionQueue = DispatchQueue(label: "com.concordvoice.mobile.session")
+  // Account-Key Authority crypto & head persistence serialized independently.
+  private let authorityQueue = DispatchQueue(label: "com.concordvoice.mobile.authority")
+  private let authorityStore = ConcordAuthorityStore()
+  private let securityPrefs = UserDefaults.standard
+  private static let appLockKey = "com.concordvoice.security.appLockEnabled"
+  private static let inactivityKey = "com.concordvoice.security.inactivityTimeoutSec"
+  private static let privacyScreenKey = "com.concordvoice.security.privacyScreenEnabled"
+  private static let privacyChangedNotification = Notification.Name(
+    "ConcordPrivacyScreenPreferenceChanged")
   // The previewer on screen and its data source, kept alive while it shows; main queue only.
   private weak var shown: QLPreviewController?
   private var preview: AttachmentPreview?
@@ -734,6 +744,270 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
   ) {
     resolve(UUID().uuidString.lowercased())
+  }
+
+  // MARK: - Account-Key Authority v1 (ADR-0045)
+
+  @objc func sha384Base64(
+    _ dataBase64: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) { try self.service.sha384Base64(dataBase64) }
+  }
+
+  @objc func sha512Base64(
+    _ dataBase64: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) { try self.service.sha512Base64(dataBase64) }
+  }
+
+  @objc func validateRsa4096EkSpki(
+    _ spkiBase64: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) { try self.service.validateRsa4096EkSpki(spkiBase64) }
+  }
+
+  @objc func p384TlsPin(
+    _ pointBase64: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) { try self.service.p384TlsPin(pointBase64) }
+  }
+
+  @objc func verifyP384Signature(
+    _ pointBase64: String, messageBase64: String, signatureBase64: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) {
+      try self.service.verifyP384Signature(
+        pointBase64: pointBase64, messageBase64: messageBase64, signatureBase64: signatureBase64)
+    }
+  }
+
+  @objc func verifyRsaPssSha256(
+    _ spkiBase64: String, messageBase64: String, signatureBase64: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) {
+      try self.service.verifyRsaPssSha256(
+        spkiBase64: spkiBase64, messageBase64: messageBase64, signatureBase64: signatureBase64)
+    }
+  }
+
+  @objc func generateAuthorityDkxKeyPair(
+    _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) { self.service.generateAuthorityDkxKeyPair() }
+  }
+
+  @objc func openDeviceWrap(
+    _ dkxPrivateKeyHandle: String,
+    realmId: String,
+    accountId: String,
+    recipientDeviceId: String,
+    deviceEntryDigestBase64: String,
+    epkBase64: String,
+    nonceBase64: String,
+    ciphertextBase64: String,
+    expectRoot: Bool,
+    expectedRootPointBase64: String?,
+    expectedEkSpkiBase64: String,
+    resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) {
+      try self.service.openDeviceWrap(
+        dkxPrivateKeyHandle: dkxPrivateKeyHandle,
+        realmId: realmId,
+        accountId: accountId,
+        recipientDeviceId: recipientDeviceId,
+        deviceEntryDigestBase64: deviceEntryDigestBase64,
+        epkBase64: epkBase64,
+        nonceBase64: nonceBase64,
+        ciphertextBase64: ciphertextBase64,
+        expectRoot: expectRoot,
+        expectedRootPointBase64: expectedRootPointBase64,
+        expectedEkSpkiBase64: expectedEkSpkiBase64
+      )
+    }
+  }
+
+  @objc func sealDeviceWrap(
+    _ realmId: String,
+    accountId: String,
+    recipientDeviceId: String,
+    recipientDkxBase64: String,
+    deviceEntryDigestBase64: String,
+    ekPrivateKeyHandle: String,
+    rootPrivateKeyHandle: String?,
+    resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) {
+      try self.service.sealDeviceWrap(
+        realmId: realmId,
+        accountId: accountId,
+        recipientDeviceId: recipientDeviceId,
+        recipientDkxBase64: recipientDkxBase64,
+        deviceEntryDigestBase64: deviceEntryDigestBase64,
+        ekPrivateKeyHandle: ekPrivateKeyHandle,
+        rootPrivateKeyHandle: rootPrivateKeyHandle
+      )
+    }
+  }
+
+  @objc func loadAuthorityHead(
+    _ realmId: String, accountId: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) {
+      guard let head = try self.authorityStore.loadHead(realmId: realmId, accountId: accountId) else {
+        return NSNull()
+      }
+      return [
+        "chainHeadBase64": head.chainHeadBase64,
+        "deviceHeadBase64": head.deviceHeadBase64.map { $0 as Any } ?? NSNull(),
+        "everEnrolled": head.everEnrolled,
+        "pinBase64": head.pinBase64,
+        "acceptedPinBase64": head.acceptedPinBase64,
+      ] as [String: Any]
+    }
+  }
+
+  @objc func saveAuthorityHead(
+    _ realmId: String,
+    accountId: String,
+    chainHeadBase64: String,
+    deviceHeadBase64: String?,
+    everEnrolled: Bool,
+    pinBase64: String,
+    acceptedPinBase64: String,
+    resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) {
+      try self.authorityStore.saveHead(
+        realmId: realmId,
+        accountId: accountId,
+        chainHeadBase64: chainHeadBase64,
+        deviceHeadBase64: deviceHeadBase64,
+        everEnrolled: everEnrolled,
+        pinBase64: pinBase64,
+        acceptedPinBase64: acceptedPinBase64
+      )
+      return NSNull()
+    }
+  }
+
+  @objc func loadRealmHighWater(
+    _ realmId: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) {
+      guard let hw = try self.authorityStore.loadHighWater(realmId: realmId) else {
+        return NSNull()
+      }
+      return [
+        "gen": NSNumber(value: hw.gen),
+        "serial": NSNumber(value: hw.serial),
+        "minValid": NSNumber(value: hw.minValid),
+      ] as [String: Any]
+    }
+  }
+
+  @objc func saveRealmHighWater(
+    _ realmId: String, gen: Double, serial: Double, minValid: Double,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) {
+      guard let g = Int64(exactly: gen), let s = Int64(exactly: serial), let m = Int64(exactly: minValid),
+        g >= 0, s >= 0, m >= 0
+      else {
+        throw ConcordCryptoError.invalidInput
+      }
+      try self.authorityStore.saveHighWater(realmId: realmId, gen: g, serial: s, minValid: m)
+      return NSNull()
+    }
+  }
+
+  @objc func clearAllAuthorityState(
+    _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) {
+      try self.authorityStore.clearAll()
+      return NSNull()
+    }
+  }
+
+  // MARK: - Native App-Lock & Privacy Screen Prefs
+
+  @objc func getSecurityPrefs(
+    _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    let appLockEnabled = securityPrefs.bool(forKey: Self.appLockKey)
+    let timeout =
+      securityPrefs.object(forKey: Self.inactivityKey) == nil
+      ? 300
+      : securityPrefs.integer(forKey: Self.inactivityKey)
+    let privacyEnabled =
+      securityPrefs.object(forKey: Self.privacyScreenKey) == nil
+      ? true
+      : securityPrefs.bool(forKey: Self.privacyScreenKey)
+    resolve([
+      "appLockEnabled": appLockEnabled,
+      "inactivityTimeoutSec": timeout,
+      "privacyScreenEnabled": privacyEnabled,
+    ] as [String: Any])
+  }
+
+  @objc func setSecurityPrefs(
+    _ appLockEnabled: Bool, inactivityTimeoutSec: Double, privacyScreenEnabled: Bool,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    guard let timeout = Int(exactly: inactivityTimeoutSec), timeout >= 0, timeout <= 86_400 else {
+      reject("E_CONCORD_CRYPTO_INVALIDINPUT", "Crypto operation failed", nil)
+      return
+    }
+    securityPrefs.set(appLockEnabled, forKey: Self.appLockKey)
+    securityPrefs.set(timeout, forKey: Self.inactivityKey)
+    securityPrefs.set(privacyScreenEnabled, forKey: Self.privacyScreenKey)
+    DispatchQueue.main.async {
+      NotificationCenter.default.post(name: Self.privacyChangedNotification, object: nil)
+    }
+    resolve(NSNull())
+  }
+
+  @objc func authenticateAppLock(
+    _ reason: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    let context = LAContext()
+    var canEvalError: NSError?
+    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &canEvalError) else {
+      reject("E_CONCORD_CRYPTO_NOBIOMETRICS", "Crypto operation failed", nil)
+      return
+    }
+    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, error in
+      if ok {
+        resolve(NSNull())
+        return
+      }
+      if let laErr = error as? LAError {
+        switch laErr.code {
+        case .userCancel, .appCancel, .systemCancel:
+          reject("E_CONCORD_CRYPTO_USERCANCELLED", "Crypto operation failed", nil)
+          return
+        case .passcodeNotSet, .biometryNotEnrolled, .biometryNotAvailable:
+          reject("E_CONCORD_CRYPTO_NOBIOMETRICS", "Crypto operation failed", nil)
+          return
+        default:
+          break
+        }
+      }
+      reject("E_CONCORD_CRYPTO_AUTHENTICATIONFAILED", "Crypto operation failed", nil)
+    }
   }
 }
 
