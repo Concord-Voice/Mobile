@@ -207,19 +207,19 @@ export function GroupInfoSheet({
           displayName: f.displayName,
         }));
 
-  const runAction = async (work: () => Promise<unknown>) => {
+  const runAction = (work: () => Promise<unknown>): void => {
     if (busy) {
       return;
     }
     setBusy(true);
     setError(null);
-    try {
-      await work();
-    } catch (err) {
-      setError(describeError(err));
-    } finally {
-      setBusy(false);
-    }
+    work()
+      .catch(err => {
+        setError(describeError(err));
+      })
+      .finally(() => {
+        setBusy(false);
+      });
   };
 
   const confirmLeave = () => {

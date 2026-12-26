@@ -403,24 +403,24 @@ export function FriendsView({
     };
   }, [api, query, subTab]);
 
-  const runAction = async (work: () => Promise<void>) => {
+  const runAction = (work: () => Promise<void>): void => {
     if (busy) {
       return;
     }
     setBusy(true);
     setError(null);
     setStatusNote(null);
-    try {
-      await work();
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(describeError(err));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setBusy(false);
-      }
-    }
+    work()
+      .catch(err => {
+        if (mountedRef.current) {
+          setError(describeError(err));
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          setBusy(false);
+        }
+      });
   };
 
   const unblockedFriends = friends.filter(f => !blockedUserIds.has(f.userId));

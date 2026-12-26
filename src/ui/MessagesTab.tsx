@@ -82,6 +82,7 @@ function ConversationListPane({
   hasFilter,
   selfId,
   serverBase,
+  previewTick,
   getPeerStatus,
   onOpen,
   onHide,
@@ -91,6 +92,7 @@ function ConversationListPane({
   hasFilter: boolean;
   selfId: string | null;
   serverBase?: string;
+  previewTick: number;
   getPeerStatus: (conv: DMConversation) => PresenceStatus | undefined;
   onOpen: (conv: DMConversation) => void;
   onHide: (convId: string) => void;
@@ -111,6 +113,7 @@ function ConversationListPane({
   return (
     <FlatList
       data={conversations}
+      extraData={previewTick}
       keyExtractor={c => c.id}
       renderItem={({ item }) => {
         const title = resolveConversationTitle(item, selfId);
@@ -194,7 +197,7 @@ export function MessagesTab({
   const [error, setError] = useState<string | null>(null);
   const [newDmOpen, setNewDmOpen] = useState(false);
   const [newGroupOpen, setNewGroupOpen] = useState(false);
-  const [, setPreviewTick] = useState(0);
+  const [previewTick, setPreviewTick] = useState(0);
   const mountedRef = useRef(true);
 
   const selfId = stage.kind === 'signed_in' ? stage.userId : null;
@@ -414,6 +417,7 @@ export function MessagesTab({
             </Text>
           ) : null}
           <ConversationListPane
+            previewTick={previewTick}
             conversations={visible}
             loading={loading}
             hasFilter={q.length > 0}
