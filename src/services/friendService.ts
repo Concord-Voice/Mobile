@@ -18,20 +18,27 @@ function isLifecycleCurrent(gen: number): boolean {
   return gen === friendLifecycleGeneration;
 }
 
+const MAX_HYDRATE_ATTEMPTS = 2;
+
 export async function hydrateFriends(api: ConcordApi): Promise<void> {
   const gen = friendLifecycleGeneration;
-  const startMutationVersion = useFriendStore.getState().mutationVersion;
-  const [friends, requests] = await Promise.all([
-    api.listFriends(),
-    api.listFriendRequests(),
-  ]);
-  const store = useFriendStore.getState();
-  if (!isLifecycleCurrent(gen) || store.mutationVersion !== startMutationVersion) {
-    return;
+  for (let attempt = 0; attempt < MAX_HYDRATE_ATTEMPTS; attempt += 1) {
+    const startMutationVersion = useFriendStore.getState().mutationVersion;
+    const [friends, requests] = await Promise.all([
+      api.listFriends(),
+      api.listFriendRequests(),
+    ]);
+    const store = useFriendStore.getState();
+    if (!isLifecycleCurrent(gen)) {
+      return;
+    }
+    if (store.mutationVersion === startMutationVersion) {
+      store.setFriends(friends);
+      store.setIncomingRequests(requests.incoming);
+      store.setOutgoingRequests(requests.outgoing);
+      return;
+    }
   }
-  store.setFriends(friends);
-  store.setIncomingRequests(requests.incoming);
-  store.setOutgoingRequests(requests.outgoing);
 }
 
 export function searchUsers(

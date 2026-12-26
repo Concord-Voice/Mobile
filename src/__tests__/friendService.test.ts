@@ -180,16 +180,21 @@ describe('friendService', () => {
     expect(useFriendStore.getState().friends).toHaveLength(0);
   });
 
-  it('drops stale hydrateFriends snapshot when an intervening realtime mutation occurred', async () => {
-    let resolveFriends: ((v: unknown) => void) | undefined;
-    const api = mockApi({
-      listFriends: jest.fn().mockImplementation(
+  it('retries hydrateFriends once when an intervening realtime mutation invalidates the snapshot', async () => {
+    let resolveFirst: ((v: unknown) => void) | undefined;
+    const listFriends = jest
+      .fn()
+      .mockImplementationOnce(
         () =>
           new Promise(resolve => {
-            resolveFriends = resolve;
+            resolveFirst = resolve;
           }),
-      ),
-    });
+      )
+      .mockResolvedValueOnce([
+        { userId: 'u-live', username: 'zoe', status: 'offline' },
+        { userId: 'u-existing', username: 'alice', status: 'offline' },
+      ]);
+    const api = mockApi({ listFriends });
 
     const p = hydrateFriends(api);
     useFriendStore.getState().upsertFriend({
@@ -197,11 +202,13 @@ describe('friendService', () => {
       username: 'zoe',
       status: 'online',
     });
-    resolveFriends?.([{ userId: 'u-old', username: 'alice', status: 'offline' }]);
+    resolveFirst?.([{ userId: 'u-old', username: 'stale', status: 'offline' }]);
     await p;
 
+    expect(listFriends).toHaveBeenCalledTimes(2);
     expect(useFriendStore.getState().friends.map(f => f.userId)).toEqual([
       'u-live',
+      'u-existing',
     ]);
   });
 });

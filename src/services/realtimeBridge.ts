@@ -465,6 +465,20 @@ export function attachRealtimeBridge(
       }
     }),
     ws.on('dm_message', event => handleDmMessage(event, api)),
+    ws.on('dm_message_update', event => {
+      const convId = event.data.conversation_id;
+      dmPreviewCache.forget(convId);
+      if (isActive()) {
+        refreshConversation(api, convId).catch(() => {});
+      }
+    }),
+    ws.on('dm_message_delete', event => {
+      const convId = event.data.conversation_id;
+      dmPreviewCache.forget(convId);
+      if (isActive()) {
+        refreshConversation(api, convId).catch(() => {});
+      }
+    }),
     ws.on('dm_unread_notify', handleDmUnreadNotify),
     ws.on('key_needed', () => {
       e2eeService.processPendingKeyRequests().catch(() => {});

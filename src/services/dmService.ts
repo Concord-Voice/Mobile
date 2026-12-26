@@ -402,7 +402,14 @@ export async function addGroupMember(
     const participantIds = conversation.participants.map(p => p.userId);
     // Rotation guard survives invalidateChannelKey from concurrent key_revocation WS frames.
     const guard = e2eeService.createChannelRotationGuard(conversationId);
-    await e2eeService.rotateDMKey(conversationId, participantIds, guard);
+    const res = await e2eeService.rotateDMKey(
+      conversationId,
+      participantIds,
+      guard,
+    );
+    if (!res.ok) {
+      throw new ApiError(res.status, 'KEY_ROTATION_FAILED');
+    }
     return conversation;
   });
 }
@@ -452,12 +459,15 @@ export async function removeGroupMember(
       const guard = e2eeService.createChannelRotationGuard(conversationId);
       const expectedNext =
         currentVersion !== undefined ? currentVersion + 1 : undefined;
-      await e2eeService.rotateDMKey(
+      const res = await e2eeService.rotateDMKey(
         conversationId,
         remainingIds,
         guard,
         expectedNext,
       );
+      if (!res.ok) {
+        throw new ApiError(res.status, 'KEY_ROTATION_FAILED');
+      }
     }
   });
 }

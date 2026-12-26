@@ -251,6 +251,16 @@ describe('dmService', () => {
       ['self', 'peer-1', 'peer-2'],
       expect.any(Object),
     );
+
+    rotateSpy.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      retryAfter: null,
+      data: {},
+    });
+    await expect(addGroupMember(api, 'conv-1', 'peer-2')).rejects.toThrow(
+      ApiError,
+    );
   });
 
   it('removeGroupMember captures pre-DELETE version and passes expectedNextVersion', async () => {
