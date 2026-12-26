@@ -1,0 +1,119 @@
+/**
+ * Friends & user search orchestration service backed by verified REST routes.
+ *
+ * Contract notes:
+ * - No DELETE /friends/request/:id route exists (outgoing requests are read-only).
+ * - No GET /friends/blocked or unblock route exists (blocks are tracked in-session).
+ */
+import type { ConcordApi, UserSearchHit } from '../core/ConcordApi';
+import { useFriendStore } from '../stores/friendStore';
+
+let friendLifecycleGeneration = 0;
+
+export function resetFriendServiceState(): void {
+  friendLifecycleGeneration += 1;
+}
+
+function isLifecycleCurrent(gen: number): boolean {
+  return gen === friendLifecycleGeneration;
+}
+
+export async function hydrateFriends(api: ConcordApi): Promise<void> {
+  const gen = friendLifecycleGeneration;
+  const [friends, requests] = await Promise.all([
+    api.listFriends(),
+    api.listFriendRequests(),
+  ]);
+  if (!isLifecycleCurrent(gen)) {
+    return;
+  }
+  const store = useFriendStore.getState();
+  store.setFriends(friends);
+  store.setIncomingRequests(requests.incoming);
+  store.setOutgoingRequests(requests.outgoing);
+}
+
+export function searchUsers(
+  api: ConcordApi,
+  query: string,
+): Promise<UserSearchHit[]> {
+  return api.searchUsers(query);
+}
+
+export async function sendFriendRequest(
+  api: ConcordApi,
+  target: { username: string } | { userId: string },
+): Promise<{ status: string }> {
+  const gen = friendLifecycleGeneration;
+  const res = await api.sendFriendRequest(target);
+  if (!isLifecycleCurrent(gen)) {
+    return { status: res.status };
+  }
+  if (res.status === 'accepted') {
+    await hydrateFriends(api).catch(() => {});
+    return { status: res.status };
+  }
+  if (res.id) {
+    const toUsername =
+      'username' in target ? target.username.trim() : undefined;
+    const toUserId = 'userId' in target ? target.userId : undefined;
+    useFriendStore.getState().addOutgoingRequest({
+      id: res.id,
+      fromUserId: api.userId,
+      fromUsername: '',
+      toUserId,
+      toUsername,
+      createdAt: res.createdAt,
+    });
+  }
+  return { status: res.status };
+}
+
+export async function acceptFriendRequest(
+  api: ConcordApi,
+  requestId: string,
+): Promise<void> {
+  const gen = friendLifecycleGeneration;
+  await api.respondFriendRequest(requestId, 'accept');
+  if (!isLifecycleCurrent(gen)) {
+    return;
+  }
+  useFriendStore.getState().removeIncomingRequest(requestId);
+  await hydrateFriends(api).catch(() => {});
+}
+
+export async function declineFriendRequest(
+  api: ConcordApi,
+  requestId: string,
+): Promise<void> {
+  const gen = friendLifecycleGeneration;
+  await api.respondFriendRequest(requestId, 'decline');
+  if (!isLifecycleCurrent(gen)) {
+    return;
+  }
+  useFriendStore.getState().removeIncomingRequest(requestId);
+}
+
+export async function removeFriend(
+  api: ConcordApi,
+  userId: string,
+): Promise<void> {
+  const gen = friendLifecycleGeneration;
+  await api.removeFriend(userId);
+  if (!isLifecycleCurrent(gen)) {
+    return;
+  }
+  useFriendStore.getState().removeFriend(userId);
+}
+
+export async function blockUser(
+  api: ConcordApi,
+  userId: string,
+): Promise<void> {
+  const gen = friendLifecycleGeneration;
+  await api.blockUser(userId);
+  if (!isLifecycleCurrent(gen)) {
+    return;
+  }
+  useFriendStore.getState().blockUser(userId);
+}

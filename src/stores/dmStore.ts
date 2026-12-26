@@ -65,10 +65,26 @@ export interface DMState {
     conversationId: string,
     updates: Partial<Omit<DMConversation, 'id'>>,
   ): void;
+  updateParticipantProfile(
+    userId: string,
+    updates: Partial<Omit<DMParticipant, 'userId'>>,
+  ): void;
+  updateLastMessage(
+    conversationId: string,
+    lastMessage: DMLastMessage,
+  ): void;
+  incrementUnread(conversationId: string): void;
+  clearUnread(conversationId: string): void;
   setActiveConversation(conversationId: string | null): void;
-  /** Non-terminal hide: clears cached view messages but retains membership. */
+  /**
+   * Non-terminal hide: clears cached view messages and removes from list
+   * while callers must call `invalidateChannelKey` (never `revokeChannelAccess`).
+   */
   hideConversation(conversationId: string): void;
-  /** Terminal leave/kick/delete: removes conversation and clears cached messages. */
+  /**
+   * Terminal leave/kick/delete: removes conversation and clears cached messages.
+   * Callers must pair with `revokeChannelAccess`.
+   */
   purgeConversation(conversationId: string): void;
   reset(): void;
 }
@@ -78,6 +94,21 @@ function initialState() {
     conversations: [] as DMConversation[],
     activeConversationId: null as string | null,
   };
+}
+
+function removeFromView(
+  get: () => DMState,
+  set: (partial: Partial<DMState>) => void,
+  conversationId: string,
+): void {
+  useChatStore.getState().clearMessages(conversationId);
+  set({
+    conversations: get().conversations.filter(c => c.id !== conversationId),
+    activeConversationId:
+      get().activeConversationId === conversationId
+        ? null
+        : get().activeConversationId,
+  });
 }
 
 export const useDMStore = create<DMState>((set, get) => ({
@@ -100,23 +131,86 @@ export const useDMStore = create<DMState>((set, get) => ({
     set({ conversations: sortByActivity(next) });
   },
 
+  updateParticipantProfile(userId, updates) {
+    const current = get().conversations;
+    let changed = false;
+    const next = current.map(conv => {
+      let convChanged = false;
+      const participants = conv.participants.map(p => {
+        if (p.userId !== userId) return p;
+        convChanged = true;
+        return { ...p, ...updates };
+      });
+      if (!convChanged) return conv;
+      changed = true;
+      return { ...conv, participants };
+    });
+    if (changed) {
+      set({ conversations: next });
+    }
+  },
+
+  updateLastMessage(conversationId, lastMessage) {
+    const current = get().conversations;
+    let changed = false;
+    const next = current.map(conv => {
+      if (conv.id !== conversationId) return conv;
+      changed = true;
+      const existing = conv.lastMessage;
+      const preservedKeyVersion =
+        lastMessage.keyVersion === undefined &&
+        existing !== null &&
+        existing.content === lastMessage.content &&
+        existing.keyVersion !== undefined
+          ? existing.keyVersion
+          : lastMessage.keyVersion;
+      const merged: DMLastMessage =
+        preservedKeyVersion !== undefined
+          ? { ...lastMessage, keyVersion: preservedKeyVersion }
+          : { ...lastMessage };
+      return { ...conv, lastMessage: merged };
+    });
+    if (changed) {
+      set({ conversations: sortByActivity(next) });
+    }
+  },
+
+  incrementUnread(conversationId) {
+    const current = get().conversations;
+    let changed = false;
+    const next = current.map(conv => {
+      if (conv.id !== conversationId) return conv;
+      changed = true;
+      return { ...conv, unreadCount: conv.unreadCount + 1 };
+    });
+    if (changed) {
+      set({ conversations: next });
+    }
+  },
+
+  clearUnread(conversationId) {
+    const current = get().conversations;
+    let changed = false;
+    const next = current.map(conv => {
+      if (conv.id !== conversationId || conv.unreadCount === 0) return conv;
+      changed = true;
+      return { ...conv, unreadCount: 0 };
+    });
+    if (changed) {
+      set({ conversations: next });
+    }
+  },
+
   setActiveConversation(conversationId) {
     set({ activeConversationId: conversationId });
   },
 
   hideConversation(conversationId) {
-    get().purgeConversation(conversationId);
+    removeFromView(get, set, conversationId);
   },
 
   purgeConversation(conversationId) {
-    useChatStore.getState().clearMessages(conversationId);
-    set({
-      conversations: get().conversations.filter(c => c.id !== conversationId),
-      activeConversationId:
-        get().activeConversationId === conversationId
-          ? null
-          : get().activeConversationId,
-    });
+    removeFromView(get, set, conversationId);
   },
 
   reset() {

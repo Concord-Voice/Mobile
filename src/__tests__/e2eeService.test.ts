@@ -433,4 +433,59 @@ describe('E2EEService', () => {
       expect((err as E2EEKeyUnavailableError).code).toBe('NOT_MEMBER');
     }
   });
+
+  it('rotateDMKey honors explicit expectedNextVersion and recovers from REVOKED_EPOCH successorEpoch', async () => {
+    const api = makeApi(async (method, path) => {
+      if (method === 'GET' && path.startsWith('/users/')) {
+        return makeRes(200, { public_key: 'pk', key_version: 1 });
+      }
+      if (method === 'GET' && path.startsWith('/e2ee/keys/dm-rev')) {
+        return makeRes(410, { code: 'REVOKED_EPOCH', successor_epoch: 5 });
+      }
+      return makeRes(200, {});
+    });
+    const svc = new E2EEService();
+    svc.initialize(api, ID_HANDLE, PREFS_HANDLE);
+
+    await svc.rotateDMKey('dm-exp', ['u1'], undefined, 7);
+    expect(api.e2eeRawRequest).toHaveBeenCalledWith(
+      'POST',
+      '/dm/conversations/dm-exp/rotate-key',
+      expect.objectContaining({ key_version: 7 }),
+    );
+
+    await svc.rotateDMKey('dm-rev', ['u1']);
+    expect(api.e2eeRawRequest).toHaveBeenCalledWith(
+      'POST',
+      '/dm/conversations/dm-rev/rotate-key',
+      expect.objectContaining({ key_version: 5 }),
+    );
+  });
+
+  it('claimDMSuccessorEpoch handles claimed, 409 already_claimed, invalid epoch, and errors', async () => {
+    let postStatus = 200;
+    const api = makeApi(async (method, path) => {
+      if (method === 'GET' && path.startsWith('/users/')) {
+        return makeRes(200, { public_key: 'pk', key_version: 2 });
+      }
+      return makeRes(postStatus, {});
+    });
+    const svc = new E2EEService();
+    svc.initialize(api, ID_HANDLE, PREFS_HANDLE);
+
+    await expect(svc.claimDMSuccessorEpoch('dm-1', ['u1'], 1)).rejects.toBeInstanceOf(
+      DMRotationError,
+    );
+    expect(await svc.claimDMSuccessorEpoch('dm-1', ['u1'], 3)).toBe('claimed');
+
+    postStatus = 409;
+    expect(await svc.claimDMSuccessorEpoch('dm-1', ['u1'], 3)).toBe(
+      'already_claimed',
+    );
+
+    postStatus = 500;
+    await expect(svc.claimDMSuccessorEpoch('dm-1', ['u1'], 3)).rejects.toBeInstanceOf(
+      DMRotationError,
+    );
+  });
 });

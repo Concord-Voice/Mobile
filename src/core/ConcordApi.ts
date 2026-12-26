@@ -6,12 +6,178 @@
 
 import { INVALID_KEY, type Attester } from '../ConcordAttest';
 import { type KeyHandle, nativeErrorCode } from '../ConcordCrypto';
+import type {
+  DMConversation,
+  DMLastMessage,
+  DMParticipant,
+} from '../stores/dmStore';
+import type { Friend, FriendRequest } from '../stores/friendStore';
 import {
   type CurrentUserProfile,
   sanitizeProfileImageUrl,
 } from '../stores/profileStore';
-import type { ServerWithRole } from '../types/server';
+import type { ServerTag, ServerWithRole } from '../types/server';
 import { WsReconnectGate } from './wsEventBudget';
+
+export type UserSearchHit = {
+  id: string;
+  username: string;
+  displayName?: string;
+  avatarUrl?: string;
+};
+
+export type FriendRequestsSnapshot = {
+  incoming: FriendRequest[];
+  outgoing: FriendRequest[];
+};
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function optionalKeyVersion(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 1) {
+    return value;
+  }
+  return undefined;
+}
+
+function parseParticipantRole(value: unknown): 'admin' | 'member' | undefined {
+  if (value === 'admin' || value === 'member') return value;
+  return undefined;
+}
+
+function parseDmParticipant(
+  raw: unknown,
+  origin: string,
+): DMParticipant | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  const userId = optionalString(r.user_id) ?? optionalString(r.id);
+  if (!userId) return null;
+  return {
+    userId,
+    username: typeof r.username === 'string' ? r.username : '',
+    displayName: optionalString(r.display_name),
+    avatarUrl: sanitizeProfileImageUrl(optionalString(r.avatar_url), origin),
+    colorScheme: optionalString(r.color_scheme),
+    serverTag: (r.server_tag as ServerTag | null | undefined) ?? undefined,
+    status: optionalString(r.status),
+    role: parseParticipantRole(r.role),
+  };
+}
+
+function parseDmLastMessage(raw: unknown): DMLastMessage | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  if (typeof r.content !== 'string' || typeof r.created_at !== 'string') {
+    return null;
+  }
+  return {
+    content: r.content,
+    userId: typeof r.user_id === 'string' ? r.user_id : '',
+    username: optionalString(r.username),
+    createdAt: r.created_at,
+    keyVersion: optionalKeyVersion(r.key_version),
+    type: optionalString(r.type),
+    callEventPayload: r.call_event_payload as DMLastMessage['callEventPayload'],
+    attachmentType: optionalString(r.attachment_type),
+    attachmentMime: optionalString(r.attachment_mime),
+  };
+}
+
+/** Maps a control-plane ConversationDTO (REST or WS) into DMConversation. */
+export function parseDmConversation(
+  raw: unknown,
+  origin: string,
+): DMConversation {
+  const r = record(raw);
+  const rawParticipants = Array.isArray(r.participants) ? r.participants : [];
+  const participants: DMParticipant[] = [];
+  for (const item of rawParticipants) {
+    const parsed = parseDmParticipant(item, origin);
+    if (parsed) participants.push(parsed);
+  }
+  const unreadCount =
+    typeof r.unread_count === 'number' && Number.isSafeInteger(r.unread_count)
+      ? Math.max(0, r.unread_count)
+      : 0;
+  return {
+    id: text(r.id),
+    isGroup: r.is_group === true,
+    isPersonal: r.is_personal === true,
+    name: typeof r.name === 'string' && r.name.length > 0 ? r.name : null,
+    iconUrl: sanitizeProfileImageUrl(optionalString(r.icon_url), origin),
+    createdBy: optionalString(r.created_by),
+    participants,
+    lastMessage: parseDmLastMessage(r.last_message),
+    unreadCount,
+    createdAt: typeof r.created_at === 'string' ? r.created_at : '',
+  };
+}
+
+function parseFriendRow(raw: unknown, origin: string): Friend | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  const userId = optionalString(r.user_id);
+  const username = optionalString(r.username);
+  if (!userId || !username) return null;
+  return {
+    id: optionalString(r.id),
+    userId,
+    username,
+    displayName: optionalString(r.display_name),
+    avatarUrl: sanitizeProfileImageUrl(optionalString(r.avatar_url), origin),
+    colorScheme: optionalString(r.color_scheme),
+    serverTag: (r.server_tag as ServerTag | null | undefined) ?? undefined,
+    createdAt: optionalString(r.created_at),
+    status: 'offline',
+  };
+}
+
+function parseFriendRequestRow(
+  raw: unknown,
+  origin: string,
+): { direction: 'sent' | 'received'; request: FriendRequest } | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  const id = optionalString(r.id);
+  const fromUserId = optionalString(r.from_user_id);
+  const fromUsername = optionalString(r.from_username);
+  if (!id || !fromUserId || !fromUsername) return null;
+  const direction = r.direction === 'sent' ? 'sent' : 'received';
+  return {
+    direction,
+    request: {
+      id,
+      fromUserId,
+      fromUsername,
+      fromDisplayName: optionalString(r.from_display_name),
+      fromAvatarUrl: sanitizeProfileImageUrl(
+        optionalString(r.from_avatar_url),
+        origin,
+      ),
+      fromServerTag:
+        (r.from_server_tag as ServerTag | null | undefined) ?? undefined,
+      toUserId: optionalString(r.to_user_id),
+      toUsername: optionalString(r.to_username),
+      toDisplayName: optionalString(r.to_display_name),
+      toAvatarUrl: sanitizeProfileImageUrl(
+        optionalString(r.to_avatar_url),
+        origin,
+      ),
+      createdAt: typeof r.created_at === 'string' ? r.created_at : '',
+    },
+  };
+}
 
 export type Fetch = typeof fetch;
 
@@ -128,6 +294,13 @@ const GIF_SLUG = /^[A-Za-z0-9-]{1,100}$/;
 /** A server-issued id, as it may appear in a request path. */
 const UUID =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+function assertUuid(value: string, label: string): string {
+  if (!UUID.test(value)) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return value;
+}
 
 /** File details the server sends beside a message. The file itself stays encrypted. */
 export type Attachment = {
@@ -1362,6 +1535,232 @@ export class ConcordApi {
         lastActivity: text(last ? last.created_at : c.created_at),
       };
     });
+  }
+
+  /** Rich DM conversation list for dmStore, preserving key_version and roles. */
+  async listDmConversations(): Promise<DMConversation[]> {
+    const result = await this.call('GET', '/dm/conversations');
+    const list = Array.isArray(result.conversations) ? result.conversations : [];
+    return list.map(item => parseDmConversation(item, this.origin));
+  }
+
+  async getDmConversation(conversationId: string): Promise<DMConversation> {
+    const id = assertUuid(conversationId, 'conversation id');
+    const result = await this.call('GET', `/dm/conversations/${id}`);
+    return parseDmConversation(result.conversation, this.origin);
+  }
+
+  async openDmConversation(userId: string): Promise<DMConversation> {
+    const result = await this.call('POST', '/dm/conversations', {
+      user_id: assertUuid(userId, 'user id'),
+    });
+    return parseDmConversation(result.conversation, this.origin);
+  }
+
+  async openPersonalThread(): Promise<DMConversation> {
+    const result = await this.call('POST', '/dm/conversations/personal');
+    return parseDmConversation(result.conversation, this.origin);
+  }
+
+  async createGroupDm(
+    userIds: string[],
+    name?: string,
+  ): Promise<DMConversation> {
+    const uniqueIds = [...new Set(userIds.filter(Boolean))];
+    if (uniqueIds.length < 1 || uniqueIds.length > 9) {
+      throw new Error('Group conversations require 1 to 9 other members');
+    }
+    const trimmedName = name?.trim();
+    const body: Record<string, unknown> = { user_ids: uniqueIds };
+    if (trimmedName) {
+      body.name = trimmedName.slice(0, 100);
+    }
+    const result = await this.call('POST', '/dm/conversations/group', body);
+    return parseDmConversation(result.conversation, this.origin);
+  }
+
+  async updateGroupDm(
+    conversationId: string,
+    name: string | null,
+  ): Promise<void> {
+    const id = assertUuid(conversationId, 'conversation id');
+    const normalized =
+      name === null ? null : name.trim().slice(0, 100) || null;
+    await this.call('PATCH', `/dm/conversations/${id}`, { name: normalized });
+  }
+
+  async addGroupMember(
+    conversationId: string,
+    userId: string,
+  ): Promise<DMConversation> {
+    const id = assertUuid(conversationId, 'conversation id');
+    const result = await this.call('POST', `/dm/conversations/${id}/members`, {
+      user_id: assertUuid(userId, 'user id'),
+    });
+    return parseDmConversation(result.conversation, this.origin);
+  }
+
+  async removeGroupMember(
+    conversationId: string,
+    userId: string,
+  ): Promise<void> {
+    const id = assertUuid(conversationId, 'conversation id');
+    const memberId = assertUuid(userId, 'user id');
+    try {
+      await this.call('DELETE', `/dm/conversations/${id}/members/${memberId}`);
+    } catch (err) {
+      // Only treat 503 as committed if re-reading confirms the member is gone.
+      if (err instanceof ApiError && err.status === 503) {
+        const committed = await this.confirmMemberRemoved(id, memberId);
+        if (committed) {
+          return;
+        }
+      }
+      throw err;
+    }
+  }
+
+  private async confirmMemberRemoved(
+    conversationId: string,
+    userId: string,
+  ): Promise<boolean> {
+    try {
+      const conv = await this.getDmConversation(conversationId);
+      return !conv.participants.some(p => p.userId === userId);
+    } catch (err) {
+      return (
+        err instanceof ApiError &&
+        (err.status === 403 || err.status === 404) &&
+        userId === this.userId
+      );
+    }
+  }
+
+  async updateGroupMemberRole(
+    conversationId: string,
+    userId: string,
+    role: 'admin' | 'member',
+  ): Promise<void> {
+    const id = assertUuid(conversationId, 'conversation id');
+    const memberId = assertUuid(userId, 'user id');
+    await this.call('PATCH', `/dm/conversations/${id}/members/${memberId}`, {
+      role,
+    });
+  }
+
+  async deleteGroupDm(conversationId: string): Promise<void> {
+    const id = assertUuid(conversationId, 'conversation id');
+    await this.call('DELETE', `/dm/conversations/${id}`);
+  }
+
+  async hideDmConversation(conversationId: string): Promise<void> {
+    const id = assertUuid(conversationId, 'conversation id');
+    await this.call('POST', `/dm/conversations/${id}/hide`);
+  }
+
+  async unhideDmConversation(conversationId: string): Promise<void> {
+    const id = assertUuid(conversationId, 'conversation id');
+    await this.call('DELETE', `/dm/conversations/${id}/hide`);
+  }
+
+  async dmIconSource(
+    conversationId: string,
+  ): Promise<{ uri: string; headers: Record<string, string> } | null> {
+    if (!UUID.test(conversationId)) return null;
+    await this.fresh();
+    return {
+      uri: `${this.base}/media/dm-icons/${encodeURIComponent(conversationId)}`,
+      headers: await this.headers(),
+    };
+  }
+
+  async searchUsers(query: string): Promise<UserSearchHit[]> {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const result = await this.call(
+      'GET',
+      `/users/search?q=${encodeURIComponent(trimmed)}`,
+    );
+    const list = Array.isArray(result.users) ? result.users : [];
+    const out: UserSearchHit[] = [];
+    for (const raw of list) {
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        continue;
+      }
+      const r = raw as Record<string, unknown>;
+      const id = optionalString(r.id);
+      const username = optionalString(r.username);
+      if (!id || !username) continue;
+      out.push({
+        id,
+        username,
+        displayName: optionalString(r.display_name),
+        avatarUrl: sanitizeProfileImageUrl(
+          optionalString(r.avatar_url),
+          this.origin,
+        ),
+      });
+    }
+    return out;
+  }
+
+  async listFriends(): Promise<Friend[]> {
+    const result = await this.call('GET', '/friends');
+    const list = Array.isArray(result.friends) ? result.friends : [];
+    const out: Friend[] = [];
+    for (const raw of list) {
+      const parsed = parseFriendRow(raw, this.origin);
+      if (parsed) out.push(parsed);
+    }
+    return out;
+  }
+
+  async listFriendRequests(): Promise<FriendRequestsSnapshot> {
+    const result = await this.call('GET', '/friends/requests');
+    const list = Array.isArray(result.requests) ? result.requests : [];
+    const incoming: FriendRequest[] = [];
+    const outgoing: FriendRequest[] = [];
+    for (const raw of list) {
+      const parsed = parseFriendRequestRow(raw, this.origin);
+      if (!parsed) continue;
+      if (parsed.direction === 'sent') outgoing.push(parsed.request);
+      else incoming.push(parsed.request);
+    }
+    return { incoming, outgoing };
+  }
+
+  async sendFriendRequest(
+    target: { username: string } | { userId: string },
+  ): Promise<{ id: string; status: string; createdAt: string }> {
+    const body =
+      'username' in target
+        ? { username: target.username.trim() }
+        : { user_id: target.userId };
+    const result = await this.call('POST', '/friends/request', body);
+    return {
+      id: typeof result.id === 'string' ? result.id : '',
+      status: typeof result.status === 'string' ? result.status : 'pending',
+      createdAt:
+        typeof result.created_at === 'string' ? result.created_at : '',
+    };
+  }
+
+  async respondFriendRequest(
+    requestId: string,
+    action: 'accept' | 'decline',
+  ): Promise<void> {
+    const id = assertUuid(requestId, 'friend request id');
+    await this.call('PATCH', `/friends/request/${id}`, { action });
+  }
+
+  async removeFriend(userId: string): Promise<void> {
+    const id = assertUuid(userId, 'user id');
+    await this.call('DELETE', `/friends/${id}`);
+  }
+
+  async blockUser(userId: string): Promise<void> {
+    const id = assertUuid(userId, 'user id');
+    await this.call('POST', `/friends/${id}/block`);
   }
 
   async getMe(): Promise<CurrentUserProfile> {
