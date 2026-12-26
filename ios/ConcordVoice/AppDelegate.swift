@@ -49,7 +49,6 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   // Dedicated non-key, non-interactive overlay window covers QLPreviewController and modals
   // in the App Switcher snapshot without stealing focus or blocking Face ID.
   private var privacyWindow: UIWindow?
-  private var isShielded = false
 
   private var isPrivacyScreenEnabled: Bool {
     let defaults = UserDefaults.standard
@@ -94,7 +93,6 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     NotificationCenter.default.removeObserver(self)
     privacyWindow?.isHidden = true
     privacyWindow = nil
-    isShielded = false
   }
 
   @objc private func handlePrivacyPreferenceChanged() {
@@ -107,7 +105,6 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
   private func showPrivacyShield(in windowScene: UIWindowScene?) {
     guard let scene = windowScene ?? window?.windowScene else { return }
-    isShielded = true
     if privacyWindow == nil {
       let overlay = UIWindow(windowScene: scene)
       overlay.windowLevel = .alert
@@ -128,7 +125,6 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   }
 
   private func hidePrivacyShield() {
-    isShielded = false
     privacyWindow?.isHidden = true
   }
 }

@@ -227,9 +227,10 @@ class AndroidAuthorityVaultBacking(
 
   override fun read(key: String): ByteArray? {
     val f = file(key)
-    if (!f.exists()) return null
     return try {
       AtomicFile(f).readFully()
+    } catch (_: java.io.FileNotFoundException) {
+      null
     } catch (_: Exception) {
       fail(Failure.HEADTAMPERED)
     }

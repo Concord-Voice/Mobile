@@ -45,7 +45,9 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
       self.preview = nil
     }
     attachmentQueue.async { self.service.attachments.clear() }
-    queue.async { self.service.store.releaseAll() }
+    queue.async {
+      self.authorityQueue.sync { self.service.store.releaseAll() }
+    }
   }
 
   private func run(
@@ -225,7 +227,7 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
   ) {
     run(resolve, reject) {
-      self.service.store.releaseAll()
+      self.authorityQueue.sync { self.service.store.releaseAll() }
       return NSNull()
     }
   }

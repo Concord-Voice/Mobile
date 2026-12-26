@@ -37,6 +37,12 @@ const PENDING_CURSOR_RE = /^[A-Za-z0-9_-]{1,160}$/;
 const CANONICAL_BASE64_RE =
   /^(?=.)(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
+/** Optional Account-Key Authority gate verified before wrapping a CSK to a recipient. */
+export type RecipientKeyGate = (
+  userId: string,
+  servedPublicKeyBase64: string,
+) => Promise<string | null>;
+
 interface CachedWrappedKey {
   wrappedKey: string;
   keyVersion: number;
@@ -194,6 +200,11 @@ export class E2EEService {
   private pendingKeyRequestRerun = false;
   private pendingKeyPageCursor: string | null = null;
   private pendingKeyRetryFromStart = false;
+  private recipientKeyGate: RecipientKeyGate | null = null;
+
+  setRecipientKeyGate(gate: RecipientKeyGate | null): void {
+    this.recipientKeyGate = gate;
+  }
   private keySessionGeneration = 0;
   private keyClearGeneration = 0;
   private rateLimitedUntil = 0;
@@ -800,7 +811,13 @@ export class E2EEService {
     const wrappedKeys = new Map<string, string>();
     try {
       for (const [userId, publicKey] of memberPublicKeys) {
-        wrappedKeys.set(userId, await wrapChannelKey(channelKey, publicKey));
+        let targetKey = publicKey;
+        if (this.recipientKeyGate) {
+          const allowed = await this.recipientKeyGate(userId, publicKey);
+          if (!allowed) continue;
+          targetKey = allowed;
+        }
+        wrappedKeys.set(userId, await wrapChannelKey(channelKey, targetKey));
       }
       return wrappedKeys;
     } finally {
@@ -812,12 +829,24 @@ export class E2EEService {
     channelId: string,
     memberPublicKeyBase64: string,
     keyVersion?: number,
+    recipientUserId?: string,
   ): Promise<string> {
+    let targetPublicKey = memberPublicKeyBase64;
+    if (this.recipientKeyGate && recipientUserId) {
+      const allowed = await this.recipientKeyGate(
+        recipientUserId,
+        memberPublicKeyBase64,
+      );
+      if (!allowed) {
+        throw new Error('Recipient key refused by account-key authority');
+      }
+      targetPublicKey = allowed;
+    }
     const channelKey =
       keyVersion !== undefined && keyVersion > 0
         ? await this.getChannelKeyByVersion(channelId, keyVersion)
         : await this.getChannelKey(channelId);
-    return wrapChannelKey(channelKey, memberPublicKeyBase64);
+    return wrapChannelKey(channelKey, targetPublicKey);
   }
 
   private async wrapFreshKeyForMembers(
@@ -830,8 +859,15 @@ export class E2EEService {
       const wrappedKeys: Record<string, string> = {};
       for (const [userId, publicKey] of memberPublicKeys) {
         guard.assertCurrent();
+        let targetKey = publicKey;
+        if (this.recipientKeyGate) {
+          // Tamper/rollback errors propagate fail-closed (never silently skipped).
+          const allowed = await this.recipientKeyGate(userId, publicKey);
+          if (!allowed) continue;
+          targetKey = allowed;
+        }
         try {
-          wrappedKeys[userId] = await wrapChannelKey(channelKey, publicKey);
+          wrappedKeys[userId] = await wrapChannelKey(channelKey, targetKey);
         } catch {
           // Skip invalid recipient key; callers enforce completeness (DM requires all).
         }
@@ -1135,6 +1171,7 @@ export class E2EEService {
         request.channel_id,
         recipient.data.public_key,
         request.key_version,
+        request.user_id,
       );
     } catch (err) {
       if (

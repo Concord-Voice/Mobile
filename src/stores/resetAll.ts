@@ -10,6 +10,7 @@ import { useMemberStore } from './memberStore';
 import { usePermissionStore } from './permissionStore';
 import { useProfileStore } from './profileStore';
 import { useSavedGifsStore } from './savedGifsStore';
+import { useSecurityStore } from './securityStore';
 import { useServerStore } from './serverStore';
 import { useUIStore } from './uiStore';
 import { useUnreadStore } from './unreadStore';
@@ -27,5 +28,6 @@ export function resetAllStores(): void {
   useDraftMessageStore.persist.clearStorage();
   useSavedGifsStore.getState().reset();
   useProfileStore.getState().reset();
+  useSecurityStore.getState().resetLockState();
   useUIStore.getState().resetSessionState();
 }
