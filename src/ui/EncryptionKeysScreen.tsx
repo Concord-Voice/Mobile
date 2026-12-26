@@ -24,6 +24,7 @@ import {
   type DeviceRecoveryView,
   type ReviewableDeviceRecoveryRequest,
 } from '../e2ee/trustedDeviceRecovery';
+import { recordUserActivity } from '../security/appLockController';
 import { useSession } from '../state/session';
 import { useSecurityStore } from '../stores/securityStore';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
@@ -64,7 +65,10 @@ function UpgradeCard() {
         accessibilityLabel="Current password"
         secureTextEntry
         value={password}
-        onChangeText={setPassword}
+        onChangeText={text => {
+          recordUserActivity();
+          setPassword(text);
+        }}
         placeholder="Current password"
         placeholderTextColor={theme.textMuted}
         style={[
@@ -75,7 +79,10 @@ function UpgradeCard() {
       <TextInput
         accessibilityLabel="MFA code (optional)"
         value={mfaCode}
-        onChangeText={setMfaCode}
+        onChangeText={text => {
+          recordUserActivity();
+          setMfaCode(text);
+        }}
         placeholder="MFA code (if prompted)"
         placeholderTextColor={theme.textMuted}
         style={[

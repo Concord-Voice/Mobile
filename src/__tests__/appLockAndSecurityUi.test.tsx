@@ -44,6 +44,8 @@ import {
   AppLockController,
   POST_PROMPT_COOLDOWN_MS,
   TRANSIENT_BACKGROUND_GRACE_MS,
+  recordUserActivity,
+  registerActiveAppLockController,
 } from '../security/appLockController';
 import { useSecurityStore } from '../stores/securityStore';
 import { AppLockOverlay } from '../ui/AppLockOverlay';
@@ -99,16 +101,19 @@ describe('useSecurityStore', () => {
     });
   });
 
-  it('clears unlock error on lock and resets lock state cleanly', () => {
+  it('clears unlock error on lock, increments attachmentCacheGen, and resets lock state cleanly', () => {
+    const genBefore = useSecurityStore.getState().attachmentCacheGen;
     useSecurityStore.getState().setUnlockError('bad password');
     useSecurityStore.getState().setLocked(true);
     expect(useSecurityStore.getState().locked).toBe(true);
     expect(useSecurityStore.getState().unlockError).toBeNull();
+    expect(useSecurityStore.getState().attachmentCacheGen).toBe(genBefore + 1);
 
     useSecurityStore.getState().setOwnSafetyNumber('12345 67890');
     useSecurityStore.getState().resetLockState();
     expect(useSecurityStore.getState().locked).toBe(false);
     expect(useSecurityStore.getState().ownSafetyNumber).toBeNull();
+    expect(useSecurityStore.getState().attachmentCacheGen).toBe(genBefore + 2);
   });
 
   it('serializes concurrent updatePrefs calls so later writes see earlier updates', async () => {
@@ -280,6 +285,32 @@ describe('AppLockController', () => {
     now += 60_000;
     ctrl.handleAppStateChange('active');
     expect(onLock).not.toHaveBeenCalled();
+    ctrl.dispose();
+  });
+
+  it('recordUserActivity resets the registered controller timer and is safe when cleared', () => {
+    let now = 10_000;
+    const onLock = jest.fn();
+    const ctrl = new AppLockController({
+      isSignedIn: () => true,
+      isAppLockEnabled: () => true,
+      getInactivityTimeoutSec: () => 60,
+      isLocked: () => false,
+      onLock,
+      now: () => now,
+    });
+    registerActiveAppLockController(ctrl);
+    ctrl.scheduleInactivityTimer();
+    now += ACTIVITY_THROTTLE_MS + 100;
+    jest.advanceTimersByTime(50_000);
+    recordUserActivity();
+    jest.advanceTimersByTime(59_000);
+    expect(onLock).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1_000);
+    expect(onLock).toHaveBeenCalledTimes(1);
+
+    registerActiveAppLockController(null);
+    expect(() => recordUserActivity()).not.toThrow();
     ctrl.dispose();
   });
 });

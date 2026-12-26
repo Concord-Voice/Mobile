@@ -40,8 +40,10 @@ import type {
   Gif,
 } from '../core/ConcordApi';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { recordUserActivity } from '../security/appLockController';
 import { Conversation, extension } from '../state/conversation';
 import { describeError, useSession } from '../state/session';
+import { useSecurityStore } from '../stores/securityStore';
 import { colors } from './theme';
 
 // ponytail: GIF lookups are kept for the app run, because the proxy allows 30 a
@@ -726,7 +728,8 @@ function attachmentLabel({ fileType, fileSize }: Attachment): string {
 // back does not download them again, up to KEEP_BYTES; past that the oldest are deleted.
 let attachmentQueue: Promise<unknown> = Promise.resolve();
 type Opened = { open: Promise<string>; size: number; uri?: string };
-const openedFiles = new WeakMap<ConcordApi, Map<string, Opened>>();
+type OpenedCache = { gen: number; files: Map<string, Opened> };
+const openedFiles = new WeakMap<ConcordApi, OpenedCache>();
 /** Decrypted bytes kept at once, as on desktop, counted from the files rather than the server. */
 const KEEP_BYTES = 256 * MIB;
 /** How many players on screen read each decrypted file; eviction skips these. */
@@ -749,12 +752,14 @@ function openCached(
   a: Attachment,
   limit: number,
 ): Promise<string> {
-  let opened = openedFiles.get(api);
-  if (!opened) {
-    opened = new Map();
-    openedFiles.set(api, opened);
+  const gen = useSecurityStore.getState().attachmentCacheGen;
+  let cache = openedFiles.get(api);
+  if (!cache || cache.gen !== gen) {
+    if (cache) heldFiles.clear();
+    cache = { gen, files: new Map() };
+    openedFiles.set(api, cache);
   }
-  const files = opened;
+  const files = cache.files;
   // Per conversation: a file id the server lists in another chat must decrypt again, under
   // that chat's key, rather than show this chat's plaintext.
   const key = `${chat}:${a.id}`;
@@ -768,6 +773,10 @@ function openCached(
   files.set(key, entry);
   file.then(
     ({ size, uri }) => {
+      if (useSecurityStore.getState().attachmentCacheGen !== gen) {
+        if (files.get(key) === entry) files.delete(key);
+        return;
+      }
       // Opens finish in queue order, so every earlier entry already has its size.
       entry.size = size;
       entry.uri = uri;
@@ -879,9 +888,10 @@ export function Chat({
     markSeen(info.viewableItems.map(v => v.key)),
   ).current;
   const still = useReduceMotion();
+  const attachmentCacheGen = useSecurityStore(s => s.attachmentCacheGen);
   const listState = useMemo(
-    () => ({ seen, autoGifs, still }),
-    [seen, autoGifs, still],
+    () => ({ seen, autoGifs, still, attachmentCacheGen }),
+    [seen, autoGifs, still, attachmentCacheGen],
   );
   const openFile = useCallback<OpenFile>(
     (a, limit) =>
@@ -1016,7 +1026,7 @@ export function Chat({
             ) : null}
             {item.attachments?.map(a => (
               <AttachmentView
-                key={a.id}
+                key={`${a.id}:${attachmentCacheGen}`}
                 attachment={a}
                 openFile={openFile}
                 visible={seen.has(item.id)}
@@ -1040,7 +1050,10 @@ export function Chat({
           accessibilityLabel="Message"
           style={styles.input}
           value={draft}
-          onChangeText={setDraft}
+          onChangeText={text => {
+            recordUserActivity();
+            setDraft(text);
+          }}
           placeholder="Message"
           placeholderTextColor={colors.textMuted}
           multiline

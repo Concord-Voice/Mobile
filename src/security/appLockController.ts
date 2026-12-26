@@ -173,8 +173,22 @@ export class AppLockController {
 
   dispose(): void {
     this.clearInactivityTimer();
+    this.inactivityTimer = null;
     this.backgroundedAt = null;
     this.nativePromptDepth = 0;
     this.cooldownUntil = 0;
   }
+}
+
+let activeController: AppLockController | null = null;
+
+export function registerActiveAppLockController(
+  ctrl: AppLockController | null,
+): void {
+  activeController = ctrl;
+}
+
+/** Records user interaction (including software-keyboard typing) against the active lock controller. */
+export function recordUserActivity(): void {
+  activeController?.recordActivity();
 }

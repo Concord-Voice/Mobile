@@ -20,6 +20,7 @@ export type SecurityState = SecurityPrefs & {
   locked: boolean;
   unlockError: string | null;
   nativePromptDepth: number;
+  attachmentCacheGen: number;
   ownSafetyNumber: string | null;
   verifiedDevices: VerifiedDeviceSummary[];
   hydrate(): Promise<void>;
@@ -42,6 +43,7 @@ export const useSecurityStore = create<SecurityState>((set, get) => ({
   locked: false,
   unlockError: null,
   nativePromptDepth: 0,
+  attachmentCacheGen: 0,
   ownSafetyNumber: null,
   verifiedDevices: [],
 
@@ -72,7 +74,13 @@ export const useSecurityStore = create<SecurityState>((set, get) => ({
   },
 
   setLocked: locked =>
-    set({ locked, unlockError: locked ? null : get().unlockError }),
+    set(s => ({
+      locked,
+      unlockError: locked ? null : s.unlockError,
+      attachmentCacheGen: locked
+        ? s.attachmentCacheGen + 1
+        : s.attachmentCacheGen,
+    })),
 
   setUnlockError: unlockError => set({ unlockError }),
 
@@ -87,11 +95,12 @@ export const useSecurityStore = create<SecurityState>((set, get) => ({
   setVerifiedDevices: verifiedDevices => set({ verifiedDevices }),
 
   resetLockState: () =>
-    set({
+    set(s => ({
       locked: false,
       unlockError: null,
       nativePromptDepth: 0,
+      attachmentCacheGen: s.attachmentCacheGen + 1,
       ownSafetyNumber: null,
       verifiedDevices: [],
-    }),
+    })),
 }));

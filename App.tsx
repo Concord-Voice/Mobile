@@ -7,7 +7,10 @@ import { AppState, StatusBar, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { setAuthorityCryptoBackend } from './src/authority/backend';
 import { nativeAuthorityBackend } from './src/authority/nativeBackend';
-import { AppLockController } from './src/security/appLockController';
+import {
+  AppLockController,
+  registerActiveAppLockController,
+} from './src/security/appLockController';
 import { useSession } from './src/state/session';
 import { useSecurityStore } from './src/stores/securityStore';
 import { AppLockOverlay } from './src/ui/AppLockOverlay';
@@ -66,11 +69,13 @@ function AppShell() {
 
   useEffect(() => {
     const controller = lockControllerRef.current!;
+    registerActiveAppLockController(controller);
     const sub = AppState.addEventListener('change', nextState => {
       controller.handleAppStateChange(nextState);
     });
     return () => {
       sub.remove();
+      registerActiveAppLockController(null);
       controller.dispose();
     };
   }, []);
