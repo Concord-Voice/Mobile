@@ -120,6 +120,56 @@ export async function loadRealmHighWaterOrZero(
   }
 }
 
+function resolveNextPin(
+  existingPin: Uint8Array,
+  verifiedPin: Uint8Array,
+  accepted: boolean,
+): Uint8Array {
+  if (existingPin.length > 0) return existingPin;
+  return accepted ? verifiedPin : new Uint8Array(0);
+}
+
+async function persistAcceptedState(params: {
+  realmId: string;
+  accountId: string;
+  headBytes: Uint8Array;
+  deviceHeadBase64: string | null;
+  everEnrolled: boolean;
+  nextPin: Uint8Array;
+  acceptedPin: Uint8Array;
+  nextHw: HighWater;
+}): Promise<void> {
+  const {
+    realmId,
+    accountId,
+    headBytes,
+    deviceHeadBase64,
+    everEnrolled,
+    nextPin,
+    acceptedPin,
+    nextHw,
+  } = params;
+  try {
+    await saveAuthorityHead({
+      realmId,
+      accountId,
+      chainHeadBase64: b64e(headBytes),
+      deviceHeadBase64,
+      everEnrolled,
+      pinBase64: nextPin.length > 0 ? b64e(nextPin) : '',
+      acceptedPinBase64: acceptedPin.length > 0 ? b64e(acceptedPin) : '',
+    });
+    await saveRealmHighWater({
+      realmId,
+      gen: nextHw.gen,
+      serial: nextHw.serial,
+      minValid: nextHw.minValid,
+    });
+  } catch (err) {
+    rethrowIfTamperOrRollback(err);
+  }
+}
+
 /**
  * Verifies a signed account status against the persisted monotonic head and
  * realm high-water mark, persists any monotonic advance (never rolling back),
@@ -149,17 +199,12 @@ export async function verifyAndPersistAccountStatus(params: {
 
   const accepted =
     verified.reason === 'ok' || verified.reason === 'ok_accepted_pin';
-  const nextPin =
-    loaded.memory.pin.length > 0
-      ? loaded.memory.pin
-      : accepted
-        ? verified.pin
-        : new Uint8Array(0);
-  const everEnrolled =
-    loaded.memory.everEnrolled ||
-    (accepted &&
-      verified.status !== null &&
-      verified.status.active_root_digest.length > 0);
+  const nextPin = resolveNextPin(loaded.memory.pin, verified.pin, accepted);
+  const hasRootDigest =
+    accepted &&
+    verified.status !== null &&
+    verified.status.active_root_digest.length > 0;
+  const everEnrolled = loaded.memory.everEnrolled || hasRootDigest;
   const headBytes = chainHeadBytes(loaded.head);
   if (!headBytes) {
     throw new AuthorityTamperError(
@@ -169,28 +214,16 @@ export async function verifyAndPersistAccountStatus(params: {
   }
 
   if (accepted) {
-    try {
-      await saveAuthorityHead({
-        realmId,
-        accountId,
-        chainHeadBase64: b64e(headBytes),
-        deviceHeadBase64: loaded.deviceHeadBase64,
-        everEnrolled,
-        pinBase64: nextPin.length > 0 ? b64e(nextPin) : '',
-        acceptedPinBase64:
-          loaded.memory.acceptedPin.length > 0
-            ? b64e(loaded.memory.acceptedPin)
-            : '',
-      });
-      await saveRealmHighWater({
-        realmId,
-        gen: nextHw.gen,
-        serial: nextHw.serial,
-        minValid: nextHw.minValid,
-      });
-    } catch (err) {
-      rethrowIfTamperOrRollback(err);
-    }
+    await persistAcceptedState({
+      realmId,
+      accountId,
+      headBytes,
+      deviceHeadBase64: loaded.deviceHeadBase64,
+      everEnrolled,
+      nextPin,
+      acceptedPin: loaded.memory.acceptedPin,
+      nextHw,
+    });
   }
 
   const spkiBytes = safeB64d(servedSpkiBase64);

@@ -43,20 +43,31 @@ export function b64e(b: Uint8Array): string {
   return parts.join('');
 }
 
+function b64PadLength(s: string): number {
+  if (s.endsWith('==')) return 2;
+  if (s.endsWith('=')) return 1;
+  return 0;
+}
+
+function decodeB64Quad(s: string, i: number): [number, number, number, number, number, number] {
+  const c0 = B64_LOOKUP[s.codePointAt(i) ?? 0];
+  const c1 = B64_LOOKUP[s.codePointAt(i + 1) ?? 0];
+  const ch2 = s.codePointAt(i + 2) ?? 61;
+  const ch3 = s.codePointAt(i + 3) ?? 61;
+  const c2 = ch2 === 61 ? 0 : B64_LOOKUP[ch2];
+  const c3 = ch3 === 61 ? 0 : B64_LOOKUP[ch3];
+  if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) throw new Malformed('base64 form');
+  return [c0, c1, c2, c3, ch2, ch3];
+}
+
 export function b64d(s: string): Uint8Array {
   if (!B64_RE.test(s)) throw new Malformed('base64 form');
   if (s.length === 0) return new Uint8Array(0);
-  const pad = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
+  const pad = b64PadLength(s);
   const out = new Uint8Array((s.length / 4) * 3 - pad);
   let o = 0;
   for (let i = 0; i < s.length; i += 4) {
-    const c0 = B64_LOOKUP[s.codePointAt(i) ?? 0];
-    const c1 = B64_LOOKUP[s.codePointAt(i + 1) ?? 0];
-    const ch2 = s.codePointAt(i + 2) ?? 61;
-    const ch3 = s.codePointAt(i + 3) ?? 61;
-    const c2 = ch2 === 61 ? 0 : B64_LOOKUP[ch2];
-    const c3 = ch3 === 61 ? 0 : B64_LOOKUP[ch3];
-    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) throw new Malformed('base64 form');
+    const [c0, c1, c2, c3, ch2, ch3] = decodeB64Quad(s, i);
     const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
     out[o++] = (n >>> 16) & 0xff;
     if (ch2 !== 61) out[o++] = (n >>> 8) & 0xff;

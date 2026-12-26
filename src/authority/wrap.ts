@@ -28,18 +28,14 @@ import { decodeAs, encodeAs, type DeviceSecrets, type DeviceWrap } from './messa
 import { checkEkSpkiTemplate, verifyP384, type DevRecord } from './primitives';
 import type { Reason } from './reason';
 
-// Minimal structural WebCrypto types so RN's DOM-free tsconfig compiles cleanly.
-type MinimalCryptoKey = any;
-type MinimalSubtleCrypto = any;
-
 function getWebCrypto(): {
-  subtle?: MinimalSubtleCrypto;
+  subtle?: any;
   getRandomValues: (arr: Uint8Array) => Uint8Array;
 } {
   const c = (
     globalThis as unknown as {
       crypto?: {
-        subtle?: MinimalSubtleCrypto;
+        subtle?: any;
         getRandomValues: (arr: Uint8Array) => Uint8Array;
       };
     }
@@ -50,7 +46,7 @@ function getWebCrypto(): {
   return c;
 }
 
-function subtle(): MinimalSubtleCrypto {
+function subtle(): any {
   const c = getWebCrypto();
   if (!c.subtle) {
     throw new Error('WebCrypto subtle API is unavailable in this runtime');
@@ -86,8 +82,8 @@ export interface WrapOpened {
  * deriveBits usage only.
  */
 export interface DkxPair {
-  privateKey: MinimalCryptoKey;
-  publicKey: MinimalCryptoKey;
+  privateKey: any;
+  publicKey: any;
 }
 
 type Usage = 'sign' | 'decrypt' | 'encrypt' | 'deriveKey';
@@ -158,7 +154,7 @@ async function importSecret(
   alg: ImportAlg,
   extractable: boolean,
   usages: Usage[]
-): Promise<MinimalCryptoKey> {
+): Promise<any> {
   const copy = b.slice();
   try {
     return await subtle().importKey(format, copy, alg, extractable, usages);
@@ -177,7 +173,7 @@ async function importCanonical(
   der: Uint8Array,
   alg: ImportAlg,
   usages: Usage[]
-): Promise<MinimalCryptoKey | null> {
+): Promise<any | null> {
   try {
     const k = await importSecret('pkcs8', der, alg, true, usages);
     const re = new Uint8Array(await subtle().exportKey('pkcs8', k));
@@ -212,7 +208,7 @@ async function rootCorresponds(
  */
 async function ekCorresponds(der: Uint8Array, spki: Uint8Array): Promise<boolean> {
   const alg = { name: 'RSA-OAEP', hash: 'SHA-256' };
-  let pub: MinimalCryptoKey;
+  let pub: any;
   try {
     checkEkSpkiTemplate(spki);
     pub = await subtle().importKey('spki', spki.slice(), alg, false, ['encrypt']);
@@ -269,7 +265,7 @@ async function wrapAesKey(
   w: WrapFrame,
   dkxPub: Uint8Array,
   usage: Usage
-): Promise<MinimalCryptoKey> {
+): Promise<any> {
   const info = concat(WRAP_INFO, ...idsOf(w), w.epk, dkxPub);
   const hk = await importSecret('raw', z, 'HKDF', false, ['deriveKey']);
   return subtle().deriveKey(

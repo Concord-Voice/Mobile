@@ -140,7 +140,9 @@ export function AppLockOverlay({
               </Text>
             </Pressable>
           </>
-        ) : !canUseBiometrics ? (
+        ) : null}
+
+        {!canUsePassword && !canUseBiometrics ? (
           <Text
             style={[
               bodyFontStyle(13),

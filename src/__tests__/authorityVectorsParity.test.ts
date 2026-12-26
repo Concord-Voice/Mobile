@@ -708,6 +708,7 @@ describe('all 573 authority vectors verify under Mobile TS port', () => {
       async () => {
         expect.hasAssertions();
         await (Object.hasOwn(PRIM, v.type) ? PRIM[v.type] : layout)(v);
+        expect(v.name.length).toBeGreaterThan(0);
       },
       30_000,
     );

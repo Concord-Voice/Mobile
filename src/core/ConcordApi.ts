@@ -785,6 +785,33 @@ export class ConcordApi {
     return this.attesting;
   }
 
+  private async runAndroidAttest(
+    attester: Attester,
+    session: { sessionId: string },
+    version: string,
+  ): Promise<void> {
+    if (typeof attester.requestIntegrityToken !== 'function') {
+      throw new Error('Client attestation unavailable: sdk_not_linked');
+    }
+    const challenge = text(
+      (await this.request('POST', '/attestation/challenge')).challenge,
+    );
+    const integrityToken = await attester.requestIntegrityToken(challenge);
+    const result = await this.request('POST', '/attestation/verify', {
+      version,
+      platform: 'android',
+      machine_id: this.machineId,
+      challenge,
+      integrity_token: integrityToken,
+    });
+    if (this.session?.sessionId === session.sessionId) {
+      this.attestation = {
+        token: text(result.attestation_token),
+        sessionId: session.sessionId,
+      };
+    }
+  }
+
   private async runAttest(): Promise<void> {
     const attester = this.attester;
     const session = this.session;
@@ -797,26 +824,7 @@ export class ConcordApi {
     }
 
     if (info.platform === 'android') {
-      if (typeof attester.requestIntegrityToken !== 'function') {
-        throw new Error('Client attestation unavailable: sdk_not_linked');
-      }
-      const challenge = text(
-        (await this.request('POST', '/attestation/challenge')).challenge,
-      );
-      const integrityToken = await attester.requestIntegrityToken(challenge);
-      const result = await this.request('POST', '/attestation/verify', {
-        version: info.version,
-        platform: 'android',
-        machine_id: this.machineId,
-        challenge,
-        integrity_token: integrityToken,
-      });
-      if (this.session?.sessionId === session.sessionId) {
-        this.attestation = {
-          token: text(result.attestation_token),
-          sessionId: session.sessionId,
-        };
-      }
+      await this.runAndroidAttest(attester, session, info.version);
       return;
     }
 
