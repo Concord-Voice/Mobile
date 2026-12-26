@@ -16,6 +16,7 @@ import { type Friend, useFriendStore } from '../stores/friendStore';
 import { sanitizeProfileImageUrl } from '../stores/profileStore';
 import { type ShellConnectionState, useUIStore } from '../stores/uiStore';
 import type { PresenceStatus } from '../types/auth';
+import type { ServerTag } from '../types/server';
 import { dmPreviewCache } from './dmPreviewCache';
 import {
   handleKeyRevocationRotation,
@@ -55,7 +56,7 @@ function toFriendFromFlat(
     display_name?: string | null;
     avatar_url?: string | null;
     color_scheme?: string | null;
-    server_tag?: Friend['serverTag'];
+    server_tag?: ServerTag | null;
     created_at?: string;
   },
   origin: string,
@@ -294,7 +295,7 @@ function handleDmUnreadNotify(event: EventOf<'dm_unread_notify'>): void {
   const d = event.data;
   const store = useDMStore.getState();
   const lm = d.last_message;
-  if (lm && lm.content !== undefined && lm.created_at) {
+  if (lm?.content !== undefined && lm.created_at) {
     store.updateLastMessage(d.conversation_id, {
       content: lm.content,
       userId: lm.user_id ?? '',
@@ -338,19 +339,15 @@ export function attachRealtimeBridge(
   ws: MobileWebSocketClient,
   api: ConcordApi,
 ): () => void {
-  const unsubs: Array<() => void> = [];
   const origin = api.apiOrigin;
   const authGen = api.authGeneration;
   let detached = false;
   const isActive = (): boolean => !detached && api.authGeneration === authGen;
 
-  unsubs.push(
+  const unsubs: Array<() => void> = [
     ws.onConnectionState(state => {
       useUIStore.getState().setConnectionState(mapConnectionState(state));
     }),
-  );
-
-  unsubs.push(
     ws.on('friend_request_received', event => {
       const r = event.data;
       useFriendStore.getState().addIncomingRequest({
@@ -367,29 +364,16 @@ export function attachRealtimeBridge(
         createdAt: r.created_at,
       });
     }),
-  );
-
-  unsubs.push(
     ws.on('friend_request_accepted', event =>
       handleFriendRequestAccepted(event, origin),
     ),
-  );
-
-  unsubs.push(
     ws.on('friend_removed', event => {
       useFriendStore.getState().removeFriend(event.data.user_id);
     }),
-  );
-
-  unsubs.push(
     ws.on('friend_code_claimed', event =>
       handleFriendCodeClaimed(event, origin),
     ),
-  );
-
-  unsubs.push(ws.on('presence_snapshot', handlePresenceSnapshot));
-
-  unsubs.push(
+    ws.on('presence_snapshot', handlePresenceSnapshot),
     ws.on('presence', event => {
       if (event.data.user_id === safeSelfUserId(api)) {
         return;
@@ -398,32 +382,17 @@ export function attachRealtimeBridge(
         .getState()
         .setFriendPresence(event.data.user_id, event.data.status);
     }),
-  );
-
-  unsubs.push(
     ws.on('profile_updated', event => handleProfileUpdated(event, origin)),
-  );
-
-  unsubs.push(
     ws.on('dm_conversation_created', event => {
       const parsed = parseDmConversation(event.data.conversation, origin);
       useDMStore.getState().upsertConversation(parsed);
     }),
-  );
-
-  unsubs.push(
     ws.on('dm_participant_added', event =>
       handleParticipantAdded(event, api, isActive),
     ),
-  );
-
-  unsubs.push(
     ws.on('dm_participant_removed', event =>
       handleParticipantRemoved(event, api),
     ),
-  );
-
-  unsubs.push(
     ws.on('dm_role_changed', event => {
       const d = event.data;
       const conv = useDMStore
@@ -438,18 +407,12 @@ export function attachRealtimeBridge(
         ),
       });
     }),
-  );
-
-  unsubs.push(
     ws.on('dm_group_deleted', event => {
       const convId = event.data.conversation_id;
       e2eeService.revokeChannelAccess(convId);
       dmPreviewCache.forget(convId);
       useDMStore.getState().purgeConversation(convId);
     }),
-  );
-
-  unsubs.push(
     ws.on('dm_conversation_hidden', event => {
       const convId = event.data.conversation_id;
       if (event.data.hidden_at !== null) {
@@ -462,47 +425,28 @@ export function attachRealtimeBridge(
         hydrateConversations(api).catch(() => {});
       }
     }),
-  );
-
-  unsubs.push(
     ws.on('dm_conversation_cleared', event => {
       const convId = event.data.conversation_id;
       dmPreviewCache.forget(convId);
       useChatStore.getState().clearMessages(convId);
       useDMStore.getState().updateConversation(convId, { lastMessage: null });
     }),
-  );
-
-  unsubs.push(
     ws.on('dm_purged', event => {
       const convId = event.data.conversation_id;
       dmPreviewCache.forget(convId);
       useChatStore.getState().clearMessages(convId);
       useDMStore.getState().updateConversation(convId, { lastMessage: null });
     }),
-  );
-
-  unsubs.push(ws.on('dm_message', event => handleDmMessage(event, api)));
-  unsubs.push(ws.on('dm_unread_notify', handleDmUnreadNotify));
-
-  unsubs.push(
+    ws.on('dm_message', event => handleDmMessage(event, api)),
+    ws.on('dm_unread_notify', handleDmUnreadNotify),
     ws.on('key_needed', () => {
       e2eeService.processPendingKeyRequests().catch(() => {});
     }),
-  );
-
-  unsubs.push(
     ws.on('key_revocation', event => handleKeyRevocation(event, api)),
-  );
-
-  unsubs.push(
     ws.on('key_delivered', event => {
       e2eeService.invalidateChannelKey(event.data.channel_id);
       dmPreviewCache.forget(event.data.channel_id);
     }),
-  );
-
-  unsubs.push(
     ws.on('error', event => {
       if (event.data.code !== 'epoch_revoked') {
         return;
@@ -514,7 +458,7 @@ export function attachRealtimeBridge(
       e2eeService.invalidateChannelKey(scopeId);
       dmPreviewCache.forget(scopeId);
     }),
-  );
+  ];
 
   return () => {
     detached = true;

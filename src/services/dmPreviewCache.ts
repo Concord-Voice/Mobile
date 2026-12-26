@@ -34,14 +34,14 @@ export class DmPreviewCache {
     conversationId: string,
     lastMessage: DMLastMessage | null,
   ): PreviewEntry | undefined {
-    if (!lastMessage || !lastMessage.content) {
+    if (!lastMessage?.content) {
       return undefined;
     }
     return this.entries.get(cacheKey(conversationId, lastMessage));
   }
 
   request(conversationId: string, lastMessage: DMLastMessage | null): void {
-    if (!lastMessage || !lastMessage.content) {
+    if (!lastMessage?.content) {
       return;
     }
     if (lastMessage.plaintextPreview !== undefined) {

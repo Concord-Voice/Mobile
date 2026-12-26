@@ -203,7 +203,7 @@ describe('dmService', () => {
     await ensureDmKey(api, 'conv-rl', ['self']);
     const callsAfterFirst = (api.e2eeRawRequest as jest.Mock).mock.calls.length;
     await ensureDmKey(api, 'conv-rl', ['self']);
-    expect((api.e2eeRawRequest as jest.Mock).mock.calls.length).toBe(
+    expect((api.e2eeRawRequest as jest.Mock).mock.calls).toHaveLength(
       callsAfterFirst,
     );
   });
@@ -217,7 +217,7 @@ describe('dmService', () => {
     await openDm(api, 'peer-1');
     await openPersonalThread(api);
     await createGroupDm(api, ['peer-1'], 'Group');
-    expect(useDMStore.getState().conversations.length).toBe(2);
+    expect(useDMStore.getState().conversations).toHaveLength(2);
   });
 
   it('addGroupMember upserts and rotates DM key using rotation guard', async () => {
