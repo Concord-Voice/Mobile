@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   PanResponder,
   Pressable,
@@ -110,6 +110,7 @@ export function Home() {
   const [tab, setTab] = useState<Tab>('Messages');
   const [openDm, setOpenDm] = useState<DmSummary | null>(null);
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
+  const openDmInStoreRef = useRef(false);
   const [drawerServer, setDrawerServer] = useState<ServerWithRole | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const api = useSession(s => s.api);
@@ -166,15 +167,37 @@ export function Home() {
   );
 
   const openConversation = (conv: DMConversation) => {
+    openDmInStoreRef.current = useDMStore
+      .getState()
+      .conversations.some(c => c.id === conv.id);
     useDMStore.getState().setActiveConversation(conv.id);
     setOpenDm(toDmSummary(conv, selfId));
   };
 
   const closeConversation = () => {
+    openDmInStoreRef.current = false;
     setGroupInfoOpen(false);
     useDMStore.getState().setActiveConversation(null);
     setOpenDm(null);
   };
+
+  useEffect(() => {
+    if (!openDm) {
+      openDmInStoreRef.current = false;
+      return;
+    }
+    const present = conversations.some(c => c.id === openDm.id);
+    if (present) {
+      openDmInStoreRef.current = true;
+      return;
+    }
+    if (openDmInStoreRef.current) {
+      openDmInStoreRef.current = false;
+      setGroupInfoOpen(false);
+      useDMStore.getState().setActiveConversation(null);
+      setOpenDm(null);
+    }
+  }, [openDm, conversations]);
 
   const liveConversation = openDm
     ? conversations.find(c => c.id === openDm.id)

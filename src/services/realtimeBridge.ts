@@ -24,6 +24,7 @@ import {
   markConversationRemoved,
   refreshConversation,
 } from './dmService';
+import { hydrateFriends } from './friendService';
 
 type EventOf<T extends WebSocketEvent['type']> = Extract<
   WebSocketEvent,
@@ -345,11 +346,34 @@ export function attachRealtimeBridge(
   const origin = api.apiOrigin;
   const authGen = api.authGeneration;
   let detached = false;
+  let sawDisconnect = false;
   const isActive = (): boolean => !detached && api.authGeneration === authGen;
 
   const unsubs: Array<() => void> = [
     ws.onConnectionState(state => {
       useUIStore.getState().setConnectionState(mapConnectionState(state));
+      if (
+        state === 'reconnecting' ||
+        state === 'disconnected' ||
+        state === 'error'
+      ) {
+        sawDisconnect = true;
+      }
+    }),
+    ws.on('connection_ready', () => {
+      if (!sawDisconnect) {
+        return;
+      }
+      sawDisconnect = false;
+      if (!isActive()) {
+        return;
+      }
+      if (typeof api.listDmConversations === 'function') {
+        hydrateConversations(api).catch(() => {});
+      }
+      if (typeof api.listFriends === 'function') {
+        hydrateFriends(api).catch(() => {});
+      }
     }),
     ws.on('friend_request_received', event => {
       const r = event.data;
@@ -482,6 +506,10 @@ export function attachRealtimeBridge(
     }),
     ws.on('dm_unread_notify', handleDmUnreadNotify),
     ws.on('key_needed', () => {
+      // Fail closed until a RecipientKeyGate authenticates pending recipients.
+      if (!e2eeService.hasRecipientKeyGate()) {
+        return;
+      }
       e2eeService.processPendingKeyRequests().catch(() => {});
     }),
     ws.on('key_revocation', event => handleKeyRevocation(event, api)),

@@ -30,6 +30,11 @@ export class DmPreviewCache {
   private readonly pendingKeyConversations = new Set<string>();
   private readonly listeners = new Set<Listener>();
   private generation = 0;
+  private invalidationVersion = 0;
+
+  getInvalidationVersion(): number {
+    return this.invalidationVersion;
+  }
 
   get(
     conversationId: string,
@@ -91,6 +96,7 @@ export class DmPreviewCache {
       }
       this.convKeys.delete(conversationId);
     }
+    this.invalidationVersion += 1;
     this.emit();
   }
 
@@ -100,6 +106,7 @@ export class DmPreviewCache {
     this.convKeys.clear();
     this.entryOwners.clear();
     this.pendingKeyConversations.clear();
+    this.invalidationVersion += 1;
     this.emit();
   }
 

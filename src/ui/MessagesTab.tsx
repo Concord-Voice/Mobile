@@ -17,6 +17,7 @@ import {
   hydrateConversations,
   openPersonalThread,
 } from '../services/dmService';
+import { hydrateFriends } from '../services/friendService';
 import { describeError, useSession } from '../state/session';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
 import { useFriendStore } from '../stores/friendStore';
@@ -198,6 +199,8 @@ export function MessagesTab({
   const [newDmOpen, setNewDmOpen] = useState(false);
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [previewTick, setPreviewTick] = useState(0);
+  const [retryTick, setRetryTick] = useState(0);
+  const lastInvalidationRef = useRef(dmPreviewCache.getInvalidationVersion());
   const mountedRef = useRef(true);
 
   const selfId = stage.kind === 'signed_in' ? stage.userId : null;
@@ -210,11 +213,24 @@ export function MessagesTab({
   }, []);
 
   useEffect(() => {
-    return dmPreviewCache.subscribe(() => setPreviewTick(n => n + 1));
+    return dmPreviewCache.subscribe(() => {
+      setPreviewTick(n => n + 1);
+      const nextInv = dmPreviewCache.getInvalidationVersion();
+      if (nextInv !== lastInvalidationRef.current) {
+        lastInvalidationRef.current = nextInv;
+        setRetryTick(n => n + 1);
+      }
+    });
   }, []);
 
   useEffect(() => {
-    if (!api || typeof api.listDmConversations !== 'function') {
+    if (!api) {
+      return;
+    }
+    if (typeof api.listFriends === 'function') {
+      hydrateFriends(api).catch(() => {});
+    }
+    if (typeof api.listDmConversations !== 'function') {
       return;
     }
     let live = true;
@@ -242,7 +258,7 @@ export function MessagesTab({
         dmPreviewCache.request(conv.id, conv.lastMessage);
       }
     }
-  }, [conversations]);
+  }, [conversations, retryTick]);
 
   const peerStatus = (conv: DMConversation): PresenceStatus | undefined => {
     if (conv.isGroup || conv.isPersonal) {

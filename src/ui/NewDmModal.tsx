@@ -18,6 +18,7 @@ import { searchUsers } from '../services/friendService';
 import { describeError, useSession } from '../state/session';
 import type { DMConversation } from '../stores/dmStore';
 import { useFriendStore } from '../stores/friendStore';
+import { useSecurityStore } from '../stores/securityStore';
 import { Avatar } from './components/Avatar';
 import { EmptyState } from './components/EmptyState';
 import { bodyFontStyle, displayFontStyle, radii, spacing, useTheme } from './theme';
@@ -46,6 +47,7 @@ export function NewDmModal({
   const theme = useTheme();
   const api = useSession(s => s.api);
   const stage = useSession(s => s.stage);
+  const locked = useSecurityStore(s => s.locked);
   const friends = useFriendStore(s => s.friends);
   const blockedUserIds = useFriendStore(s => s.blockedUserIds);
   const [query, setQuery] = useState('');
@@ -143,7 +145,7 @@ export function NewDmModal({
 
   return (
     <Modal
-      visible={visible}
+      visible={visible && !locked}
       transparent
       animationType="slide"
       onRequestClose={() => {

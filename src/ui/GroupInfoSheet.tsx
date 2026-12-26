@@ -28,6 +28,7 @@ import { searchUsers } from '../services/friendService';
 import { describeError, useSession } from '../state/session';
 import type { DMConversation, DMParticipant } from '../stores/dmStore';
 import { useFriendStore } from '../stores/friendStore';
+import { useSecurityStore } from '../stores/securityStore';
 import { Avatar } from './components/Avatar';
 import { bodyFontStyle, displayFontStyle, radii, spacing, useTheme } from './theme';
 
@@ -139,6 +140,7 @@ export function GroupInfoSheet({
   const theme = useTheme();
   const api = useSession(s => s.api);
   const stage = useSession(s => s.stage);
+  const locked = useSecurityStore(s => s.locked);
   const friends = useFriendStore(s => s.friends);
   const blockedUserIds = useFriendStore(s => s.blockedUserIds);
   const [draftName, setDraftName] = useState('');
@@ -292,7 +294,7 @@ export function GroupInfoSheet({
 
   return (
     <Modal
-      visible={visible}
+      visible={visible && !locked}
       transparent
       animationType="slide"
       onRequestClose={onClose}

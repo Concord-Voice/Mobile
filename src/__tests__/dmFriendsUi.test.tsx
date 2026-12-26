@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { AccessibilityInfo, Alert } from 'react-native';
+import { AccessibilityInfo, Alert, Modal } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import ReactTestRenderer from 'react-test-renderer';
 import type { ConcordApi } from '../core/ConcordApi';
@@ -10,6 +10,7 @@ import * as friendService from '../services/friendService';
 import { useSession } from '../state/session';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
 import { useFriendStore } from '../stores/friendStore';
+import { useSecurityStore } from '../stores/securityStore';
 import { CreateGroupModal } from '../ui/CreateGroupModal';
 import { FriendsView } from '../ui/FriendsView';
 import { GroupInfoSheet } from '../ui/GroupInfoSheet';
@@ -198,6 +199,7 @@ async function typeByLabel(
 beforeEach(() => {
   useDMStore.getState().reset();
   useFriendStore.getState().reset();
+  useSecurityStore.setState({ locked: false });
   dmPreviewCache.clear();
   jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
   jest.spyOn(e2eeService, 'getChannelKeyMaterial').mockResolvedValue({
@@ -223,6 +225,7 @@ afterEach(async () => {
   });
   mounted = null;
   useSession.setState(initialSession);
+  useSecurityStore.setState({ locked: false });
   jest.restoreAllMocks();
 });
 
@@ -249,26 +252,26 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     expect(hideSpy).toHaveBeenCalledWith(api, CONV_ID);
 
     // Previews for plaintext, pending, attachment, and m1: envelopes
-    useDMStore.getState().setConversations([
-      makeConv({
-        lastMessage: {
-          content: 'plain',
-          userId: ALICE_ID,
-          createdAt: '2026-12-26T00:00:00.000Z',
-          plaintextPreview: 'Hey there',
-        },
-        unreadCount: 3,
-      }),
-      makeGroup({
-        lastMessage: {
-          content: 'm1:env',
-          userId: ALICE_ID,
-          createdAt: '2026-12-26T00:00:00.000Z',
-          keyVersion: 2,
-        },
-      }),
-    ]);
     await ReactTestRenderer.act(async () => {
+      useDMStore.getState().setConversations([
+        makeConv({
+          lastMessage: {
+            content: 'plain',
+            userId: ALICE_ID,
+            createdAt: '2026-12-26T00:00:00.000Z',
+            plaintextPreview: 'Hey there',
+          },
+          unreadCount: 3,
+        }),
+        makeGroup({
+          lastMessage: {
+            content: 'm1:env',
+            userId: ALICE_ID,
+            createdAt: '2026-12-26T00:00:00.000Z',
+            keyVersion: 2,
+          },
+        }),
+      ]);
       await Promise.resolve();
     });
     expect(allText(tree)).toContain('Hey there');
@@ -280,7 +283,8 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     await pressByText(tree, '+ Group');
     await pressByLabel(tree, 'Close create group modal');
 
-    await pressByText(tree, 'Friends');
+    // Friends badge reflects incoming request hydrated when MessagesTab mounted.
+    await pressByText(tree, 'Friends (1)');
     expect(allText(tree)).toContain('Add Friend');
   });
 
@@ -423,16 +427,16 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     await pressByLabel(tree, 'Accept bob');
     expect(api.respondFriendRequest).toHaveBeenCalledWith('req-in-1', 'accept');
 
-    useFriendStore.getState().setIncomingRequests([
-      {
-        id: 'req-in-2',
-        fromUserId: BOB_ID,
-        fromUsername: 'bob',
-        fromDisplayName: 'Bob',
-        createdAt: '2026-12-26T00:00:00.000Z',
-      },
-    ]);
     await ReactTestRenderer.act(async () => {
+      useFriendStore.getState().setIncomingRequests([
+        {
+          id: 'req-in-2',
+          fromUserId: BOB_ID,
+          fromUsername: 'bob',
+          fromDisplayName: 'Bob',
+          createdAt: '2026-12-26T00:00:00.000Z',
+        },
+      ]);
       await Promise.resolve();
     });
     await pressByLabel(tree, 'Decline bob');
@@ -453,10 +457,15 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     await pressByLabel(tree, 'Remove alice');
     expect(api.removeFriend).toHaveBeenCalledWith(ALICE_ID);
 
-    useFriendStore.getState().setFriends([
-      { userId: ALICE_ID, username: 'alice', displayName: 'Alice', status: 'online' },
-    ]);
     await ReactTestRenderer.act(async () => {
+      useFriendStore.getState().setFriends([
+        {
+          userId: ALICE_ID,
+          username: 'alice',
+          displayName: 'Alice',
+          status: 'online',
+        },
+      ]);
       await Promise.resolve();
     });
     await pressByLabel(tree, 'Block alice');
@@ -517,5 +526,65 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     expect(
       dmTree.root.findAll(n => n.props.accessibilityLabel === 'Group info'),
     ).toHaveLength(0);
+  });
+
+  it('hides native DM and group modals while app lock is active', async () => {
+    const api = makeApi();
+    useSession.setState({ stage: { kind: 'signed_in', userId: SELF_ID }, api });
+    useSecurityStore.setState({ locked: true });
+
+    const groupTree = await renderNode(
+      <GroupInfoSheet
+        visible
+        conversation={makeGroup()}
+        onClose={jest.fn()}
+        onLeftOrDeleted={jest.fn()}
+      />,
+    );
+    expect(groupTree.root.findByType(Modal).props.visible).toBe(false);
+
+    await ReactTestRenderer.act(async () => {
+      mounted?.unmount();
+    });
+    mounted = null;
+
+    const dmTree = await renderNode(
+      <NewDmModal visible onClose={jest.fn()} onOpened={jest.fn()} />,
+    );
+    expect(dmTree.root.findByType(Modal).props.visible).toBe(false);
+
+    await ReactTestRenderer.act(async () => {
+      mounted?.unmount();
+    });
+    mounted = null;
+
+    const createTree = await renderNode(
+      <CreateGroupModal visible onClose={jest.fn()} onCreated={jest.fn()} />,
+    );
+    expect(createTree.root.findByType(Modal).props.visible).toBe(false);
+  });
+
+  it('MessagesTab retries preview decryption after dmPreviewCache invalidation', async () => {
+    const conv = makeConv({
+      lastMessage: {
+        content: 'cipher-1',
+        userId: ALICE_ID,
+        createdAt: '2026-12-26T00:00:00.000Z',
+        keyVersion: 1,
+      },
+    });
+    const api = makeApi();
+    (api.listDmConversations as jest.Mock).mockResolvedValue([conv]);
+    useSession.setState({ stage: { kind: 'signed_in', userId: SELF_ID }, api });
+    const reqSpy = jest.spyOn(dmPreviewCache, 'request');
+
+    await renderNode(<MessagesTab onOpenConversation={jest.fn()} />);
+    expect(reqSpy).toHaveBeenCalledTimes(1);
+
+    await ReactTestRenderer.act(async () => {
+      dmPreviewCache.forget(conv.id);
+      await Promise.resolve();
+    });
+    expect(reqSpy).toHaveBeenCalledTimes(2);
   });
 });
