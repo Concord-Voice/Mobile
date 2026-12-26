@@ -188,8 +188,10 @@ describe('DmPreviewCache', () => {
 
     const listener = jest.fn();
     cache.subscribe(listener);
+    const vBefore = cache.getInvalidationVersion();
     cache.forget('c1');
     expect(listener).toHaveBeenCalledTimes(1);
+    expect(cache.getInvalidationVersion()).toBe(vBefore + 1);
 
     let resolveFirst: ((v: string) => void) | undefined;
     let resolveSecond: ((v: string) => void) | undefined;

@@ -81,17 +81,27 @@ function mockApi() {
       createdAt: '2026-01-01T00:00:00.000Z',
     }),
     listDmConversations: jest.fn().mockResolvedValue([]),
+    listFriends: jest.fn().mockResolvedValue([]),
+    listFriendRequests: jest.fn().mockResolvedValue({
+      incoming: [],
+      outgoing: [],
+    }),
   } as unknown as ConcordApi;
 }
 
 describe('realtimeBridge', () => {
   beforeEach(() => {
     jest.restoreAllMocks();
+    e2eeService.setRecipientKeyGate(null);
     useDMStore.getState().reset();
     useFriendStore.getState().reset();
     useChatStore.getState().reset();
     useUIStore.getState().reset();
     dmPreviewCache.clear();
+  });
+
+  afterEach(() => {
+    e2eeService.setRecipientKeyGate(null);
   });
 
   it('maps connection state and detaches all listeners cleanly', () => {
@@ -308,6 +318,11 @@ describe('realtimeBridge', () => {
       .spyOn(dmService, 'handleKeyRevocationRotation')
       .mockResolvedValue();
 
+    // Fail closed when no RecipientKeyGate is configured.
+    fake.emit('key_needed', { user_id: 'u-2', channel_ids: ['conv-1'] });
+    expect(pendingSpy).not.toHaveBeenCalled();
+
+    e2eeService.setRecipientKeyGate(async (_userId, key) => key);
     fake.emit('key_needed', { user_id: 'u-2', channel_ids: ['conv-1'] });
     expect(pendingSpy).toHaveBeenCalledTimes(1);
 
@@ -471,5 +486,19 @@ describe('realtimeBridge', () => {
     expect(useChatStore.getState().messagesByScope.get('conv-1') ?? []).toHaveLength(0);
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(api.getDmConversation).toHaveBeenCalledWith('conv-1');
+  });
+
+  it('reconciles conversations and friends on connection_ready after disconnect', () => {
+    const api = mockApi();
+    const fake = createFakeWs();
+    attachRealtimeBridge(fake.ws, api);
+
+    fake.emitState('reconnecting');
+    expect(api.listDmConversations).not.toHaveBeenCalled();
+    expect(api.listFriends).not.toHaveBeenCalled();
+
+    fake.emit('connection_ready', { client_id: 'c1', user_id: 'self' });
+    expect(api.listDmConversations).toHaveBeenCalledTimes(1);
+    expect(api.listFriends).toHaveBeenCalledTimes(1);
   });
 });

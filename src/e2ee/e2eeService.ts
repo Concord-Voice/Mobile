@@ -205,6 +205,10 @@ export class E2EEService {
   setRecipientKeyGate(gate: RecipientKeyGate | null): void {
     this.recipientKeyGate = gate;
   }
+
+  hasRecipientKeyGate(): boolean {
+    return this.recipientKeyGate !== null;
+  }
   private keySessionGeneration = 0;
   private keyClearGeneration = 0;
   private rateLimitedUntil = 0;

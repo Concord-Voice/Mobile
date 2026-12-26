@@ -9,7 +9,10 @@ import {
 import ReactTestRenderer from 'react-test-renderer';
 import App from '../App';
 import type { Attachment, ConcordApi } from '../src/core/ConcordApi';
+import { dmPreviewCache } from '../src/services/dmPreviewCache';
 import { useSession } from '../src/state/session';
+import { useDMStore } from '../src/stores/dmStore';
+import { useFriendStore } from '../src/stores/friendStore';
 import type { ChatLine } from '../src/state/conversation';
 import { Chat } from '../src/ui/Chat';
 
@@ -65,6 +68,9 @@ afterEach(async () => {
   Object.values(nativeFiles).forEach(f => f.mockClear());
   nativeFiles.previewAttachment.mockImplementation(async () => true);
   nativeFiles.saveAttachment.mockImplementation(async () => true);
+  useDMStore.getState().reset();
+  useFriendStore.getState().reset();
+  dmPreviewCache.clear();
   useSession.setState({
     ...actions,
     stage: { kind: 'signed_out' },
@@ -150,6 +156,21 @@ test('lists DM conversations once signed in', async () => {
     conversations: jest.fn(async () => [
       { id: 'd1', title: 'Peer', unreadCount: 2, lastActivity: 'now' },
     ]),
+    listDmConversations: jest.fn(async () => [
+      {
+        id: 'd1',
+        isGroup: false,
+        isPersonal: false,
+        name: null,
+        participants: [
+          { userId: 'u', username: 'me' },
+          { userId: 'p', username: 'peer', displayName: 'Peer' },
+        ],
+        lastMessage: null,
+        unreadCount: 2,
+        createdAt: '2026-12-26T00:00:00.000Z',
+      },
+    ]),
   } as unknown as ConcordApi;
   useSession.setState({ stage: { kind: 'signed_in', userId: 'u' }, api });
   const tree = await render();
@@ -168,6 +189,21 @@ test('opens a conversation from the list and comes back', async () => {
     },
     conversations: jest.fn(async () => [
       { id: 'd1', title: 'Peer', unreadCount: 0, lastActivity: 'now' },
+    ]),
+    listDmConversations: jest.fn(async () => [
+      {
+        id: 'd1',
+        isGroup: false,
+        isPersonal: false,
+        name: null,
+        participants: [
+          { userId: 'u', username: 'me' },
+          { userId: 'p', username: 'peer', displayName: 'Peer' },
+        ],
+        lastMessage: null,
+        unreadCount: 0,
+        createdAt: '2026-12-26T00:00:00.000Z',
+      },
     ]),
     dmHistory: jest.fn(async () => []),
     markDmRead: jest.fn(async () => {}),

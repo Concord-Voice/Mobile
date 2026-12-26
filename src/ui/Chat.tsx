@@ -44,6 +44,7 @@ import { recordUserActivity } from '../security/appLockController';
 import { Conversation, extension } from '../state/conversation';
 import { describeError, useSession } from '../state/session';
 import { useSecurityStore } from '../stores/securityStore';
+import type { DMConversation } from '../stores/dmStore';
 import { colors } from './theme';
 
 // ponytail: GIF lookups are kept for the app run, because the proxy allows 30 a
@@ -827,10 +828,14 @@ function useReduceMotion(): boolean {
 export function Chat({
   dm,
   onBack,
+  conversation: groupConversation,
+  onOpenGroupInfo,
   open = (api, identity, id, me) => new Conversation(api, identity, id, me),
 }: Readonly<{
   dm: DmSummary;
   onBack: () => void;
+  conversation?: DMConversation;
+  onOpenGroupInfo?: () => void;
   open?: (
     ...args: ConstructorParameters<typeof Conversation>
   ) => Pick<
@@ -982,6 +987,16 @@ export function Chat({
         <Text style={styles.title} numberOfLines={1}>
           {dm.title}
         </Text>
+        {groupConversation?.isGroup && onOpenGroupInfo ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Group info"
+            onPress={onOpenGroupInfo}
+            hitSlop={12}
+          >
+            <Text style={styles.back}>Info</Text>
+          </Pressable>
+        ) : null}
       </View>
       {error ? <Text style={styles.error}>{error}</Text> : null}
       {conversation?.dropped ? (

@@ -1,0 +1,534 @@
+/**
+ * Messages tab combining 1:1/Group/Notes-to-Self conversations with Friends.
+ */
+import { useEffect, useRef, useState } from 'react';
+import {
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { recordUserActivity } from '../security/appLockController';
+import { dmPreviewCache } from '../services/dmPreviewCache';
+import {
+  hideConversation,
+  hydrateConversations,
+  openPersonalThread,
+} from '../services/dmService';
+import { hydrateFriends } from '../services/friendService';
+import { describeError, useSession } from '../state/session';
+import { type DMConversation, useDMStore } from '../stores/dmStore';
+import { useFriendStore } from '../stores/friendStore';
+import { useSecurityStore } from '../stores/securityStore';
+import type { PresenceStatus } from '../types/auth';
+import { Avatar } from './components/Avatar';
+import { EmptyState } from './components/EmptyState';
+import { SkeletonList } from './components/SkeletonList';
+import { CreateGroupModal } from './CreateGroupModal';
+import { FriendsView } from './FriendsView';
+import { NewDmModal } from './NewDmModal';
+import { bodyFontStyle, radii, spacing, useTheme } from './theme';
+
+export interface MessagesTabProps {
+  onOpenConversation: (conversation: DMConversation) => void;
+}
+
+type Segment = 'Messages' | 'Friends';
+
+export function resolveConversationTitle(
+  conv: DMConversation,
+  selfId: string | null,
+): string {
+  if (conv.isPersonal) {
+    return 'Notes to self';
+  }
+  if (conv.name) {
+    return conv.name;
+  }
+  const peers = conv.participants.filter(p => p.userId !== selfId);
+  if (peers.length === 0) {
+    return 'Notes to self';
+  }
+  return peers.map(p => p.displayName ?? p.username).join(', ');
+}
+
+function previewText(conv: DMConversation): string {
+  const lm = conv.lastMessage;
+  if (!lm) {
+    return conv.isPersonal ? 'Your private notes' : 'No messages yet';
+  }
+  if (lm.plaintextPreview) {
+    return lm.plaintextPreview;
+  }
+  const entry = dmPreviewCache.get(conv.id, lm);
+  if (entry?.state === 'ready') {
+    return entry.plaintext;
+  }
+  if (entry?.state === 'pending') {
+    return 'Decrypting…';
+  }
+  if (lm.attachmentType) {
+    return `Attachment (${lm.attachmentType})`;
+  }
+  if (lm.content.startsWith('m1:')) {
+    return 'Encrypted message';
+  }
+  return 'Message preview unavailable';
+}
+
+function ConversationListPane({
+  conversations,
+  loading,
+  hasFilter,
+  selfId,
+  serverBase,
+  previewTick,
+  getPeerStatus,
+  onOpen,
+  onHide,
+}: Readonly<{
+  conversations: DMConversation[];
+  loading: boolean;
+  hasFilter: boolean;
+  selfId: string | null;
+  serverBase?: string;
+  previewTick: number;
+  getPeerStatus: (conv: DMConversation) => PresenceStatus | undefined;
+  onOpen: (conv: DMConversation) => void;
+  onHide: (convId: string) => void;
+}>) {
+  const theme = useTheme();
+  if (loading && conversations.length === 0) {
+    return <SkeletonList rows={6} />;
+  }
+  if (conversations.length === 0) {
+    const title = hasFilter
+      ? 'No matching conversations'
+      : 'No conversations yet';
+    const body = hasFilter
+      ? 'Try a different filter term.'
+      : 'Start a direct message, create a group, or open Notes to self.';
+    return <EmptyState title={title} body={body} />;
+  }
+  return (
+    <FlatList
+      data={conversations}
+      extraData={previewTick}
+      keyExtractor={c => c.id}
+      renderItem={({ item }) => {
+        const title = resolveConversationTitle(item, selfId);
+        return (
+          <View style={[styles.row, { borderBottomColor: theme.border }]}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => onOpen(item)}
+              style={styles.rowMain}
+            >
+              <Avatar
+                name={title}
+                imageUrl={item.iconUrl}
+                serverBase={serverBase}
+                status={getPeerStatus(item)}
+                size={42}
+              />
+              <View style={styles.rowText}>
+                <Text
+                  style={[
+                    bodyFontStyle(15, item.unreadCount > 0),
+                    { color: theme.text },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {title}
+                </Text>
+                <Text
+                  style={[bodyFontStyle(12), { color: theme.textMuted }]}
+                  numberOfLines={1}
+                >
+                  {previewText(item)}
+                </Text>
+              </View>
+              {item.unreadCount > 0 ? (
+                <Text
+                  style={[
+                    styles.badge,
+                    {
+                      color: theme.onBrand,
+                      backgroundColor: theme.accent,
+                    },
+                  ]}
+                >
+                  {item.unreadCount}
+                </Text>
+              ) : null}
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Hide ${title}`}
+              onPress={() => onHide(item.id)}
+              hitSlop={8}
+              style={[styles.hideBtn, { backgroundColor: theme.bgTertiary }]}
+            >
+              <Text style={[bodyFontStyle(11), { color: theme.textMuted }]}>
+                Hide
+              </Text>
+            </Pressable>
+          </View>
+        );
+      }}
+    />
+  );
+}
+
+export function MessagesTab({
+  onOpenConversation,
+}: Readonly<MessagesTabProps>) {
+  const theme = useTheme();
+  const api = useSession(s => s.api);
+  const stage = useSession(s => s.stage);
+  const conversations = useDMStore(s => s.conversations);
+  const friends = useFriendStore(s => s.friends);
+  const presenceByUserId = useFriendStore(s => s.presenceByUserId);
+  const incomingCount = useFriendStore(s => s.incomingRequests.length);
+  const locked = useSecurityStore(s => s.locked);
+  const [segment, setSegment] = useState<Segment>('Messages');
+  const [filter, setFilter] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [notesBusy, setNotesBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [newDmOpen, setNewDmOpen] = useState(false);
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const [previewTick, setPreviewTick] = useState(0);
+  const [retryTick, setRetryTick] = useState(0);
+  const lastInvalidationRef = useRef(dmPreviewCache.getInvalidationVersion());
+  const mountedRef = useRef(true);
+
+  const selfId = stage.kind === 'signed_in' ? stage.userId : null;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    return dmPreviewCache.subscribe(() => {
+      setPreviewTick(n => n + 1);
+      const nextInv = dmPreviewCache.getInvalidationVersion();
+      if (nextInv !== lastInvalidationRef.current) {
+        lastInvalidationRef.current = nextInv;
+        setRetryTick(n => n + 1);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!api) {
+      return;
+    }
+    if (typeof api.listFriends === 'function') {
+      hydrateFriends(api).catch(() => {});
+    }
+    if (typeof api.listDmConversations !== 'function') {
+      return;
+    }
+    let live = true;
+    setLoading(true);
+    setError(null);
+    hydrateConversations(api)
+      .catch(err => {
+        if (live) {
+          setError(describeError(err));
+        }
+      })
+      .finally(() => {
+        if (live) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [api]);
+
+  useEffect(() => {
+    if (locked) {
+      return;
+    }
+    for (const conv of conversations) {
+      if (conv.lastMessage) {
+        dmPreviewCache.request(conv.id, conv.lastMessage);
+      }
+    }
+  }, [conversations, retryTick, locked]);
+
+  const peerStatus = (conv: DMConversation): PresenceStatus | undefined => {
+    if (conv.isGroup || conv.isPersonal) {
+      return undefined;
+    }
+    const peer = conv.participants.find(p => p.userId !== selfId);
+    if (!peer) {
+      return undefined;
+    }
+    return (
+      presenceByUserId.get(peer.userId) ??
+      friends.find(f => f.userId === peer.userId)?.status
+    );
+  };
+
+  const openConv = (conv: DMConversation) => {
+    useDMStore.getState().clearUnread(conv.id);
+    useDMStore.getState().setActiveConversation(conv.id);
+    onOpenConversation(conv);
+  };
+
+  const handleNotes = async () => {
+    if (!api || notesBusy) {
+      return;
+    }
+    setNotesBusy(true);
+    setError(null);
+    try {
+      const conv = await openPersonalThread(api);
+      if (mountedRef.current) {
+        openConv(conv);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(describeError(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setNotesBusy(false);
+      }
+    }
+  };
+
+  const handleHide = async (convId: string) => {
+    if (!api) {
+      return;
+    }
+    setError(null);
+    try {
+      await hideConversation(api, convId);
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(describeError(err));
+      }
+    }
+  };
+
+  const q = filter.trim().toLowerCase();
+  const visible = q
+    ? conversations.filter(c =>
+        resolveConversationTitle(c, selfId).toLowerCase().includes(q),
+      )
+    : conversations;
+
+  const friendsLabel =
+    incomingCount > 0 ? `Friends (${incomingCount})` : 'Friends';
+  const msgSelected = segment === 'Messages';
+  const friendsSelected = segment === 'Friends';
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.switcher}>
+        <Pressable
+          accessibilityRole="tab"
+          accessibilityState={{ selected: msgSelected }}
+          onPress={() => setSegment('Messages')}
+          style={[
+            styles.segBtn,
+            { backgroundColor: msgSelected ? theme.accent : theme.bgTertiary },
+          ]}
+        >
+          <Text
+            style={[
+              bodyFontStyle(13, msgSelected),
+              { color: msgSelected ? theme.onBrand : theme.textSecondary },
+            ]}
+          >
+            Messages
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="tab"
+          accessibilityState={{ selected: friendsSelected }}
+          onPress={() => setSegment('Friends')}
+          style={[
+            styles.segBtn,
+            {
+              backgroundColor: friendsSelected
+                ? theme.accent
+                : theme.bgTertiary,
+            },
+          ]}
+        >
+          <Text
+            style={[
+              bodyFontStyle(13, friendsSelected),
+              { color: friendsSelected ? theme.onBrand : theme.textSecondary },
+            ]}
+          >
+            {friendsLabel}
+          </Text>
+        </Pressable>
+      </View>
+
+      {friendsSelected ? (
+        <FriendsView onOpenConversation={openConv} />
+      ) : (
+        <View style={styles.container}>
+          <View style={styles.actions}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setNewDmOpen(true)}
+              style={[styles.actionBtn, { backgroundColor: theme.accent }]}
+            >
+              <Text style={[bodyFontStyle(13, true), { color: theme.onBrand }]}>
+                + DM
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setNewGroupOpen(true)}
+              style={[styles.actionBtn, { backgroundColor: theme.bgTertiary }]}
+            >
+              <Text style={[bodyFontStyle(13, true), { color: theme.text }]}>
+                + Group
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={notesBusy}
+              onPress={handleNotes}
+              style={[styles.actionBtn, { backgroundColor: theme.bgTertiary }]}
+            >
+              <Text style={[bodyFontStyle(13, true), { color: theme.text }]}>
+                Notes
+              </Text>
+            </Pressable>
+          </View>
+          <TextInput
+            accessibilityLabel="Filter conversations"
+            placeholder="Filter conversations"
+            placeholderTextColor={theme.textMuted}
+            value={filter}
+            onChangeText={text => {
+              recordUserActivity();
+              setFilter(text);
+            }}
+            style={[
+              styles.input,
+              {
+                color: theme.text,
+                backgroundColor: theme.bgTertiary,
+                borderColor: theme.border,
+              },
+            ]}
+          />
+          {error ? (
+            <Text
+              style={[bodyFontStyle(13), styles.note, { color: theme.danger }]}
+            >
+              {error}
+            </Text>
+          ) : null}
+          <ConversationListPane
+            previewTick={previewTick}
+            conversations={visible}
+            loading={loading}
+            hasFilter={q.length > 0}
+            selfId={selfId}
+            serverBase={api?.apiOrigin}
+            getPeerStatus={peerStatus}
+            onOpen={openConv}
+            onHide={handleHide}
+          />
+        </View>
+      )}
+
+      <NewDmModal
+        visible={newDmOpen}
+        onClose={() => setNewDmOpen(false)}
+        onOpened={openConv}
+      />
+      <CreateGroupModal
+        visible={newGroupOpen}
+        onClose={() => setNewGroupOpen(false)}
+        onCreated={openConv}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  switcher: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.sm,
+  },
+  segBtn: {
+    flex: 1,
+    alignItems: 'center',
+    borderRadius: radii.pill,
+    paddingVertical: spacing.xs + 3,
+  },
+  actions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.sm,
+  },
+  actionBtn: {
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 3,
+  },
+  input: {
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    fontSize: 14,
+  },
+  note: {
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.xs,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm + 2,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  rowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  rowText: { flex: 1 },
+  badge: {
+    borderRadius: 10,
+    overflow: 'hidden',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  hideBtn: {
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs + 1,
+  },
+});
