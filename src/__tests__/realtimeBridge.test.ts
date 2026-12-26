@@ -1,0 +1,475 @@
+import type { ConcordApi } from '../core/ConcordApi';
+import type {
+  ConnectionState,
+  MobileWebSocketClient,
+} from '../core/MobileWebSocketClient';
+import { e2eeService } from '../e2ee/e2eeService';
+import { dmPreviewCache } from '../services/dmPreviewCache';
+import * as dmService from '../services/dmService';
+import { attachRealtimeBridge } from '../services/realtimeBridge';
+import { useChatStore } from '../stores/chatStore';
+import { useDMStore } from '../stores/dmStore';
+import { useFriendStore } from '../stores/friendStore';
+import { useUIStore } from '../stores/uiStore';
+
+type Handler = (event: unknown) => void;
+
+function createFakeWs() {
+  const handlers = new Map<string, Set<Handler>>();
+  const stateListeners = new Set<(state: ConnectionState) => void>();
+
+  const ws = {
+    on(type: string, handler: Handler) {
+      let set = handlers.get(type);
+      if (!set) {
+        set = new Set();
+        handlers.set(type, set);
+      }
+      set.add(handler);
+      return () => {
+        set?.delete(handler);
+      };
+    },
+    onConnectionState(listener: (state: ConnectionState) => void) {
+      stateListeners.add(listener);
+      return () => {
+        stateListeners.delete(listener);
+      };
+    },
+  } as unknown as MobileWebSocketClient;
+
+  return {
+    ws,
+    emit(type: string, data: unknown) {
+      const set = handlers.get(type);
+      if (!set) return;
+      for (const h of set) {
+        h({ type, data });
+      }
+    },
+    emitState(state: ConnectionState) {
+      for (const l of stateListeners) {
+        l(state);
+      }
+    },
+    listenerCount() {
+      let total = stateListeners.size;
+      for (const set of handlers.values()) {
+        total += set.size;
+      }
+      return total;
+    },
+  };
+}
+
+function mockApi() {
+  return {
+    userId: 'self',
+    authGeneration: 1,
+    apiOrigin: 'https://chat.concord.test',
+    getDmConversation: jest.fn().mockResolvedValue({
+      id: 'conv-1',
+      isGroup: true,
+      isPersonal: false,
+      name: 'Group',
+      participants: [
+        { userId: 'self', username: 'me', role: 'admin' },
+        { userId: 'u-2', username: 'bob', role: 'member' },
+      ],
+      lastMessage: null,
+      unreadCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }),
+    listDmConversations: jest.fn().mockResolvedValue([]),
+  } as unknown as ConcordApi;
+}
+
+describe('realtimeBridge', () => {
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    useDMStore.getState().reset();
+    useFriendStore.getState().reset();
+    useChatStore.getState().reset();
+    useUIStore.getState().reset();
+    dmPreviewCache.clear();
+  });
+
+  it('maps connection state and detaches all listeners cleanly', () => {
+    const fake = createFakeWs();
+    const detach = attachRealtimeBridge(fake.ws, mockApi());
+
+    fake.emitState('reconnecting');
+    expect(useUIStore.getState().connectionState).toBe('reconnecting');
+    fake.emitState('connected');
+    expect(useUIStore.getState().connectionState).toBe('connected');
+    fake.emitState('disconnected');
+    expect(useUIStore.getState().connectionState).toBe('offline');
+
+    detach();
+    expect(fake.listenerCount()).toBe(0);
+  });
+
+  it('handles friend requests, flat+nested accepts, removals, and code claims', () => {
+    const fake = createFakeWs();
+    attachRealtimeBridge(fake.ws, mockApi());
+
+    fake.emit('friend_request_received', {
+      id: 'req-1',
+      from_user_id: 'u-1',
+      from_username: 'alice',
+      created_at: '2026-01-01T00:00:00.000Z',
+    });
+    expect(useFriendStore.getState().incomingRequests).toHaveLength(1);
+
+    // Flat accept
+    fake.emit('friend_request_accepted', {
+      id: 'f-1',
+      user_id: 'u-2',
+      username: 'bob',
+    });
+    // Nested accept
+    fake.emit('friend_request_accepted', {
+      request_id: 'out-1',
+      friend: {
+        id: 'f-2',
+        user_id: 'u-3',
+        username: 'carol',
+        status: 'online',
+      },
+    });
+    expect(useFriendStore.getState().friends).toHaveLength(2);
+
+    // Code claim flat accepted
+    fake.emit('friend_code_claimed', {
+      friendship_id: 'f-3',
+      status: 'accepted',
+      user_id: 'u-4',
+      username: 'dave',
+    });
+    // Code claim nested request
+    fake.emit('friend_code_claimed', {
+      request: {
+        id: 'req-2',
+        from_user_id: 'u-5',
+        from_username: 'eve',
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    });
+    expect(useFriendStore.getState().friends).toHaveLength(3);
+    expect(useFriendStore.getState().incomingRequests).toHaveLength(2);
+
+    fake.emit('friend_removed', { user_id: 'u-2' });
+    expect(useFriendStore.getState().friends).toHaveLength(2);
+  });
+
+  it('handles presence snapshot, presence updates (skipping self), and profile_updated', () => {
+    useFriendStore.getState().setFriends([
+      { userId: 'u-1', username: 'alice', status: 'offline' },
+    ]);
+    useDMStore.getState().setConversations([
+      {
+        id: 'conv-1',
+        isGroup: false,
+        isPersonal: false,
+        name: null,
+        participants: [{ userId: 'u-1', username: 'alice' }],
+        lastMessage: null,
+        unreadCount: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+
+    const fake = createFakeWs();
+    attachRealtimeBridge(fake.ws, mockApi());
+
+    fake.emit('presence_snapshot', {
+      users: [{ user_id: 'u-1', status: 'dnd' }],
+    });
+    expect(useFriendStore.getState().friends[0].status).toBe('dnd');
+
+    fake.emit('presence', { user_id: 'u-1', status: 'online' });
+    expect(useFriendStore.getState().friends[0].status).toBe('online');
+
+    fake.emit('presence', { user_id: 'self', status: 'offline' });
+    fake.emit('profile_updated', {
+      user_id: 'u-1',
+      username: 'alice_new',
+      display_name: 'Alice',
+    });
+    expect(useFriendStore.getState().friends[0].username).toBe('alice_new');
+    expect(useDMStore.getState().conversations[0].participants[0].username).toBe(
+      'alice_new',
+    );
+  });
+
+  it('handles DM lifecycle, participant refetch on missing username, and unread notify keyVersion preservation', async () => {
+    const api = mockApi();
+    const fake = createFakeWs();
+    attachRealtimeBridge(fake.ws, api);
+    const revokeSpy = jest
+      .spyOn(e2eeService, 'revokeChannelAccess')
+      .mockImplementation(() => {});
+    const invSpy = jest
+      .spyOn(e2eeService, 'invalidateChannelKey')
+      .mockImplementation(() => {});
+
+    fake.emit('dm_conversation_created', {
+      conversation: {
+        id: 'conv-1',
+        is_group: true,
+        name: 'Team',
+        participants: [{ user_id: 'self', username: 'me', role: 'admin' }],
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+    });
+    expect(useDMStore.getState().conversations).toHaveLength(1);
+
+    // Missing username triggers REST refetch.
+    fake.emit('dm_participant_added', {
+      conversation_id: 'conv-1',
+      user_id: 'u-2',
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(api.getDmConversation).toHaveBeenCalledWith('conv-1');
+
+    // Message sets keyVersion = 3, unlabelled notify with same ciphertext preserves it.
+    fake.emit('dm_message', {
+      conversation_id: 'conv-1',
+      user_id: 'u-2',
+      content: 'cipher-xyz',
+      key_version: 3,
+      created_at: '2026-01-02T00:00:00.000Z',
+    });
+    expect(useDMStore.getState().conversations[0].lastMessage?.keyVersion).toBe(3);
+    expect(useDMStore.getState().conversations[0].unreadCount).toBe(1);
+
+    fake.emit('dm_unread_notify', {
+      conversation_id: 'conv-1',
+      last_message: {
+        content: 'cipher-xyz',
+        user_id: 'u-2',
+        created_at: '2026-01-02T00:00:00.000Z',
+      },
+    });
+    expect(useDMStore.getState().conversations[0].lastMessage?.keyVersion).toBe(3);
+    expect(useDMStore.getState().conversations[0].unreadCount).toBe(2);
+
+    fake.emit('dm_role_changed', {
+      conversation_id: 'conv-1',
+      user_id: 'u-2',
+      role: 'admin',
+    });
+    expect(
+      useDMStore
+        .getState()
+        .conversations[0].participants.find(p => p.userId === 'u-2')?.role,
+    ).toBe('admin');
+
+    // Non-terminal hide
+    fake.emit('dm_conversation_hidden', {
+      conversation_id: 'conv-1',
+      hidden_at: '2026-01-03T00:00:00.000Z',
+    });
+    expect(invSpy).toHaveBeenCalledWith('conv-1');
+    expect(useDMStore.getState().conversations).toHaveLength(0);
+
+    // Terminal delete
+    fake.emit('dm_group_deleted', { conversation_id: 'conv-1' });
+    expect(revokeSpy).toHaveBeenCalledWith('conv-1');
+  });
+
+  it('handles key_needed, key_revocation, key_delivered, and epoch_revoked error', () => {
+    useDMStore.getState().setConversations([
+      {
+        id: 'conv-1',
+        isGroup: true,
+        isPersonal: false,
+        name: 'Team',
+        participants: [
+          { userId: 'self', username: 'me' },
+          { userId: 'u-2', username: 'bob' },
+        ],
+        lastMessage: null,
+        unreadCount: 0,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    const fake = createFakeWs();
+    const api = mockApi();
+    attachRealtimeBridge(fake.ws, api);
+
+    const pendingSpy = jest
+      .spyOn(e2eeService, 'processPendingKeyRequests')
+      .mockResolvedValue();
+    const invSpy = jest
+      .spyOn(e2eeService, 'invalidateChannelKey')
+      .mockImplementation(() => {});
+    const rotSpy = jest
+      .spyOn(dmService, 'handleKeyRevocationRotation')
+      .mockResolvedValue();
+
+    fake.emit('key_needed', { user_id: 'u-2', channel_ids: ['conv-1'] });
+    expect(pendingSpy).toHaveBeenCalledTimes(1);
+
+    fake.emit('key_revocation', {
+      channel_id: 'conv-1',
+      revoked_epoch: 1,
+      new_epoch: 2,
+    });
+    expect(invSpy).toHaveBeenCalledWith('conv-1');
+    expect(rotSpy).toHaveBeenCalledWith(api, 'conv-1', 1, 2);
+
+    fake.emit('key_delivered', { channel_id: 'conv-1', user_id: 'self' });
+    fake.emit('error', { code: 'epoch_revoked', conversation_id: 'conv-1' });
+    expect(invSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('handles online_user_ids snapshot, direct participant add/remove, clear, purge, and unhide', () => {
+    useFriendStore.getState().setFriends([
+      { userId: 'u-1', username: 'alice', status: 'offline' },
+      { userId: 'u-2', username: 'bob', status: 'online' },
+    ]);
+    useDMStore.getState().setConversations([
+      {
+        id: 'conv-1',
+        isGroup: true,
+        isPersonal: false,
+        name: 'Team',
+        participants: [{ userId: 'self', username: 'me', role: 'admin' }],
+        lastMessage: null,
+        unreadCount: 2,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    useChatStore.getState().setMessages('conv-1', [
+      {
+        id: 'm-1',
+        channel_id: 'conv-1',
+        user_id: 'self',
+        username: 'me',
+        content: 'hi',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    const api = mockApi();
+    const fake = createFakeWs();
+    attachRealtimeBridge(fake.ws, api);
+    const revokeSpy = jest
+      .spyOn(e2eeService, 'revokeChannelAccess')
+      .mockImplementation(() => {});
+
+    fake.emit('presence_snapshot', { online_user_ids: ['u-1'] });
+    expect(useFriendStore.getState().friends[0].status).toBe('online');
+    expect(useFriendStore.getState().friends[1].status).toBe('offline');
+
+    fake.emit('dm_participant_added', {
+      conversation_id: 'conv-1',
+      user_id: 'u-2',
+      username: 'bob',
+    });
+    expect(useDMStore.getState().conversations[0].participants).toHaveLength(2);
+
+    fake.emit('dm_participant_removed', {
+      conversation_id: 'conv-1',
+      user_id: 'u-2',
+    });
+    expect(useDMStore.getState().conversations[0].participants).toHaveLength(1);
+
+    fake.emit('dm_conversation_cleared', {
+      conversation_id: 'conv-1',
+      cleared_at: '2026-01-02T00:00:00.000Z',
+    });
+    expect(useChatStore.getState().messagesByScope.get('conv-1') ?? []).toHaveLength(0);
+
+    fake.emit('dm_purged', {
+      conversation_id: 'conv-1',
+      purged_by: 'self',
+      deleted_count: 1,
+      range: 'all',
+    });
+
+    useDMStore.getState().clearUnread('conv-1');
+    expect(useDMStore.getState().conversations[0].unreadCount).toBe(0);
+
+    fake.emit('dm_conversation_hidden', {
+      conversation_id: 'conv-1',
+      hidden_at: null,
+    });
+    expect(api.listDmConversations).toHaveBeenCalledTimes(1);
+
+    // Self removal is terminal
+    fake.emit('dm_participant_removed', {
+      conversation_id: 'conv-1',
+      user_id: 'self',
+    });
+    expect(revokeSpy).toHaveBeenCalledWith('conv-1');
+    expect(useDMStore.getState().conversations).toHaveLength(0);
+  });
+
+  it('retains presence snapshot arriving before friends hydrate and preserves newer messages on expiry purge', async () => {
+    const api = mockApi();
+    const fake = createFakeWs();
+    attachRealtimeBridge(fake.ws, api);
+
+    // Snapshot arrives BEFORE hydrateFriends/setFriends
+    fake.emit('presence_snapshot', {
+      users: [{ user_id: 'u-9', status: 'dnd' }],
+    });
+    useFriendStore.getState().setFriends([
+      { userId: 'u-9', username: 'zoe', status: 'offline' },
+    ]);
+    expect(useFriendStore.getState().friends[0].status).toBe('dnd');
+
+    // Accepted flat friend event also preserves retained live presence
+    fake.emit('friend_request_accepted', {
+      id: 'f-9',
+      user_id: 'u-9',
+      username: 'zoe',
+    });
+    expect(
+      useFriendStore.getState().friends.find(f => f.userId === 'u-9')?.status,
+    ).toBe('dnd');
+
+    // Expiry purge keeps messages newer than expires_before
+    useChatStore.getState().setMessages('conv-1', [
+      {
+        id: 'old-m',
+        channel_id: 'conv-1',
+        user_id: 'self',
+        username: 'me',
+        content: 'old',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'new-m',
+        channel_id: 'conv-1',
+        user_id: 'self',
+        username: 'me',
+        content: 'new',
+        created_at: '2026-02-01T00:00:00.000Z',
+        updated_at: '2026-02-01T00:00:00.000Z',
+      },
+    ]);
+    fake.emit('dm_purged', {
+      conversation_id: 'conv-1',
+      reason: 'expiry',
+      purged_by: null,
+      expires_before: '2026-01-15T00:00:00.000Z',
+    });
+    const remaining = useChatStore.getState().messagesByScope.get('conv-1') ?? [];
+    expect(remaining.map(m => m.id)).toEqual(['new-m']);
+
+    // Bounded manual purge clears cached history and refreshes conversation metadata
+    fake.emit('dm_purged', {
+      conversation_id: 'conv-1',
+      purged_by: 'self',
+      deleted_count: 1,
+      range: '1h',
+    });
+    expect(useChatStore.getState().messagesByScope.get('conv-1') ?? []).toHaveLength(0);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(api.getDmConversation).toHaveBeenCalledWith('conv-1');
+  });
+});

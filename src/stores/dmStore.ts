@@ -19,6 +19,7 @@ export interface DMParticipant {
 }
 
 export interface DMLastMessage {
+  id?: string;
   content: string;
   userId: string;
   username?: string;
@@ -59,16 +60,33 @@ function sortByActivity(list: DMConversation[]): DMConversation[] {
 export interface DMState {
   conversations: DMConversation[];
   activeConversationId: string | null;
+  mutationVersion: number;
   setConversations(conversations: DMConversation[]): void;
   upsertConversation(conversation: DMConversation): void;
   updateConversation(
     conversationId: string,
     updates: Partial<Omit<DMConversation, 'id'>>,
   ): void;
+  updateParticipantProfile(
+    userId: string,
+    updates: Partial<Omit<DMParticipant, 'userId'>>,
+  ): void;
+  updateLastMessage(
+    conversationId: string,
+    lastMessage: DMLastMessage,
+  ): void;
+  incrementUnread(conversationId: string): void;
+  clearUnread(conversationId: string): void;
   setActiveConversation(conversationId: string | null): void;
-  /** Non-terminal hide: clears cached view messages but retains membership. */
+  /**
+   * Non-terminal hide: clears cached view messages and removes from list
+   * while callers must call `invalidateChannelKey` (never `revokeChannelAccess`).
+   */
   hideConversation(conversationId: string): void;
-  /** Terminal leave/kick/delete: removes conversation and clears cached messages. */
+  /**
+   * Terminal leave/kick/delete: removes conversation and clears cached messages.
+   * Callers must pair with `revokeChannelAccess`.
+   */
   purgeConversation(conversationId: string): void;
   reset(): void;
 }
@@ -77,7 +95,24 @@ function initialState() {
   return {
     conversations: [] as DMConversation[],
     activeConversationId: null as string | null,
+    mutationVersion: 0,
   };
+}
+
+function removeFromView(
+  get: () => DMState,
+  set: (partial: Partial<DMState>) => void,
+  conversationId: string,
+): void {
+  useChatStore.getState().clearMessages(conversationId);
+  set({
+    conversations: get().conversations.filter(c => c.id !== conversationId),
+    activeConversationId:
+      get().activeConversationId === conversationId
+        ? null
+        : get().activeConversationId,
+    mutationVersion: get().mutationVersion + 1,
+  });
 }
 
 export const useDMStore = create<DMState>((set, get) => ({
@@ -90,14 +125,99 @@ export const useDMStore = create<DMState>((set, get) => ({
   upsertConversation(conversation) {
     const current = get().conversations;
     const filtered = current.filter(c => c.id !== conversation.id);
-    set({ conversations: sortByActivity([...filtered, conversation]) });
+    set({
+      conversations: sortByActivity([...filtered, conversation]),
+      mutationVersion: get().mutationVersion + 1,
+    });
   },
 
   updateConversation(conversationId, updates) {
     const next = get().conversations.map(c =>
       c.id === conversationId ? { ...c, ...updates } : c,
     );
-    set({ conversations: sortByActivity(next) });
+    set({
+      conversations: sortByActivity(next),
+      mutationVersion: get().mutationVersion + 1,
+    });
+  },
+
+  updateParticipantProfile(userId, updates) {
+    const current = get().conversations;
+    let changed = false;
+    const next = current.map(conv => {
+      let convChanged = false;
+      const participants = conv.participants.map(p => {
+        if (p.userId !== userId) return p;
+        convChanged = true;
+        return { ...p, ...updates };
+      });
+      if (!convChanged) return conv;
+      changed = true;
+      return { ...conv, participants };
+    });
+    if (changed) {
+      set({ conversations: next });
+    }
+  },
+
+  updateLastMessage(conversationId, lastMessage) {
+    const current = get().conversations;
+    let changed = false;
+    const next = current.map(conv => {
+      if (conv.id !== conversationId) return conv;
+      changed = true;
+      const existing = conv.lastMessage;
+      const preservedKeyVersion =
+        lastMessage.keyVersion === undefined &&
+        existing !== null &&
+        existing.content === lastMessage.content &&
+        existing.keyVersion !== undefined
+          ? existing.keyVersion
+          : lastMessage.keyVersion;
+      const merged: DMLastMessage =
+        preservedKeyVersion !== undefined
+          ? { ...lastMessage, keyVersion: preservedKeyVersion }
+          : { ...lastMessage };
+      return { ...conv, lastMessage: merged };
+    });
+    if (changed) {
+      set({
+        conversations: sortByActivity(next),
+        mutationVersion: get().mutationVersion + 1,
+      });
+    }
+  },
+
+  incrementUnread(conversationId) {
+    const current = get().conversations;
+    let changed = false;
+    const next = current.map(conv => {
+      if (conv.id !== conversationId) return conv;
+      changed = true;
+      return { ...conv, unreadCount: conv.unreadCount + 1 };
+    });
+    if (changed) {
+      set({
+        conversations: next,
+        mutationVersion: get().mutationVersion + 1,
+      });
+    }
+  },
+
+  clearUnread(conversationId) {
+    const current = get().conversations;
+    let changed = false;
+    const next = current.map(conv => {
+      if (conv.id !== conversationId || conv.unreadCount === 0) return conv;
+      changed = true;
+      return { ...conv, unreadCount: 0 };
+    });
+    if (changed) {
+      set({
+        conversations: next,
+        mutationVersion: get().mutationVersion + 1,
+      });
+    }
   },
 
   setActiveConversation(conversationId) {
@@ -105,18 +225,11 @@ export const useDMStore = create<DMState>((set, get) => ({
   },
 
   hideConversation(conversationId) {
-    get().purgeConversation(conversationId);
+    removeFromView(get, set, conversationId);
   },
 
   purgeConversation(conversationId) {
-    useChatStore.getState().clearMessages(conversationId);
-    set({
-      conversations: get().conversations.filter(c => c.id !== conversationId),
-      activeConversationId:
-        get().activeConversationId === conversationId
-          ? null
-          : get().activeConversationId,
-    });
+    removeFromView(get, set, conversationId);
   },
 
   reset() {

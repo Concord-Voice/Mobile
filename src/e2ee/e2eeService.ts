@@ -955,17 +955,30 @@ export class E2EEService {
     throw new Error('channel key rotation distribution failed');
   }
 
-  private async readCurrentDMKeyVersion(conversationId: string): Promise<number> {
+  private async readCurrentDMKeyVersion(
+    conversationId: string,
+    allowRevokedSuccessor = false,
+  ): Promise<number> {
     try {
       const { keyVersion } = await this.getChannelKeyMaterial(conversationId);
       return keyVersion;
     } catch (err) {
-      const code = err instanceof E2EEKeyUnavailableError ? err.code : undefined;
-      if (code === 'REVOKED_EPOCH') {
-        throw new DMRotationError('This conversation is being re-keyed; try again shortly');
-      }
-      if (code === 'NO_KEY_YET') {
-        throw new DMRotationError('You need the current key to rotate it');
+      if (err instanceof E2EEKeyUnavailableError) {
+        if (err.code === 'REVOKED_EPOCH') {
+          if (
+            allowRevokedSuccessor &&
+            isPositiveSafeInt(err.successorEpoch) &&
+            err.successorEpoch >= 2
+          ) {
+            return err.successorEpoch - 1;
+          }
+          throw new DMRotationError(
+            'This conversation is being re-keyed; try again shortly',
+          );
+        }
+        if (err.code === 'NO_KEY_YET') {
+          throw new DMRotationError('You need the current key to rotate it');
+        }
       }
       throw new DMRotationError("Couldn't read the current key; try again");
     }
@@ -997,9 +1010,15 @@ export class E2EEService {
     conversationId: string,
     participantIds: string[],
     operationGuard: E2EEChannelOperationGuard = this.createChannelOperationGuard(conversationId),
+    expectedNextVersion?: number,
   ): Promise<RawApiResponse> {
     operationGuard.assertCurrent();
-    const currentVersion = await this.readCurrentDMKeyVersion(conversationId);
+    const nextVersion =
+      expectedNextVersion !== undefined &&
+      isPositiveSafeInt(expectedNextVersion) &&
+      expectedNextVersion >= 2
+        ? expectedNextVersion
+        : (await this.readCurrentDMKeyVersion(conversationId, true)) + 1;
     operationGuard.assertCurrent();
     const api = this.requireApi();
     const { memberPublicKeys, wrappedKeyVersions } = await this.fetchDMParticipantKeys(
@@ -1019,7 +1038,7 @@ export class E2EEService {
       `/dm/conversations/${encodeURIComponent(conversationId)}/rotate-key`,
       {
         wrapped_keys: wrappedKeys,
-        key_version: currentVersion + 1,
+        key_version: nextVersion,
         key_fingerprint: keyFingerprint,
         wrapped_key_versions: wrappedKeyVersions,
       },
@@ -1031,6 +1050,56 @@ export class E2EEService {
       throw new DMRotationError('Recipient encryption keys changed; retry rotation');
     }
     return res;
+  }
+
+  /** Claims a server-fenced successor epoch after another member leaves/is removed. */
+  async claimDMSuccessorEpoch(
+    conversationId: string,
+    participantIds: string[],
+    targetEpoch: number,
+    operationGuard: E2EEChannelOperationGuard = this.createChannelOperationGuard(conversationId),
+  ): Promise<'claimed' | 'already_claimed'> {
+    if (!isPositiveSafeInt(targetEpoch) || targetEpoch < 2) {
+      throw new DMRotationError('Invalid successor key epoch');
+    }
+    operationGuard.assertCurrent();
+    const api = this.requireApi();
+    const { memberPublicKeys, wrappedKeyVersions } =
+      await this.fetchDMParticipantKeys(api, participantIds);
+    operationGuard.assertCurrent();
+    const { wrappedKeys, keyFingerprint } = await this.wrapFreshKeyForMembers(
+      memberPublicKeys,
+      operationGuard,
+    );
+    if (Object.keys(wrappedKeys).length !== memberPublicKeys.size) {
+      throw new DMRotationError("A participant's encryption key could not be used");
+    }
+    const res = await api.e2eeRawRequest(
+      'POST',
+      `/e2ee/keys/${encodeURIComponent(conversationId)}`,
+      {
+        wrapped_keys: wrappedKeys,
+        key_version: targetEpoch,
+        key_fingerprint: keyFingerprint,
+        wrapped_key_versions: wrappedKeyVersions,
+      },
+    );
+    operationGuard.assertCurrent();
+    if (res.ok) {
+      this.invalidateChannelKey(conversationId);
+      return 'claimed';
+    }
+    if (res.status === 409) {
+      const code = (res.data as ErrorResponseShape | null)?.code;
+      if (code === 'stale_recipients') {
+        throw new DMRotationError(
+          'A participant changed their encryption key; please retry',
+        );
+      }
+      this.invalidateChannelKey(conversationId);
+      return 'already_claimed';
+    }
+    throw new DMRotationError('Failed to claim successor key epoch');
   }
 
   private isPendingSessionCurrent(generation: number): boolean {
