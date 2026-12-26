@@ -248,21 +248,29 @@ async function uploadInitialKeys(
   throw new ApiError(res.status, 'KEY_INIT_FAILED');
 }
 
+const MAX_HYDRATE_ATTEMPTS = 2;
+
 export async function hydrateConversations(
   api: ConcordApi,
 ): Promise<DMConversation[]> {
   const gen = lifecycleGeneration;
-  const startConvGens = new Map(conversationGenerations);
-  const conversations = await api.listDmConversations();
-  if (!isLifecycleCurrent(gen)) {
-    return [];
+  for (let attempt = 0; attempt < MAX_HYDRATE_ATTEMPTS; attempt += 1) {
+    const startConvGens = new Map(conversationGenerations);
+    const startMutationVersion = useDMStore.getState().mutationVersion;
+    const conversations = await api.listDmConversations();
+    if (!isLifecycleCurrent(gen)) {
+      return [];
+    }
+    const surviving = conversations.filter(
+      conv =>
+        getConversationGeneration(conv.id) === (startConvGens.get(conv.id) ?? 0),
+    );
+    if (useDMStore.getState().mutationVersion === startMutationVersion) {
+      useDMStore.getState().setConversations(surviving);
+      return surviving;
+    }
   }
-  const surviving = conversations.filter(
-    conv =>
-      getConversationGeneration(conv.id) === (startConvGens.get(conv.id) ?? 0),
-  );
-  useDMStore.getState().setConversations(surviving);
-  return surviving;
+  return useDMStore.getState().conversations;
 }
 
 /**

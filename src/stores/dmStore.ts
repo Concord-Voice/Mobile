@@ -59,6 +59,7 @@ function sortByActivity(list: DMConversation[]): DMConversation[] {
 export interface DMState {
   conversations: DMConversation[];
   activeConversationId: string | null;
+  mutationVersion: number;
   setConversations(conversations: DMConversation[]): void;
   upsertConversation(conversation: DMConversation): void;
   updateConversation(
@@ -93,6 +94,7 @@ function initialState() {
   return {
     conversations: [] as DMConversation[],
     activeConversationId: null as string | null,
+    mutationVersion: 0,
   };
 }
 
@@ -108,6 +110,7 @@ function removeFromView(
       get().activeConversationId === conversationId
         ? null
         : get().activeConversationId,
+    mutationVersion: get().mutationVersion + 1,
   });
 }
 
@@ -121,14 +124,20 @@ export const useDMStore = create<DMState>((set, get) => ({
   upsertConversation(conversation) {
     const current = get().conversations;
     const filtered = current.filter(c => c.id !== conversation.id);
-    set({ conversations: sortByActivity([...filtered, conversation]) });
+    set({
+      conversations: sortByActivity([...filtered, conversation]),
+      mutationVersion: get().mutationVersion + 1,
+    });
   },
 
   updateConversation(conversationId, updates) {
     const next = get().conversations.map(c =>
       c.id === conversationId ? { ...c, ...updates } : c,
     );
-    set({ conversations: sortByActivity(next) });
+    set({
+      conversations: sortByActivity(next),
+      mutationVersion: get().mutationVersion + 1,
+    });
   },
 
   updateParticipantProfile(userId, updates) {
@@ -171,7 +180,10 @@ export const useDMStore = create<DMState>((set, get) => ({
       return { ...conv, lastMessage: merged };
     });
     if (changed) {
-      set({ conversations: sortByActivity(next) });
+      set({
+        conversations: sortByActivity(next),
+        mutationVersion: get().mutationVersion + 1,
+      });
     }
   },
 
@@ -184,7 +196,10 @@ export const useDMStore = create<DMState>((set, get) => ({
       return { ...conv, unreadCount: conv.unreadCount + 1 };
     });
     if (changed) {
-      set({ conversations: next });
+      set({
+        conversations: next,
+        mutationVersion: get().mutationVersion + 1,
+      });
     }
   },
 
@@ -197,7 +212,10 @@ export const useDMStore = create<DMState>((set, get) => ({
       return { ...conv, unreadCount: 0 };
     });
     if (changed) {
-      set({ conversations: next });
+      set({
+        conversations: next,
+        mutationVersion: get().mutationVersion + 1,
+      });
     }
   },
 

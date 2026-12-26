@@ -117,6 +117,29 @@ describe('dmService', () => {
     resolveList?.([makeConv({ id: 'conv-1' }), makeConv({ id: 'conv-2' })]);
     const filtered = await pending;
     expect(filtered.map(c => c.id)).toEqual(['conv-2']);
+
+    // Intervening realtime upsert retries hydration instead of overwriting
+    let resolveFirst: ((v: DMConversation[]) => void) | undefined;
+    const retryApi = mockApi({
+      listDmConversations: jest
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<DMConversation[]>(resolve => {
+              resolveFirst = resolve;
+            }),
+        )
+        .mockResolvedValueOnce([
+          makeConv({ id: 'conv-live' }),
+          makeConv({ id: 'conv-2' }),
+        ]),
+    });
+    const retryPromise = hydrateConversations(retryApi);
+    useDMStore.getState().upsertConversation(makeConv({ id: 'conv-live' }));
+    resolveFirst?.([makeConv({ id: 'conv-stale' })]);
+    const retried = await retryPromise;
+    expect(retryApi.listDmConversations).toHaveBeenCalledTimes(2);
+    expect(retried.map(c => c.id)).toEqual(['conv-live', 'conv-2']);
   });
 
   it('ensureDmKey initializes keys only when pending === true', async () => {
