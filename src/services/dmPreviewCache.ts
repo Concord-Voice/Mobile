@@ -4,6 +4,7 @@
  * Keyed by `${conversationId}:${keyVersion ?? 0}:${ciphertext}` so rotated
  * epochs never reuse stale plaintext. Never latches `'failed'` on pending keys.
  */
+import type { MessageV1Context } from '../ConcordCrypto';
 import { e2eeService } from '../e2ee/e2eeService';
 import { isPendingKeyError } from '../protocol/e2eeErrors';
 import type { DMLastMessage } from '../stores/dmStore';
@@ -40,11 +41,19 @@ export class DmPreviewCache {
     return this.entries.get(cacheKey(conversationId, lastMessage));
   }
 
-  request(conversationId: string, lastMessage: DMLastMessage | null): void {
+  request(
+    conversationId: string,
+    lastMessage: DMLastMessage | null,
+    v1Context?: MessageV1Context,
+  ): void {
     if (!lastMessage?.content) {
       return;
     }
     if (lastMessage.plaintextPreview !== undefined) {
+      return;
+    }
+    // Do not send m1: envelopes to the legacy decryptor or latch permanent failure without context.
+    if (lastMessage.content.startsWith('m1:') && !v1Context) {
       return;
     }
     const key = cacheKey(conversationId, lastMessage);
@@ -53,9 +62,13 @@ export class DmPreviewCache {
     }
     const pendingEntry: PreviewEntry = { state: 'pending' };
     this.setEntry(conversationId, key, pendingEntry);
-    this.decryptAndStore(conversationId, key, pendingEntry, lastMessage).catch(
-      () => {},
-    );
+    this.decryptAndStore(
+      conversationId,
+      key,
+      pendingEntry,
+      lastMessage,
+      v1Context,
+    ).catch(() => {});
   }
 
   subscribe(listener: Listener): () => void {
@@ -160,6 +173,7 @@ export class DmPreviewCache {
     key: string,
     pendingEntry: PreviewEntry,
     lastMessage: DMLastMessage,
+    v1Context?: MessageV1Context,
   ): Promise<void> {
     const startGen = this.generation;
     const guard = e2eeService.createChannelOperationGuard(conversationId);
@@ -169,6 +183,7 @@ export class DmPreviewCache {
         conversationId,
         lastMessage.content,
         version,
+        v1Context,
       );
       if (this.generation !== startGen) {
         return;

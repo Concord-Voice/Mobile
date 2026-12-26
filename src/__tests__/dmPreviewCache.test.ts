@@ -42,7 +42,7 @@ describe('DmPreviewCache', () => {
     // Duplicate request while pending is a no-op.
     cache.request('c1', msg);
     expect(decryptSpy).toHaveBeenCalledTimes(1);
-    expect(decryptSpy).toHaveBeenCalledWith('c1', 'cipher-1', 2);
+    expect(decryptSpy).toHaveBeenCalledWith('c1', 'cipher-1', 2, undefined);
 
     await flush();
     expect(cache.get('c1', msg)).toEqual({
@@ -216,5 +216,37 @@ describe('DmPreviewCache', () => {
     resolveSecond?.('fresh');
     await flush();
     expect(cache.get('c1', msg)).toEqual({ state: 'ready', plaintext: 'fresh' });
+  });
+
+  it('skips m1: previews without v1Context and forwards v1Context when supplied', async () => {
+    const cache = new DmPreviewCache();
+    jest
+      .spyOn(e2eeService, 'createChannelOperationGuard')
+      .mockReturnValue({ assertCurrent: () => {} });
+    const decryptSpy = jest
+      .spyOn(e2eeService, 'decryptForChannelWithVersion')
+      .mockResolvedValue('v1 plain');
+
+    const v1Msg = makeMessage({ content: 'm1:payload', keyVersion: 2 });
+    cache.request('c1', v1Msg);
+    expect(decryptSpy).not.toHaveBeenCalled();
+    expect(cache.get('c1', v1Msg)).toBeUndefined();
+
+    const ctx = {
+      realm: 'r1',
+      scope: 'dm' as const,
+      scopeId: 'c1',
+      messageId: 'm1',
+      senderId: 'u-2',
+      keyEpoch: 2,
+      contentKind: 'message-body' as const,
+    };
+    cache.request('c1', v1Msg, ctx);
+    await flush();
+    expect(decryptSpy).toHaveBeenCalledWith('c1', 'm1:payload', 2, ctx);
+    expect(cache.get('c1', v1Msg)).toEqual({
+      state: 'ready',
+      plaintext: 'v1 plain',
+    });
   });
 });

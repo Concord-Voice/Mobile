@@ -19,6 +19,7 @@ export interface DMParticipant {
 }
 
 export interface DMLastMessage {
+  id?: string;
   content: string;
   userId: string;
   username?: string;

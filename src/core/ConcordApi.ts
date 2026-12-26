@@ -78,6 +78,7 @@ function parseDmLastMessage(raw: unknown): DMLastMessage | null {
     return null;
   }
   return {
+    id: optionalString(r.id),
     content: r.content,
     userId: typeof r.user_id === 'string' ? r.user_id : '',
     username: optionalString(r.username),

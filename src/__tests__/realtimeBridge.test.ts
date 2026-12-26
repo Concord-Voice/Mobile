@@ -421,6 +421,16 @@ describe('realtimeBridge', () => {
     ]);
     expect(useFriendStore.getState().friends[0].status).toBe('dnd');
 
+    // Accepted flat friend event also preserves retained live presence
+    fake.emit('friend_request_accepted', {
+      id: 'f-9',
+      user_id: 'u-9',
+      username: 'zoe',
+    });
+    expect(
+      useFriendStore.getState().friends.find(f => f.userId === 'u-9')?.status,
+    ).toBe('dnd');
+
     // Expiry purge keeps messages newer than expires_before
     useChatStore.getState().setMessages('conv-1', [
       {

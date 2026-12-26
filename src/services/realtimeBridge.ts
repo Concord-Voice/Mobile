@@ -276,6 +276,7 @@ function handleDmMessage(
   if (d.content !== undefined && d.created_at) {
     const firstAttachment = d.attachments?.[0];
     store.updateLastMessage(d.conversation_id, {
+      id: d.id,
       content: d.content,
       userId: d.user_id,
       username: d.username,

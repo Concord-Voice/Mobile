@@ -96,8 +96,13 @@ export const useFriendStore = create<FriendState>((set, get) => ({
 
   upsertFriend(friend) {
     const rest = get().friends.filter(f => f.userId !== friend.userId);
+    const retained = get().presenceByUserId.get(friend.userId);
+    const resolved =
+      retained && friend.status === 'offline' && retained !== 'offline'
+        ? { ...friend, status: retained }
+        : friend;
     set({
-      friends: [...rest, friend],
+      friends: [...rest, resolved],
       mutationVersion: get().mutationVersion + 1,
     });
   },
