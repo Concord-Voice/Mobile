@@ -921,25 +921,7 @@ export class ConcordApi {
         methods,
       };
     }
-    const verified: Extract<RecoveryVerifyResult, { kind: 'verified' }> = {
-      kind: 'verified',
-      recoveryToken: text(result.recovery_token),
-      hasRecoveryKey: result.has_recovery_key === true,
-    };
-    if (result.has_trusted_devices === true) verified.hasTrustedDevices = true;
-    if (typeof result.recovery_wrapped_private_key === 'string' && result.recovery_wrapped_private_key) {
-      verified.recoveryWrappedPrivateKey = result.recovery_wrapped_private_key;
-    }
-    if (typeof result.recovery_key_salt === 'string' && result.recovery_key_salt) {
-      verified.recoveryKeySalt = result.recovery_key_salt;
-    }
-    if (typeof result.recovery_wrapped_prefs_key === 'string' && result.recovery_wrapped_prefs_key) {
-      verified.recoveryWrappedPrefsKey = result.recovery_wrapped_prefs_key;
-    }
-    if (typeof result.recovery_prefs_key_salt === 'string' && result.recovery_prefs_key_salt) {
-      verified.recoveryPrefsKeySalt = result.recovery_prefs_key_salt;
-    }
-    return verified;
+    return this.parseVerifiedRecovery(result);
   }
 
   private parseVerifiedRecovery(
