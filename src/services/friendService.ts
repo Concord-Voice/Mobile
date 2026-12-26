@@ -57,14 +57,25 @@ export async function sendFriendRequest(
     const toUsername =
       'username' in target ? target.username.trim() : undefined;
     const toUserId = 'userId' in target ? target.userId : undefined;
-    useFriendStore.getState().addOutgoingRequest({
-      id: res.id,
-      fromUserId: api.userId,
-      fromUsername: '',
-      toUserId,
-      toUsername,
-      createdAt: res.createdAt,
+    const alreadyFriend = useFriendStore.getState().friends.some(f => {
+      if (toUserId !== undefined && f.userId === toUserId) {
+        return true;
+      }
+      return (
+        toUsername !== undefined &&
+        f.username.toLowerCase() === toUsername.toLowerCase()
+      );
     });
+    if (!alreadyFriend) {
+      useFriendStore.getState().addOutgoingRequest({
+        id: res.id,
+        fromUserId: api.userId,
+        fromUsername: '',
+        toUserId,
+        toUsername,
+        createdAt: res.createdAt,
+      });
+    }
   }
   return { status: res.status };
 }

@@ -456,6 +456,9 @@ export function attachRealtimeBridge(
               );
           }
         }
+      } else {
+        // Bounded manual purge: drop cached history so deleted rows cannot linger.
+        useChatStore.getState().clearMessages(convId);
       }
       if (isActive()) {
         refreshConversation(api, convId).catch(() => {});

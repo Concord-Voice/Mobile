@@ -252,12 +252,17 @@ export async function hydrateConversations(
   api: ConcordApi,
 ): Promise<DMConversation[]> {
   const gen = lifecycleGeneration;
+  const startConvGens = new Map(conversationGenerations);
   const conversations = await api.listDmConversations();
   if (!isLifecycleCurrent(gen)) {
     return [];
   }
-  useDMStore.getState().setConversations(conversations);
-  return conversations;
+  const surviving = conversations.filter(
+    conv =>
+      getConversationGeneration(conv.id) === (startConvGens.get(conv.id) ?? 0),
+  );
+  useDMStore.getState().setConversations(surviving);
+  return surviving;
 }
 
 /**

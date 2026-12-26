@@ -91,6 +91,19 @@ describe('friendService', () => {
     });
     await sendFriendRequest(autoApi, { userId: 'u-1' });
     expect(autoApi.listFriends).toHaveBeenCalledTimes(1);
+
+    // Delayed pending response does not re-add request if already accepted via WS
+    useFriendStore.getState().setFriends([
+      { userId: 'u-9', username: 'eve', status: 'online' },
+    ]);
+    await sendFriendRequest(api, { username: 'eve' });
+    expect(
+      useFriendStore.getState().outgoingRequests.map(r => r.toUsername),
+    ).toEqual(['carol']);
+    // Fresh check for a second userId-matched friend
+    useFriendStore.getState().setOutgoingRequests([]);
+    await sendFriendRequest(api, { userId: 'u-9' });
+    expect(useFriendStore.getState().outgoingRequests).toHaveLength(0);
   });
 
   it('accepts and declines incoming requests', async () => {

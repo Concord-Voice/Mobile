@@ -407,7 +407,7 @@ describe('realtimeBridge', () => {
     expect(useDMStore.getState().conversations).toHaveLength(0);
   });
 
-  it('retains presence snapshot arriving before friends hydrate and preserves newer messages on expiry purge', () => {
+  it('retains presence snapshot arriving before friends hydrate and preserves newer messages on expiry purge', async () => {
     const api = mockApi();
     const fake = createFakeWs();
     attachRealtimeBridge(fake.ws, api);
@@ -450,5 +450,16 @@ describe('realtimeBridge', () => {
     });
     const remaining = useChatStore.getState().messagesByScope.get('conv-1') ?? [];
     expect(remaining.map(m => m.id)).toEqual(['new-m']);
+
+    // Bounded manual purge clears cached history and refreshes conversation metadata
+    fake.emit('dm_purged', {
+      conversation_id: 'conv-1',
+      purged_by: 'self',
+      deleted_count: 1,
+      range: '1h',
+    });
+    expect(useChatStore.getState().messagesByScope.get('conv-1') ?? []).toHaveLength(0);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(api.getDmConversation).toHaveBeenCalledWith('conv-1');
   });
 });

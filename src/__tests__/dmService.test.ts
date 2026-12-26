@@ -97,11 +97,26 @@ describe('dmService', () => {
     useDMStore.getState().reset();
   });
 
-  it('hydrates conversations into dmStore', async () => {
+  it('hydrates conversations into dmStore and excludes terminally removed ones', async () => {
     const api = mockApi();
     const list = await hydrateConversations(api);
     expect(list).toHaveLength(1);
     expect(useDMStore.getState().conversations).toHaveLength(1);
+
+    let resolveList: ((v: DMConversation[]) => void) | undefined;
+    const raceApi = mockApi({
+      listDmConversations: jest.fn().mockImplementation(
+        () =>
+          new Promise<DMConversation[]>(resolve => {
+            resolveList = resolve;
+          }),
+      ),
+    });
+    const pending = hydrateConversations(raceApi);
+    markConversationRemoved('conv-1');
+    resolveList?.([makeConv({ id: 'conv-1' }), makeConv({ id: 'conv-2' })]);
+    const filtered = await pending;
+    expect(filtered.map(c => c.id)).toEqual(['conv-2']);
   });
 
   it('ensureDmKey initializes keys only when pending === true', async () => {
