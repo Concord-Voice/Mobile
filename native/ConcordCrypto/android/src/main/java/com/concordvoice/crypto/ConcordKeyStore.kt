@@ -23,6 +23,10 @@ class ConcordKeyStore {
     class SplitWrapKey(val key: ByteArray) : Entry
 
     class UpgradeSecret(val key: ByteArray) : Entry
+
+    class AuthorityDkx(val key: PrivateKey, val publicPoint97: ByteArray) : Entry
+
+    class AuthorityRoot(val key: PrivateKey, val publicPoint97: ByteArray) : Entry
   }
 
   private val entries = HashMap<String, Entry>()
@@ -65,6 +69,16 @@ class ConcordKeyStore {
     if (e !is Entry.UpgradeSecret) fail(Failure.WRONGKEYKIND)
     entries.remove(handle)
     return e.key
+  }
+
+  fun authorityDkx(handle: String): Pair<PrivateKey, ByteArray> {
+    val e = entry(handle) as? Entry.AuthorityDkx ?: fail(Failure.WRONGKEYKIND)
+    return e.key to e.publicPoint97.copyOf()
+  }
+
+  fun authorityRoot(handle: String): Pair<PrivateKey, ByteArray> {
+    val e = entry(handle) as? Entry.AuthorityRoot ?: fail(Failure.WRONGKEYKIND)
+    return e.key to e.publicPoint97.copyOf()
   }
 
   @Synchronized
@@ -555,6 +569,111 @@ class ConcordCryptoService(
       }
     } finally {
       sessionKey.fill(0)
+    }
+  }
+
+  fun sha384Base64(dataBase64: String): String =
+    encode(ConcordAuthorityCrypto.sha384(ConcordAuthorityCrypto.decodeCanonicalBase64(dataBase64, allowEmpty = true)))
+
+  fun sha512Base64(dataBase64: String): String =
+    encode(ConcordAuthorityCrypto.sha512(ConcordAuthorityCrypto.decodeCanonicalBase64(dataBase64, allowEmpty = true)))
+
+  fun validateRsa4096EkSpki(spkiBase64: String): Boolean =
+    ConcordAuthorityCrypto.validateRsa4096EkSpki(ConcordAuthorityCrypto.decodeCanonicalBase64(spkiBase64))
+
+  fun p384TlsPin(pointBase64: String): String =
+    encode(ConcordAuthorityCrypto.p384TlsPin(ConcordAuthorityCrypto.decodeCanonicalBase64(pointBase64)))
+
+  fun verifyP384Signature(pointBase64: String, messageBase64: String, signatureBase64: String): Boolean =
+    ConcordAuthorityCrypto.verifyP384Signature(
+      ConcordAuthorityCrypto.decodeCanonicalBase64(pointBase64),
+      ConcordAuthorityCrypto.decodeCanonicalBase64(messageBase64, allowEmpty = true),
+      ConcordAuthorityCrypto.decodeCanonicalBase64(signatureBase64),
+    )
+
+  fun verifyRsaPssSha256(spkiBase64: String, messageBase64: String, signatureBase64: String): Boolean =
+    ConcordAuthorityCrypto.verifyRsaPssSha256(
+      ConcordAuthorityCrypto.decodeCanonicalBase64(spkiBase64),
+      ConcordAuthorityCrypto.decodeCanonicalBase64(messageBase64, allowEmpty = true),
+      ConcordAuthorityCrypto.decodeCanonicalBase64(signatureBase64),
+    )
+
+  fun generateAuthorityDkxKeyPair(): Map<String, String> {
+    val (priv, pub97) = ConcordAuthorityCrypto.generateP384DkxKeyPair()
+    return mapOf(
+      "privateKeyHandle" to store.add(ConcordKeyStore.Entry.AuthorityDkx(priv, pub97)),
+      "publicKeyBase64" to encode(pub97),
+    )
+  }
+
+  fun openDeviceWrap(
+    dkxPrivateKeyHandle: String,
+    realmId: String,
+    accountId: String,
+    recipientDeviceId: String,
+    deviceEntryDigestBase64: String,
+    epkBase64: String,
+    nonceBase64: String,
+    ciphertextBase64: String,
+    expectRoot: Boolean,
+    expectedRootPointBase64: String?,
+    expectedEkSpkiBase64: String,
+  ): Map<String, String?> {
+    val (dkxPriv, dkxPub) = store.authorityDkx(dkxPrivateKeyHandle)
+    val digest = ConcordAuthorityCrypto.decodeCanonicalBase64(deviceEntryDigestBase64)
+    val epk = ConcordAuthorityCrypto.decodeCanonicalBase64(epkBase64)
+    val nonce = ConcordAuthorityCrypto.decodeCanonicalBase64(nonceBase64)
+    val ct = ConcordAuthorityCrypto.decodeCanonicalBase64(ciphertextBase64)
+    val expectedRoot =
+      if (expectedRootPointBase64.isNullOrEmpty()) null
+      else ConcordAuthorityCrypto.decodeCanonicalBase64(expectedRootPointBase64)
+    val expectedEk = ConcordAuthorityCrypto.decodeCanonicalBase64(expectedEkSpkiBase64)
+    val (ekPriv, rootPair) =
+      ConcordAuthorityCrypto.openWrapAndVerify(
+        dkxPriv, dkxPub, realmId, accountId, recipientDeviceId, digest, epk, nonce, ct,
+        expectRoot, expectedRoot, expectedEk,
+      )
+    val ekHandle = store.add(ConcordKeyStore.Entry.RsaPrivate(ekPriv))
+    val rootHandle =
+      rootPair?.let { (rk, rp) -> store.add(ConcordKeyStore.Entry.AuthorityRoot(rk, rp)) }
+    return mapOf("ekPrivateKeyHandle" to ekHandle, "rootPrivateKeyHandle" to rootHandle)
+  }
+
+  fun sealDeviceWrap(
+    realmId: String,
+    accountId: String,
+    recipientDeviceId: String,
+    recipientDkxBase64: String,
+    deviceEntryDigestBase64: String,
+    ekPrivateKeyHandle: String,
+    rootPrivateKeyHandle: String?,
+  ): Map<String, String> {
+    val recipientDkx = ConcordAuthorityCrypto.decodeCanonicalBase64(recipientDkxBase64)
+    val digest = ConcordAuthorityCrypto.decodeCanonicalBase64(deviceEntryDigestBase64)
+    val ekPriv = store.rsaPrivate(ekPrivateKeyHandle)
+    val ekPkcs8 = ConcordCrypto.pkcs8(ekPriv)
+    var rootPkcs8 = ByteArray(0)
+    try {
+      if (!rootPrivateKeyHandle.isNullOrEmpty()) {
+        val (rk, rp) = store.authorityRoot(rootPrivateKeyHandle)
+        val ecRoot = rk as? java.security.interfaces.ECPrivateKey ?: fail(Failure.WRONGKEYKIND)
+        rootPkcs8 = ConcordAuthorityCrypto.encodeCanonicalP384Pkcs8(ecRoot, rp)
+      }
+      val (ephPriv, ephPub) = ConcordAuthorityCrypto.generateP384DkxKeyPair()
+      val nonce = ByteArray(ConcordAuthorityCrypto.WRAP_NONCE_LENGTH).also { java.security.SecureRandom().nextBytes(it) }
+      val (epk, outNonce, ct) =
+        ConcordAuthorityCrypto.sealWrapDeterministic(
+          ephPriv, ephPub, nonce, realmId, accountId, recipientDeviceId,
+          recipientDkx, digest, rootPkcs8, ekPkcs8,
+        )
+      return mapOf(
+        "epkBase64" to encode(epk),
+        "nonceBase64" to encode(outNonce),
+        "ciphertextBase64" to encode(ct),
+      )
+    } finally {
+      ekPkcs8.fill(0)
+      rootPkcs8.fill(0)
     }
   }
 

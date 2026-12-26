@@ -37,7 +37,7 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.PSource
 import javax.crypto.spec.SecretKeySpec
 
-/** The exact same 21 cases as Swift ConcordCryptoError; JS sees E_CONCORD_CRYPTO_<name>. */
+/** The exact same 23 cases as Swift ConcordCryptoError; JS sees E_CONCORD_CRYPTO_<name>. */
 enum class Failure {
   INVALIDINPUT,
   KEYDERIVATIONFAILED,
@@ -60,6 +60,8 @@ enum class Failure {
   INVALIDCONTEXT,
   ECFAILURE,
   CANCELLED,
+  ROLLBACKREFUSED,
+  HEADTAMPERED,
 }
 
 /** Carries only the case: never a cause, key material or a system message. */

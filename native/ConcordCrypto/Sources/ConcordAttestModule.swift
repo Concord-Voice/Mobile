@@ -30,8 +30,10 @@ final class ConcordAttestModule: NSObject {
       let keyId: Any = try self.attest.storedKeyId().map { $0 as Any } ?? NSNull()
       return [
         "supported": ConcordAttest.isSupported,
+        "platform": "ios",
         "version": ConcordAttest.appVersion,
         "keyId": keyId,
+        "reason": ConcordAttest.isSupported ? "supported" : "unsupported_hardware",
       ] as [String: Any]
     }
   }

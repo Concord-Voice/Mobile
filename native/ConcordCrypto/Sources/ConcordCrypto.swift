@@ -37,6 +37,10 @@ public enum ConcordCryptoError: Error, Equatable {
   case ecFailure
   /// Attachment transfer cancelled (sign-out or dispose).
   case cancelled
+  /// Authority head rollback refused (monotonic seq/dseq/pin/enrollment invariant).
+  case rollbackRefused
+  /// Persisted authority head or high-water state failed integrity verification (never deleted).
+  case headTampered
 }
 
 extension Data {
@@ -1320,5 +1324,429 @@ enum DER {
     func finish() throws {
       guard offset == data.count else { throw ConcordCryptoError.invalidInput }
     }
+  }
+}
+
+/// Account-Key Authority v1 native crypto primitives (Hosted ADR-0045).
+/// Zero raw private keys, ECDH shared secrets, or HKDF keys ever leave native code.
+public enum ConcordAuthorityCrypto {
+  static let p384PointLength = 97
+  static let p384SigLength = 96
+  static let p384ScalarLength = 48
+  static let sha384Length = 48
+  static let sha512Length = 64
+  static let rsaEkSpkiLength = 550
+  static let rsaPssSigLength = 512
+  static let wrapNonceLength = 12
+  static let wrapTagLength = 16
+  static let maxWrapCiphertextLength = 4096
+  static let maxWrapPlaintextLength = 4080
+  static let canonicalP384Pkcs8Length = 185
+  static let p384SpkiLength = 120
+
+  static let wrapInfoPrefix = Data("concord-device-wrap/v1\0".utf8)
+  static let rootCheckPrefix = Data("concord-device-secrets-check/v1\0".utf8)
+
+  static let ekHdr = Data([
+    0x30, 0x82, 0x02, 0x22, 0x30, 0x0d, 0x06, 0x09,
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+    0x01, 0x05, 0x00, 0x03, 0x82, 0x02, 0x0f, 0x00,
+    0x30, 0x82, 0x02, 0x0a, 0x02, 0x82, 0x02, 0x01,
+    0x00,
+  ])
+  static let ekTrl = Data([0x02, 0x03, 0x01, 0x00, 0x01])
+
+  /// Canonical RFC 5480 SPKI prefix for id-ecPublicKey + secp384r1 + 97-byte uncompressed point.
+  static let p384SpkiPrefix = Data([
+    0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86,
+    0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b,
+    0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00,
+  ])
+
+  /// Canonical RFC 5958+5915 185-byte P-384 PKCS#8 PrivateKeyInfo (omits [0] params, includes [1] publicKey).
+  static let p384Pkcs8Prefix = Data([
+    0x30, 0x81, 0xb6, 0x02, 0x01, 0x00, 0x30, 0x10,
+    0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+    0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22,
+    0x04, 0x81, 0x9e, 0x30, 0x81, 0x9b, 0x02, 0x01,
+    0x01, 0x04, 0x30,
+  ])
+  static let p384Pkcs8PubTag = Data([0xa1, 0x64, 0x03, 0x62, 0x00])
+
+  private static let uuidRegex = try! NSRegularExpression(
+    pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+  public static func isCanonicalUUID(_ value: String) -> Bool {
+    let range = NSRange(value.startIndex..<value.endIndex, in: value)
+    return uuidRegex.firstMatch(in: value, options: [], range: range) != nil
+  }
+
+  public static func constantTimeEqual(_ lhs: Data, _ rhs: Data) -> Bool {
+    guard lhs.count == rhs.count else { return false }
+    var diff: UInt8 = 0
+    for (a, b) in zip(lhs, rhs) {
+      diff |= a ^ b
+    }
+    return diff == 0
+  }
+
+  public static func decodeCanonicalBase64(_ base64: String, allowEmpty: Bool = false) throws -> Data {
+    if base64.isEmpty {
+      if allowEmpty { return Data() }
+      throw ConcordCryptoError.invalidInput
+    }
+    guard let decoded = Data(base64Encoded: base64),
+      decoded.base64EncodedString() == base64
+    else {
+      throw ConcordCryptoError.invalidInput
+    }
+    return decoded
+  }
+
+  public static func sha384(_ data: Data) -> Data {
+    Data(SHA384.hash(data: data))
+  }
+
+  public static func sha512(_ data: Data) -> Data {
+    Data(SHA512.hash(data: data))
+  }
+
+  public static func validateRsa4096EkSpki(_ spki: Data) -> Bool {
+    guard spki.count == rsaEkSpkiLength,
+      spki.prefix(33) == ekHdr,
+      spki.suffix(5) == ekTrl,
+      (spki[spki.startIndex + 33] & 0x80) != 0
+    else {
+      return false
+    }
+    guard let pubKey = try? ConcordCrypto.publicKey(spki: spki),
+      let reexported = try? ConcordCrypto.spki(publicKey: pubKey)
+    else {
+      return false
+    }
+    return reexported == spki
+  }
+
+  /// Validates an uncompressed 97-byte P-384 point and returns SHA-384 of its canonical 120B SPKI DER.
+  public static func p384TlsPin(_ point: Data) throws -> Data {
+    guard point.count == p384PointLength, point[point.startIndex] == 0x04 else {
+      throw ConcordCryptoError.invalidInput
+    }
+    let key: P384.Signing.PublicKey
+    do {
+      key = try P384.Signing.PublicKey(x963Representation: point)
+    } catch {
+      throw ConcordCryptoError.invalidInput
+    }
+    let der = key.derRepresentation
+    guard der.count == p384SpkiLength,
+      der.prefix(23) == p384SpkiPrefix,
+      der.suffix(p384PointLength) == point
+    else {
+      throw ConcordCryptoError.invalidInput
+    }
+    return sha384(der)
+  }
+
+  /// ECDSA P-384 / SHA-384 verification over raw message bytes with 96-byte IEEE P1363 r || s.
+  public static func verifyP384Signature(point: Data, message: Data, signature: Data) -> Bool {
+    guard point.count == p384PointLength, point[point.startIndex] == 0x04,
+      signature.count == p384SigLength
+    else {
+      return false
+    }
+    guard let publicKey = try? P384.Signing.PublicKey(x963Representation: point),
+      let sig = try? P384.Signing.ECDSASignature(rawRepresentation: signature)
+    else {
+      return false
+    }
+    return publicKey.isValidSignature(sig, for: message)
+  }
+
+  /// Legacy RSA-PSS (SHA-256, MGF1-SHA-256, saltLen=32) against a canonical 550B EK SPKI.
+  public static func verifyRsaPssSha256(spki: Data, message: Data, signature: Data) -> Bool {
+    guard validateRsa4096EkSpki(spki), signature.count == rsaPssSigLength else {
+      return false
+    }
+    guard let publicKey = try? ConcordCrypto.publicKey(spki: spki) else {
+      return false
+    }
+    var error: Unmanaged<CFError>?
+    return SecKeyVerifySignature(
+      publicKey,
+      .rsaSignatureMessagePSSSHA256,
+      message as CFData,
+      signature as CFData,
+      &error
+    )
+  }
+
+  /// Parses strict canonical 185-byte P-384 PKCS#8 into (scalar d [48B], embedded public point Q [97B]).
+  public static func parseCanonicalP384Pkcs8(_ der: Data) throws -> (scalar: Data, publicPoint: Data) {
+    guard der.count == canonicalP384Pkcs8Length else {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    let s = der.startIndex
+    guard der[s..<(s + 35)] == p384Pkcs8Prefix,
+      der[(s + 83)..<(s + 88)] == p384Pkcs8PubTag,
+      der[s + 88] == 0x04
+    else {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    let scalar = Data(der[(s + 35)..<(s + 83)])
+    let pub = Data(der[(s + 88)..<(s + 185)])
+    // Validate point is on curve and scalar is valid.
+    guard (try? P384.Signing.PublicKey(x963Representation: pub)) != nil,
+      (try? P384.Signing.PrivateKey(rawRepresentation: scalar)) != nil
+    else {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    return (scalar, pub)
+  }
+
+  /// Encodes a P-384 signing private key to canonical 185-byte PKCS#8.
+  public static func encodeCanonicalP384Pkcs8(_ key: P384.Signing.PrivateKey) -> Data {
+    var scalar = key.rawRepresentation
+    defer { scalar.resetBytes(in: 0..<scalar.count) }
+    let pub = key.publicKey.x963Representation
+    var out = Data()
+    out.reserveCapacity(canonicalP384Pkcs8Length)
+    out.append(p384Pkcs8Prefix)
+    out.append(scalar)
+    out.append(p384Pkcs8PubTag)
+    out.append(pub)
+    return out
+  }
+
+  /// Strict canonical JSON encoder for ["concord-account-authority",1,"device-secrets","<root>","<ek>"].
+  public static func encodeDeviceSecrets(rootPkcs8: Data, ekPkcs8: Data) throws -> Data {
+    let rootB64 = rootPkcs8.base64EncodedString()
+    let ekB64 = ekPkcs8.base64EncodedString()
+    let json = "[\"concord-account-authority\",1,\"device-secrets\",\"\(rootB64)\",\"\(ekB64)\"]"
+    let data = Data(json.utf8)
+    guard data.count <= maxWrapPlaintextLength else {
+      throw ConcordCryptoError.invalidInput
+    }
+    return data
+  }
+
+  /// Strict canonical EN5 decoder for device-secrets. Re-encodes and compares byte-for-byte.
+  public static func decodeDeviceSecrets(_ bytes: Data) throws -> (rootPkcs8: Data, ekPkcs8: Data) {
+    guard bytes.count <= maxWrapPlaintextLength,
+      let arr = try? JSONSerialization.jsonObject(with: bytes, options: []) as? [Any],
+      arr.count == 5,
+      let domain = arr[0] as? String, domain == "concord-account-authority",
+      let verNum = arr[1] as? NSNumber,
+      CFGetTypeID(verNum) != CFBooleanGetTypeID(),
+      verNum.intValue == 1,
+      let tag = arr[2] as? String, tag == "device-secrets",
+      let rootB64 = arr[3] as? String,
+      let ekB64 = arr[4] as? String
+    else {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    var root = try decodeCanonicalBase64(rootB64, allowEmpty: true)
+    var ek = try decodeCanonicalBase64(ekB64, allowEmpty: false)
+    let canonical = try encodeDeviceSecrets(rootPkcs8: root, ekPkcs8: ek)
+    guard constantTimeEqual(canonical, bytes) else {
+      root.resetBytes(in: 0..<root.count)
+      ek.resetBytes(in: 0..<ek.count)
+      throw ConcordCryptoError.authenticationFailed
+    }
+    return (root, ek)
+  }
+
+  public static func wrapInfo(
+    realmId: String, accountId: String, recipientDeviceId: String,
+    epk: Data, recipientDkx: Data
+  ) -> Data {
+    var out = Data()
+    out.append(wrapInfoPrefix)
+    out.append(Data(realmId.utf8))
+    out.append(Data(accountId.utf8))
+    out.append(Data(recipientDeviceId.utf8))
+    out.append(epk)
+    out.append(recipientDkx)
+    return out
+  }
+
+  public static func wrapAad(
+    realmId: String, accountId: String, recipientDeviceId: String,
+    deviceEntryDigest: Data, epk: Data, nonce: Data
+  ) -> Data {
+    var out = Data()
+    out.append(Data(realmId.utf8))
+    out.append(Data(accountId.utf8))
+    out.append(Data(recipientDeviceId.utf8))
+    out.append(deviceEntryDigest)
+    out.append(epk)
+    out.append(nonce)
+    return out
+  }
+
+  static func sealWrapDeterministic(
+    ephemeralKey: P384.KeyAgreement.PrivateKey,
+    nonce: Data,
+    realmId: String,
+    accountId: String,
+    recipientDeviceId: String,
+    recipientDkx: Data,
+    deviceEntryDigest: Data,
+    rootPkcs8: Data,
+    ekPkcs8: Data
+  ) throws -> (epk: Data, nonce: Data, ciphertext: Data) {
+    guard isCanonicalUUID(realmId), isCanonicalUUID(accountId), isCanonicalUUID(recipientDeviceId),
+      deviceEntryDigest.count == sha384Length,
+      recipientDkx.count == p384PointLength, recipientDkx[recipientDkx.startIndex] == 0x04,
+      nonce.count == wrapNonceLength,
+      !ekPkcs8.isEmpty
+    else {
+      throw ConcordCryptoError.invalidInput
+    }
+    let peerKey: P384.KeyAgreement.PublicKey
+    do {
+      peerKey = try P384.KeyAgreement.PublicKey(x963Representation: recipientDkx)
+    } catch {
+      throw ConcordCryptoError.invalidInput
+    }
+    let epk = ephemeralKey.publicKey.x963Representation
+    var plaintext = try encodeDeviceSecrets(rootPkcs8: rootPkcs8, ekPkcs8: ekPkcs8)
+    defer { plaintext.resetBytes(in: 0..<plaintext.count) }
+    let info = wrapInfo(
+      realmId: realmId, accountId: accountId, recipientDeviceId: recipientDeviceId,
+      epk: epk, recipientDkx: recipientDkx)
+    let aad = wrapAad(
+      realmId: realmId, accountId: accountId, recipientDeviceId: recipientDeviceId,
+      deviceEntryDigest: deviceEntryDigest, epk: epk, nonce: nonce)
+    let shared = try ephemeralKey.sharedSecretFromKeyAgreement(with: peerKey)
+    let symKey = shared.hkdfDerivedSymmetricKey(
+      using: SHA384.self, salt: deviceEntryDigest, sharedInfo: info, outputByteCount: 32)
+    let gcmNonce = try AES.GCM.Nonce(data: nonce)
+    let sealed = try AES.GCM.seal(plaintext, using: symKey, nonce: gcmNonce, authenticating: aad)
+    let ct = sealed.ciphertext + sealed.tag
+    guard ct.count <= maxWrapCiphertextLength else {
+      throw ConcordCryptoError.invalidInput
+    }
+    return (epk, nonce, ct)
+  }
+
+  public static func openWrapAndVerify(
+    dkxPrivateKey: P384.KeyAgreement.PrivateKey,
+    realmId: String,
+    accountId: String,
+    recipientDeviceId: String,
+    deviceEntryDigest: Data,
+    epk: Data,
+    nonce: Data,
+    ciphertext: Data,
+    expectRoot: Bool,
+    expectedRootPoint: Data?,
+    expectedEkSpki: Data
+  ) throws -> (ekPrivateKey: SecKey, rootPrivateKey: P384.Signing.PrivateKey?) {
+    guard isCanonicalUUID(realmId), isCanonicalUUID(accountId), isCanonicalUUID(recipientDeviceId),
+      deviceEntryDigest.count == sha384Length,
+      epk.count == p384PointLength, epk[epk.startIndex] == 0x04,
+      nonce.count == wrapNonceLength,
+      ciphertext.count >= wrapTagLength, ciphertext.count <= maxWrapCiphertextLength,
+      validateRsa4096EkSpki(expectedEkSpki)
+    else {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    if expectRoot {
+      guard let rp = expectedRootPoint, rp.count == p384PointLength, rp[rp.startIndex] == 0x04 else {
+        throw ConcordCryptoError.authenticationFailed
+      }
+    }
+    let peerEpk: P384.KeyAgreement.PublicKey
+    let gcmNonce: AES.GCM.Nonce
+    do {
+      peerEpk = try P384.KeyAgreement.PublicKey(x963Representation: epk)
+      gcmNonce = try AES.GCM.Nonce(data: nonce)
+    } catch {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    let dkxPub = dkxPrivateKey.publicKey.x963Representation
+    let info = wrapInfo(
+      realmId: realmId, accountId: accountId, recipientDeviceId: recipientDeviceId,
+      epk: epk, recipientDkx: dkxPub)
+    let aad = wrapAad(
+      realmId: realmId, accountId: accountId, recipientDeviceId: recipientDeviceId,
+      deviceEntryDigest: deviceEntryDigest, epk: epk, nonce: nonce)
+    var plaintext: Data
+    do {
+      let shared = try dkxPrivateKey.sharedSecretFromKeyAgreement(with: peerEpk)
+      let symKey = shared.hkdfDerivedSymmetricKey(
+        using: SHA384.self, salt: deviceEntryDigest, sharedInfo: info, outputByteCount: 32)
+      let ctBody = ciphertext.dropLast(wrapTagLength)
+      let tag = ciphertext.suffix(wrapTagLength)
+      let box = try AES.GCM.SealedBox(nonce: gcmNonce, ciphertext: ctBody, tag: tag)
+      plaintext = try AES.GCM.open(box, using: symKey, authenticating: aad)
+    } catch {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    defer { plaintext.resetBytes(in: 0..<plaintext.count) }
+
+    var (rootPkcs8, ekPkcs8) = try decodeDeviceSecrets(plaintext)
+    defer {
+      rootPkcs8.resetBytes(in: 0..<rootPkcs8.count)
+      ekPkcs8.resetBytes(in: 0..<ekPkcs8.count)
+    }
+    // Check 2: root_pkcs8 present iff expectRoot.
+    guard (rootPkcs8.isEmpty == !expectRoot), !ekPkcs8.isEmpty else {
+      throw ConcordCryptoError.authenticationFailed
+    }
+
+    // Check 3 (root half): strict 185B canonical PKCS#8 + scalar-only sign proof under expectedRootPoint.
+    var verifiedRoot: P384.Signing.PrivateKey?
+    if expectRoot, let expectedRoot = expectedRootPoint {
+      var parsed = try parseCanonicalP384Pkcs8(rootPkcs8)
+      defer { parsed.scalar.resetBytes(in: 0..<parsed.scalar.count) }
+      guard constantTimeEqual(parsed.publicPoint, expectedRoot) else {
+        throw ConcordCryptoError.authenticationFailed
+      }
+      let rootKey: P384.Signing.PrivateKey
+      do {
+        rootKey = try P384.Signing.PrivateKey(rawRepresentation: parsed.scalar)
+      } catch {
+        throw ConcordCryptoError.authenticationFailed
+      }
+      let checkMsg = rootCheckPrefix + deviceEntryDigest
+      guard let sig = try? rootKey.signature(for: checkMsg),
+        verifyP384Signature(point: expectedRoot, message: checkMsg, signature: sig.rawRepresentation)
+      else {
+        throw ConcordCryptoError.authenticationFailed
+      }
+      verifiedRoot = rootKey
+    }
+
+    // Check 3 (EK half): canonical PKCS#8 re-export equality + RSA-OAEP-SHA256 probe round-trip.
+    guard let ekPriv = try? ConcordCrypto.privateKey(pkcs8: ekPkcs8),
+      var reexported = try? ConcordCrypto.pkcs8(privateKey: ekPriv)
+    else {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    let pkcs8Match = constantTimeEqual(reexported, ekPkcs8)
+    reexported.resetBytes(in: 0..<reexported.count)
+    guard pkcs8Match else {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    guard let ekPub = try? ConcordCrypto.publicKey(spki: expectedEkSpki) else {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    var probe = try ConcordCrypto.randomBytes(32)
+    defer { probe.resetBytes(in: 0..<probe.count) }
+    var err: Unmanaged<CFError>?
+    guard let probeCt = SecKeyCreateEncryptedData(
+      ekPub, .rsaEncryptionOAEPSHA256, probe as CFData, &err) as Data?,
+      var probeOut = SecKeyCreateDecryptedData(
+        ekPriv, .rsaEncryptionOAEPSHA256, probeCt as CFData, &err) as Data?
+    else {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    defer { probeOut.resetBytes(in: 0..<probeOut.count) }
+    guard constantTimeEqual(probe, probeOut) else {
+      throw ConcordCryptoError.authenticationFailed
+    }
+    return (ekPriv, verifiedRoot)
   }
 }
