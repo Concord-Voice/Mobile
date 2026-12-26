@@ -12,7 +12,7 @@ interface ReasonClass {
 const c = (verdict: Verdict, notice = false): ReasonClass => Object.freeze({ verdict, notice });
 
 /** Every Reason with its verdict and §2.12 notice column. */
-export const REASONS = Object.freeze({
+const REASONS_DEF = {
   ok: c('ok'),
   ok_accepted_pin: c('ok'), // LD-28: ok, flagged unverified
   network: c('transient'), // the caller's; the verifier never returns it
@@ -64,7 +64,10 @@ export const REASONS = Object.freeze({
   device_fork: c('withhold', true),
   device_rule: c('withhold', true),
   wrap_invalid: c('withhold'),
-} satisfies Record<string, ReasonClass>);
+};
+
+export const REASONS: Readonly<Record<keyof typeof REASONS_DEF, ReasonClass>> =
+  Object.freeze(REASONS_DEF);
 
 export type Reason = keyof typeof REASONS;
 

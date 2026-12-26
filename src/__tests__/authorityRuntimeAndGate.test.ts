@@ -185,7 +185,7 @@ describe('authorityService', () => {
           pin: new Uint8Array(0),
           segment: '',
           acceptedPin: false,
-        } satisfies VerifiedStatus,
+        } as VerifiedStatus,
       ),
     ).rejects.toBeInstanceOf(AuthorityTamperError);
   });
@@ -202,7 +202,7 @@ describe('authorityService', () => {
         pin: new Uint8Array(0),
         segment: '',
         acceptedPin: false,
-      } satisfies VerifiedStatus,
+      } as VerifiedStatus,
     );
     expect(result).toBeNull();
   });
