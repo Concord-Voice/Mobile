@@ -38,6 +38,7 @@ export interface FriendState {
   incomingRequests: FriendRequest[];
   outgoingRequests: FriendRequest[];
   blockedUserIds: Set<string>;
+  mutationVersion: number;
   setFriends(friends: Friend[]): void;
   upsertFriend(friend: Friend): void;
   removeFriend(userId: string): void;
@@ -69,6 +70,7 @@ function initialState() {
     incomingRequests: [] as FriendRequest[],
     outgoingRequests: [] as FriendRequest[],
     blockedUserIds: new Set<string>(),
+    mutationVersion: 0,
   };
 }
 
@@ -94,11 +96,17 @@ export const useFriendStore = create<FriendState>((set, get) => ({
 
   upsertFriend(friend) {
     const rest = get().friends.filter(f => f.userId !== friend.userId);
-    set({ friends: [...rest, friend] });
+    set({
+      friends: [...rest, friend],
+      mutationVersion: get().mutationVersion + 1,
+    });
   },
 
   removeFriend(userId) {
-    set({ friends: get().friends.filter(f => f.userId !== userId) });
+    set({
+      friends: get().friends.filter(f => f.userId !== userId),
+      mutationVersion: get().mutationVersion + 1,
+    });
   },
 
   updateFriendProfile(userId, updates) {
@@ -166,12 +174,16 @@ export const useFriendStore = create<FriendState>((set, get) => ({
 
   addIncomingRequest(request) {
     const rest = get().incomingRequests.filter(r => r.id !== request.id);
-    set({ incomingRequests: [...rest, request] });
+    set({
+      incomingRequests: [...rest, request],
+      mutationVersion: get().mutationVersion + 1,
+    });
   },
 
   removeIncomingRequest(requestId) {
     set({
       incomingRequests: get().incomingRequests.filter(r => r.id !== requestId),
+      mutationVersion: get().mutationVersion + 1,
     });
   },
 
@@ -181,12 +193,16 @@ export const useFriendStore = create<FriendState>((set, get) => ({
 
   addOutgoingRequest(request) {
     const rest = get().outgoingRequests.filter(r => r.id !== request.id);
-    set({ outgoingRequests: [...rest, request] });
+    set({
+      outgoingRequests: [...rest, request],
+      mutationVersion: get().mutationVersion + 1,
+    });
   },
 
   removeOutgoingRequest(requestId) {
     set({
       outgoingRequests: get().outgoingRequests.filter(r => r.id !== requestId),
+      mutationVersion: get().mutationVersion + 1,
     });
   },
 
@@ -206,6 +222,7 @@ export const useFriendStore = create<FriendState>((set, get) => ({
       outgoingRequests: get().outgoingRequests.filter(
         r => r.toUserId !== userId,
       ),
+      mutationVersion: get().mutationVersion + 1,
     });
   },
 

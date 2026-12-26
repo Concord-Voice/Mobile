@@ -179,4 +179,29 @@ describe('friendService', () => {
 
     expect(useFriendStore.getState().friends).toHaveLength(0);
   });
+
+  it('drops stale hydrateFriends snapshot when an intervening realtime mutation occurred', async () => {
+    let resolveFriends: ((v: unknown) => void) | undefined;
+    const api = mockApi({
+      listFriends: jest.fn().mockImplementation(
+        () =>
+          new Promise(resolve => {
+            resolveFriends = resolve;
+          }),
+      ),
+    });
+
+    const p = hydrateFriends(api);
+    useFriendStore.getState().upsertFriend({
+      userId: 'u-live',
+      username: 'zoe',
+      status: 'online',
+    });
+    resolveFriends?.([{ userId: 'u-old', username: 'alice', status: 'offline' }]);
+    await p;
+
+    expect(useFriendStore.getState().friends.map(f => f.userId)).toEqual([
+      'u-live',
+    ]);
+  });
 });

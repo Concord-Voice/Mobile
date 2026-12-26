@@ -20,14 +20,15 @@ function isLifecycleCurrent(gen: number): boolean {
 
 export async function hydrateFriends(api: ConcordApi): Promise<void> {
   const gen = friendLifecycleGeneration;
+  const startMutationVersion = useFriendStore.getState().mutationVersion;
   const [friends, requests] = await Promise.all([
     api.listFriends(),
     api.listFriendRequests(),
   ]);
-  if (!isLifecycleCurrent(gen)) {
+  const store = useFriendStore.getState();
+  if (!isLifecycleCurrent(gen) || store.mutationVersion !== startMutationVersion) {
     return;
   }
-  const store = useFriendStore.getState();
   store.setFriends(friends);
   store.setIncomingRequests(requests.incoming);
   store.setOutgoingRequests(requests.outgoing);
