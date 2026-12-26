@@ -35,6 +35,7 @@ encrypted direct messages.
 
 ### Added
 
+- **Messages:** Added DM, Notes-to-Self, group DM, and friends control-plane API methods, E2EE rotation/successor-epoch helpers, enriched stores, serialized orchestration services (`dmService`, `friendService`, `dmPreviewCache`), and live WebSocket bridge (`realtimeBridge`) ahead of the PR 2 UI wiring.
 - **Security:** Added Account-Key Authority v1 pure-TS Hermes-safe verifier (`src/authority/`) verified against all 573 pinned Desktop parity vectors, backed by native P-384/RSA-PSS primitives and AES-256-GCM (with AAD) monotonic head storage (iOS alternating A/B encrypted files paired with Keychain commit headers; Android `AtomicFile` with `.bak` recovery and Keystore sealing key), plus an exposed `RecipientKeyGate` hook on `e2eeService` (ready for control-plane status endpoint wiring).
 - **Security:** Added platform-aware Android Google Play Integrity attestation reflection bridge (`ConcordAttestModule.kt`) with graceful degradation when unconfigured, alongside iOS App Attest.
 - **Security:** Added App Lock and Privacy & Safety settings (`AppLockController`, `AppLockOverlay`, `PrivacySafetyScreen`): optional biometric/password unlock, inactivity auto-lock timers, `releaseAll()` key eviction while locked, Android `FLAG_SECURE` and iOS `SceneDelegate` app-switcher privacy shield, and safety number / verified devices display.
