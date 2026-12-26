@@ -568,14 +568,26 @@ export function createSessionStore(
       });
     };
 
+    const isRestoreStage = () => {
+      const { kind } = get().stage;
+      return kind === 'starting' || kind === 'signed_out';
+    };
+
+    const releaseBundle = async (bundle: {
+      privateKeyHandle: KeyHandle;
+      preferencesKeyHandle: KeyHandle | null;
+    }) => {
+      await releaseKey(bundle.privateKeyHandle).catch(ignoreCleanupError);
+      if (bundle.preferencesKeyHandle) {
+        await releaseKey(bundle.preferencesKeyHandle).catch(ignoreCleanupError);
+      }
+    };
+
     const restore = async () => {
       // Only from launch or the sign-in screen: never over a live session or MFA step.
-      const { kind } = get().stage;
-      if (kind !== 'starting' && kind !== 'signed_out') return;
+      if (!isRestoreStage()) return;
       const raw = await loadSession().catch(() => null);
-      if (get().stage.kind !== 'starting' && get().stage.kind !== 'signed_out') {
-        return;
-      }
+      if (!isRestoreStage()) return;
       const saved = raw === null ? null : parsePersisted(raw);
       if (!saved) {
         set({ stage: { kind: 'signed_out' }, canResume: false });
@@ -589,17 +601,11 @@ export function createSessionStore(
       try {
         bundle = await loadIdentityWithPreferences(account(saved), UNLOCK_REASON);
       } catch (error) {
-        if (get().stage.kind !== 'starting' && get().stage.kind !== 'signed_out') {
-          return;
-        }
-        await recoverMissingIdentity(saved, error);
+        if (isRestoreStage()) await recoverMissingIdentity(saved, error);
         return;
       }
-      if (get().stage.kind !== 'starting' && get().stage.kind !== 'signed_out') {
-        await releaseKey(bundle.privateKeyHandle).catch(ignoreCleanupError);
-        if (bundle.preferencesKeyHandle) {
-          await releaseKey(bundle.preferencesKeyHandle).catch(ignoreCleanupError);
-        }
+      if (!isRestoreStage()) {
+        await releaseBundle(bundle);
         return;
       }
       const api = connect(saved, saved.userId);
@@ -607,17 +613,11 @@ export function createSessionStore(
         await api.resume(saved);
       } catch {
         // Only a refusal (401) gets here, and onExpired has already reset the store.
-        await releaseKey(bundle.privateKeyHandle).catch(ignoreCleanupError);
-        if (bundle.preferencesKeyHandle) {
-          await releaseKey(bundle.preferencesKeyHandle).catch(ignoreCleanupError);
-        }
+        await releaseBundle(bundle);
         return;
       }
       if (get().api !== api) {
-        await releaseKey(bundle.privateKeyHandle).catch(ignoreCleanupError);
-        if (bundle.preferencesKeyHandle) {
-          await releaseKey(bundle.preferencesKeyHandle).catch(ignoreCleanupError);
-        }
+        await releaseBundle(bundle);
         return;
       }
       e2eeService.initialize(

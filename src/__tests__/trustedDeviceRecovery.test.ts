@@ -19,12 +19,15 @@ import {
 } from '../e2ee/recoveryKeyCeremony';
 import {
   canonicalRecoveryTranscript,
+  captureRecoveryTokenContext,
   type DeviceRecoveryContext,
   type DeviceRecoveryView,
   listDeviceRecoveryRequests,
   RequesterDeviceRecoveryAttempt,
   ResponderDeviceRecoveryAttempt,
   validateDeviceRecoveryRequest,
+  validateRecoveryOrigin,
+  validateRecoveryPayload,
 } from '../e2ee/trustedDeviceRecovery';
 
 jest.mock('../ConcordCrypto', () => ({
@@ -300,5 +303,64 @@ describe('trustedDeviceRecovery & recoveryKeyCeremony', () => {
     expect(rewrapIdentityWithPassword).toHaveBeenCalled();
     expect(api.recoveryResetPassword).toHaveBeenCalled();
     expect(releaseKey).toHaveBeenCalled();
+  });
+
+  it('rejects non-loopback HTTP, bad ports, malformed payloads, and invalid JWTs', async () => {
+    expect(() => validateRecoveryOrigin('https://chat.example.test')).not.toThrow();
+    expect(() => validateRecoveryOrigin('http://localhost:8080')).not.toThrow();
+    expect(() => validateRecoveryOrigin('http://evil.example.test')).toThrow();
+    expect(() => validateRecoveryOrigin('https://chat.example.test:99999')).toThrow();
+    expect(() => validateRecoveryPayload('short')).toThrow();
+    expect(() => validateRecoveryPayload('A'.repeat(11000))).toThrow();
+    await expect(captureRecoveryTokenContext('not-a-jwt')).rejects.toThrow();
+    expect(validateDeviceRecoveryRequest({
+      request_id: REQ_ID,
+      protocol_version: 2,
+      status: 'expired',
+      expires_at: Date.now() + 1000,
+    }).status).toBe('expired');
+  });
+
+  it('handles responder reject, already-offered guard, and origin mismatch', async () => {
+    const ctx = makeBaseContext();
+    const api = makeApi(async () => ({
+      status: 200,
+      ok: true,
+      retryAfter: null,
+      data: {},
+    }));
+    const views: DeviceRecoveryView[] = [];
+    const r1 = new ResponderDeviceRecoveryAttempt(
+      api,
+      { ...ctx, status: 'pending' },
+      ID_HANDLE,
+      v => views.push(v),
+    );
+    await r1.reject();
+    expect(views.at(-1)?.status).toBe('rejected');
+
+    const r2 = new ResponderDeviceRecoveryAttempt(
+      api,
+      {
+        ...ctx,
+        status: 'offered',
+        responder_public_key: PUB_X963,
+        responder_nonce: B64_32,
+        transcript_hash: HASH_32,
+      },
+      ID_HANDLE,
+      v => views.push(v),
+    );
+    await r2.start();
+    expect(views.at(-1)?.status).toBe('error');
+
+    const r3 = new ResponderDeviceRecoveryAttempt(
+      api,
+      { ...ctx, server_origin: 'https://other.example.test', status: 'pending' },
+      ID_HANDLE,
+      v => views.push(v),
+    );
+    await r3.start();
+    expect(views.at(-1)?.status).toBe('error');
   });
 });

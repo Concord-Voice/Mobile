@@ -151,6 +151,118 @@ export function RecoveryVerify({
 
 type RecoveryMode = 'key' | 'device' | 'reset';
 
+function defaultRecoveryMode(
+  hasRecoveryKey?: boolean,
+  hasTrustedDevices?: boolean,
+): RecoveryMode {
+  if (hasRecoveryKey) return 'key';
+  if (hasTrustedDevices) return 'device';
+  return 'reset';
+}
+
+function canSubmitRecovery(
+  mode: RecoveryMode,
+  newPassword: string,
+  recoveryKey: string,
+  acknowledged: boolean,
+  deviceStatus?: DeviceRecoveryView['status'],
+): boolean {
+  if (newPassword.length < 8) return false;
+  if (mode === 'key') return recoveryKey.trim().length > 0;
+  if (mode === 'device') return deviceStatus === 'complete';
+  return acknowledged;
+}
+
+function DeviceRecoverySection({
+  deviceView,
+  onStart,
+  onConfirm,
+  onPoll,
+}: Readonly<{
+  deviceView: DeviceRecoveryView | null;
+  onStart: () => void;
+  onConfirm: () => void;
+  onPoll: () => void;
+}>) {
+  const theme = useTheme();
+  const canPoll =
+    deviceView?.status === 'pending' ||
+    deviceView?.status === 'offered' ||
+    deviceView?.status === 'approved-locked';
+  const canRestart =
+    deviceView?.status === 'error' || deviceView?.status === 'rejected';
+
+  return (
+    <View
+      style={[
+        styles.warningBox,
+        { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+      ]}
+    >
+      {deviceView ? (
+        <>
+          <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
+            Status: {deviceView.status}
+          </Text>
+          {deviceView.fingerprint ? (
+            <Text style={[bodyFontStyle(14, true), { color: theme.text }]}>
+              {deviceView.fingerprint}
+            </Text>
+          ) : null}
+          {deviceView.status === 'offered' && !deviceView.confirmed ? (
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.checkRow, { borderColor: theme.accent }]}
+              onPress={onConfirm}
+            >
+              <Text style={[bodyFontStyle(13, true), { color: theme.accent }]}>
+                Fingerprints match on both devices
+              </Text>
+            </Pressable>
+          ) : null}
+          {canPoll ? (
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.checkRow, { borderColor: theme.border }]}
+              onPress={onPoll}
+            >
+              <Text style={[bodyFontStyle(13), { color: theme.text }]}>
+                Check status
+              </Text>
+            </Pressable>
+          ) : null}
+          {deviceView.error ? (
+            <Text style={[bodyFontStyle(13), { color: theme.danger }]}>
+              {deviceView.error}
+            </Text>
+          ) : null}
+          {canRestart ? (
+            <Pressable
+              accessibilityRole="button"
+              style={[styles.checkRow, { borderColor: theme.accent }]}
+              onPress={onStart}
+            >
+              <Text style={[bodyFontStyle(13, true), { color: theme.accent }]}>
+                Start new device request
+              </Text>
+            </Pressable>
+          ) : null}
+        </>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          style={[styles.checkRow, { borderColor: theme.accent }]}
+          onPress={onStart}
+        >
+          <Text style={[bodyFontStyle(13.5, true), { color: theme.accent }]}>
+            Request approval from trusted device
+          </Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
 export function RecoveryReset({
   recoveryToken,
   hasRecoveryKey,
@@ -164,18 +276,17 @@ export function RecoveryReset({
   const insets = useSafeAreaInsets();
   const busy = useSession(s => s.busy);
   const api = useSession(s => s.api);
-  const {
-    completeRecoveryResetAccount,
-    completeRecoveryWithKey,
-    completeRecoveryWithDeviceHandle,
-    cancelRecovery,
-  } = useSession();
-  const defaultMode: RecoveryMode = hasRecoveryKey
-    ? 'key'
-    : hasTrustedDevices
-      ? 'device'
-      : 'reset';
-  const [mode, setMode] = useState<RecoveryMode>(defaultMode);
+  const completeRecoveryResetAccount = useSession(
+    s => s.completeRecoveryResetAccount,
+  );
+  const completeRecoveryWithKey = useSession(s => s.completeRecoveryWithKey);
+  const completeRecoveryWithDeviceHandle = useSession(
+    s => s.completeRecoveryWithDeviceHandle,
+  );
+  const cancelRecovery = useSession(s => s.cancelRecovery);
+  const [mode, setMode] = useState<RecoveryMode>(
+    defaultRecoveryMode(hasRecoveryKey, hasTrustedDevices),
+  );
   const [recoveryKey, setRecoveryKey] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
@@ -212,9 +323,7 @@ export function RecoveryReset({
     }
     if (mode === 'device') {
       const handle = attemptRef.current?.takeRecoveredKeyHandle();
-      if (handle) {
-        completeRecoveryWithDeviceHandle(handle, pw).catch(() => {});
-      }
+      if (handle) completeRecoveryWithDeviceHandle(handle, pw).catch(() => {});
       return;
     }
     completeRecoveryResetAccount(pw).catch(() => {});
@@ -228,12 +337,13 @@ export function RecoveryReset({
     { id: 'reset', label: 'Reset Keys' },
   ];
 
-  const canSubmit =
-    mode === 'key'
-      ? newPassword.length >= 8 && recoveryKey.trim().length > 0
-      : mode === 'device'
-        ? newPassword.length >= 8 && deviceView?.status === 'complete'
-        : newPassword.length >= 8 && acknowledged;
+  const canSubmit = canSubmitRecovery(
+    mode,
+    newPassword,
+    recoveryKey,
+    acknowledged,
+    deviceView?.status,
+  );
 
   return (
     <View
@@ -294,84 +404,18 @@ export function RecoveryReset({
       ) : null}
 
       {mode === 'device' ? (
-        <View
-          style={[
-            styles.warningBox,
-            { backgroundColor: theme.bgSecondary, borderColor: theme.border },
-          ]}
-        >
-          {deviceView ? (
-            <>
-              <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
-                Status: {deviceView.status}
-              </Text>
-              {deviceView.fingerprint ? (
-                <Text style={[bodyFontStyle(14, true), { color: theme.text }]}>
-                  {deviceView.fingerprint}
-                </Text>
-              ) : null}
-              {deviceView.status === 'offered' && !deviceView.confirmed ? (
-                <Pressable
-                  accessibilityRole="button"
-                  style={[styles.checkRow, { borderColor: theme.accent }]}
-                  onPress={() => {
-                    attemptRef.current?.confirmMatch().catch(() => {});
-                  }}
-                >
-                  <Text style={[bodyFontStyle(13, true), { color: theme.accent }]}>
-                    Fingerprints match on both devices
-                  </Text>
-                </Pressable>
-              ) : null}
-              {deviceView.status === 'pending' ||
-              deviceView.status === 'offered' ||
-              deviceView.status === 'approved-locked' ? (
-                <Pressable
-                  accessibilityRole="button"
-                  style={[styles.checkRow, { borderColor: theme.border }]}
-                  onPress={() => {
-                    attemptRef.current?.poll().catch(() => {});
-                  }}
-                >
-                  <Text style={[bodyFontStyle(13), { color: theme.text }]}>
-                    Check status
-                  </Text>
-                </Pressable>
-              ) : null}
-              {deviceView.error ? (
-                <Text style={[bodyFontStyle(13), { color: theme.danger }]}>
-                  {deviceView.error}
-                </Text>
-              ) : null}
-              {deviceView.status === 'error' ||
-              deviceView.status === 'rejected' ? (
-                <Pressable
-                  accessibilityRole="button"
-                  style={[styles.checkRow, { borderColor: theme.accent }]}
-                  onPress={() => {
-                    startDeviceRequest().catch(() => {});
-                  }}
-                >
-                  <Text style={[bodyFontStyle(13, true), { color: theme.accent }]}>
-                    Start new device request
-                  </Text>
-                </Pressable>
-              ) : null}
-            </>
-          ) : (
-            <Pressable
-              accessibilityRole="button"
-              style={[styles.checkRow, { borderColor: theme.accent }]}
-              onPress={() => {
-                startDeviceRequest().catch(() => {});
-              }}
-            >
-              <Text style={[bodyFontStyle(13.5, true), { color: theme.accent }]}>
-                Request approval from trusted device
-              </Text>
-            </Pressable>
-          )}
-        </View>
+        <DeviceRecoverySection
+          deviceView={deviceView}
+          onStart={() => {
+            startDeviceRequest().catch(() => {});
+          }}
+          onConfirm={() => {
+            attemptRef.current?.confirmMatch().catch(() => {});
+          }}
+          onPoll={() => {
+            attemptRef.current?.poll().catch(() => {});
+          }}
+        />
       ) : null}
 
       {mode === 'reset' ? (

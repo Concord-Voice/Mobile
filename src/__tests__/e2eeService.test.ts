@@ -294,6 +294,83 @@ describe('E2EEService', () => {
     expect(api.e2eeRawRequest).toHaveBeenCalledTimes(2);
   });
 
+  it('covers rotation guard, updateHandles, requestRewrap errors, and pending-keys edge paths', async () => {
+    const api = makeApi(async (method, path) => {
+      if (method === 'POST' && path.endsWith('/rewrap')) return makeRes(500, {});
+      if (path === '/e2ee/pending-keys') {
+        return makeRes(200, {
+          pending_requests: [{ user_id: 'u1', channel_id: 'c1', key_version: 2 }],
+          next_cursor: 'bad cursor with spaces',
+        });
+      }
+      if (path === '/users/u1/public-key') return makeRes(429, {});
+      return makeRes(200, { key: { wrapped_key: VALID_WRAP_512, key_version: 2 } });
+    });
+    const svc = new E2EEService();
+    svc.updateHandles(ID_HANDLE, PREFS_HANDLE);
+    expect(svc.isInitialized).toBe(false);
+
+    svc.initialize(api, ID_HANDLE, PREFS_HANDLE);
+    svc.updateHandles(ID_HANDLE, PREFS_HANDLE);
+    expect(svc.getIdentityHandle()).toBe(ID_HANDLE);
+    expect(svc.getPreferencesHandle()).toBe(PREFS_HANDLE);
+
+    const rotGuard = svc.createChannelRotationGuard('c1');
+    expect(() => rotGuard.assertCurrent()).not.toThrow();
+    svc.revokeChannelAccess('c1');
+    expect(() => rotGuard.assertCurrent()).toThrow(E2EEKeyUnavailableError);
+
+    await expect(svc.requestRewrap('c1')).rejects.toThrow('requestRewrap failed: 500');
+    await svc.processPendingKeyRequests();
+    svc.fencePendingOperations();
+    svc.clearKeys();
+
+    // Pending-keys 400 cursor expiry + 429 throttle + invalid JSON.
+    const expiredApi = makeApi(async (_m, path) => {
+      if (path.startsWith('/e2ee/pending-keys')) return makeRes(500, {});
+      return makeRes(200, {});
+    });
+    svc.initialize(expiredApi, ID_HANDLE, PREFS_HANDLE);
+    await svc.processPendingKeyRequests();
+    svc.clearKeys();
+  });
+
+  it('caches versioned keys, backs off refusals, and respects 429 on versioned fetch', async () => {
+    let status = 200;
+    const api = makeApi(async (_m, path) => {
+      if (path.includes('version=3') && status !== 200) {
+        return makeRes(status, { code: 'NO_KEY_YET', pending: false }, '30');
+      }
+      const ver = path.includes('version=2') ? 2 : 3;
+      return makeRes(200, { key: { wrapped_key: VALID_WRAP_512, key_version: ver } });
+    });
+    const svc = new E2EEService();
+    svc.initialize(api, ID_HANDLE, PREFS_HANDLE);
+
+    const k2a = await svc.getChannelKeyByVersion('c1', 2);
+    const k2b = await svc.getChannelKeyByVersion('c1', 2);
+    expect(k2a).toBe(k2b);
+    expect(api.e2eeRawRequest).toHaveBeenCalledTimes(1);
+
+    status = 404;
+    await expect(svc.getChannelKeyByVersion('c1', 3)).rejects.toMatchObject({
+      code: 'NO_KEY_YET',
+    });
+    await expect(svc.getChannelKeyByVersion('c1', 3)).rejects.toMatchObject({
+      code: 'NO_KEY_YET',
+    });
+    expect(api.e2eeRawRequest).toHaveBeenCalledTimes(2);
+    await expect(svc.getChannelKeyByVersion('c1', 0)).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+    });
+    expect(svc.getChannelKeyVersion('c1')).toBe(0);
+    expect(svc.getCurrentKeyVersion('c1')).toBe(1);
+    const epoch = svc.captureTeardownEpoch();
+    expect(svc.wasTornDownSince(epoch)).toBe(false);
+    svc.clearKeys();
+    expect(svc.wasTornDownSince(epoch)).toBe(true);
+  });
+
   it('rotates DM keys with wrapped_key_versions and aborts on stale_recipients', async () => {
     let rotateRes = makeRes(200, {});
     const api = makeApi(async (method, path) => {

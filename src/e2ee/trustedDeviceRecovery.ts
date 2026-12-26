@@ -112,7 +112,9 @@ export function canonicalUUID(value: string): string {
 
 function base64DecodedLength(value: string): number {
   if (!CANONICAL_BASE64_RE.test(value)) return -1;
-  const pad = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  let pad = 0;
+  if (value.endsWith('==')) pad = 2;
+  else if (value.endsWith('=')) pad = 1;
   return (value.length / 4) * 3 - pad;
 }
 
@@ -379,19 +381,12 @@ export async function listDeviceRecoveryRequests(
   return out;
 }
 
-export class RequesterDeviceRecoveryAttempt {
-  private p384Handle: KeyHandle | null = null;
-  private sessionKeyHandle: KeyHandle | null = null;
-  private recoveredHandle: KeyHandle | null = null;
-  private context: DeviceRecoveryContext | null = null;
-  private offer: DeviceRecoveryOffer | null = null;
-  private transcriptHash = '';
-  private fingerprint = '';
-  private ciphertext = '';
-  private confirmedDigest = '';
-  private polling = false;
-  private alive = true;
-  private view: DeviceRecoveryView = {
+abstract class BaseDeviceRecoveryAttempt {
+  protected p384Handle: KeyHandle | null = null;
+  protected sessionKeyHandle: KeyHandle | null = null;
+  protected transcriptHash = '';
+  protected alive = true;
+  protected view: DeviceRecoveryView = {
     status: 'creating',
     fingerprint: '',
     confirmed: false,
@@ -400,18 +395,17 @@ export class RequesterDeviceRecoveryAttempt {
   };
 
   constructor(
-    private readonly api: ConcordApi,
-    private readonly token: string,
+    protected readonly api: ConcordApi,
     private readonly onView: (view: DeviceRecoveryView) => void,
   ) {}
 
-  private publish(patch: Partial<DeviceRecoveryView>): void {
+  protected publish(patch: Partial<DeviceRecoveryView>): void {
     if (!this.alive) return;
     this.view = { ...this.view, ...patch };
     this.onView(this.view);
   }
 
-  private fail(error: unknown): void {
+  protected fail(error: unknown): void {
     if (!this.alive) return;
     const message =
       error instanceof DeviceRecoveryError
@@ -426,6 +420,32 @@ export class RequesterDeviceRecoveryAttempt {
       retryAt: 0,
     };
     this.onView(this.view);
+  }
+
+  dispose(): void {
+    this.alive = false;
+    releaseQuietly(this.p384Handle);
+    releaseQuietly(this.sessionKeyHandle);
+    this.p384Handle = null;
+    this.sessionKeyHandle = null;
+  }
+}
+
+export class RequesterDeviceRecoveryAttempt extends BaseDeviceRecoveryAttempt {
+  private recoveredHandle: KeyHandle | null = null;
+  private context: DeviceRecoveryContext | null = null;
+  private offer: DeviceRecoveryOffer | null = null;
+  private fingerprint = '';
+  private ciphertext = '';
+  private confirmedDigest = '';
+  private polling = false;
+
+  constructor(
+    api: ConcordApi,
+    private readonly token: string,
+    onView: (view: DeviceRecoveryView) => void,
+  ) {
+    super(api, onView);
   }
 
   async start(): Promise<void> {
@@ -480,6 +500,85 @@ export class RequesterDeviceRecoveryAttempt {
     }
   }
 
+  private validatePolledRequest(
+    context: DeviceRecoveryContext,
+    req: DeviceRecoveryRequest,
+  ): boolean {
+    if (req.request_id !== context.request_id || req.expires_at !== context.expires_at) {
+      throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
+    }
+    if (req.expires_at <= Date.now() || req.status === 'expired') {
+      throw new DeviceRecoveryError('Recovery request expired. Start a new request.');
+    }
+    if (req.status === 'rejected') {
+      throw new DeviceRecoveryError('Recovery request was rejected by the trusted device.');
+    }
+    if (req.status === 'complete') {
+      if (!this.recoveredHandle) throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
+      this.publish({ status: 'complete', error: '' });
+      return true;
+    }
+    if (
+      req.status !== 'pending' &&
+      req.status !== 'offered' &&
+      req.status !== 'approved'
+    ) {
+      throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
+    }
+    if (!sameContext(context, req)) {
+      throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
+    }
+    return req.status === 'pending';
+  }
+
+  private async retainPolledOffer(
+    context: DeviceRecoveryContext,
+    req: Extract<DeviceRecoveryRequest, { status: 'offered' | 'approved' }>,
+  ): Promise<void> {
+    if (this.offer && !sameOffer(this.offer, req)) {
+      throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
+    }
+    if (!this.offer) {
+      if (!this.p384Handle) throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
+      const transcript = canonicalRecoveryTranscript(context, req);
+      const derived = await deriveDeviceRecoverySession(
+        this.p384Handle,
+        req.responder_public_key,
+        transcript,
+      );
+      if (!this.alive || this.offer) {
+        releaseQuietly(derived.sessionKeyHandle);
+        return;
+      }
+      if (derived.transcriptHashBase64 !== req.transcript_hash) {
+        releaseQuietly(derived.sessionKeyHandle);
+        throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
+      }
+      this.offer = {
+        responder_public_key: req.responder_public_key,
+        responder_nonce: req.responder_nonce,
+        transcript_hash: req.transcript_hash,
+      };
+      this.sessionKeyHandle = derived.sessionKeyHandle;
+      this.transcriptHash = derived.transcriptHashBase64;
+      this.fingerprint = derived.fingerprint;
+    }
+    if (req.status === 'approved') {
+      if (this.ciphertext && this.ciphertext !== req.encrypted_payload) {
+        throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
+      }
+      this.ciphertext = req.encrypted_payload;
+    }
+    this.publish({
+      status: req.status === 'approved' ? 'approved-locked' : 'offered',
+      fingerprint: this.fingerprint,
+      error: '',
+    });
+    if (this.confirmedDigest && this.ciphertext) {
+      await this.completeApproval();
+    }
+  }
+
   async poll(): Promise<void> {
     if (!this.alive || !this.context || this.polling || this.view.status === 'complete') {
       return;
@@ -500,82 +599,9 @@ export class RequesterDeviceRecoveryAttempt {
         throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
       }
       const req = validateDeviceRecoveryRequest(res.data);
-      if (
-        req.request_id !== this.context.request_id ||
-        req.expires_at !== this.context.expires_at
-      ) {
-        throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
-      }
-      if (req.expires_at <= Date.now()) {
-        throw new DeviceRecoveryError(
-          'Recovery request expired. Start a new request.',
-        );
-      }
-      if (req.status === 'rejected' || req.status === 'expired') {
-        throw new DeviceRecoveryError(
-          req.status === 'rejected'
-            ? 'Recovery request was rejected by the trusted device.'
-            : 'Recovery request expired. Start a new request.',
-        );
-      }
-      if (req.status === 'complete') {
-        if (!this.recoveredHandle) throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
-        this.publish({ status: 'complete', error: '' });
-        return;
-      }
-      if (
-        req.status !== 'pending' &&
-        req.status !== 'offered' &&
-        req.status !== 'approved'
-      ) {
-        throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
-      }
-      if (!sameContext(this.context, req)) {
-        throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
-      }
-      if (req.status === 'pending') return;
-
-      if (this.offer && !sameOffer(this.offer, req)) {
-        throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
-      }
-      if (!this.offer) {
-        if (!this.p384Handle) throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
-        const transcript = canonicalRecoveryTranscript(this.context, req);
-        const derived = await deriveDeviceRecoverySession(
-          this.p384Handle,
-          req.responder_public_key,
-          transcript,
-        );
-        if (!this.alive || this.offer) {
-          releaseQuietly(derived.sessionKeyHandle);
-          return;
-        }
-        if (derived.transcriptHashBase64 !== req.transcript_hash) {
-          releaseQuietly(derived.sessionKeyHandle);
-          throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
-        }
-        this.offer = {
-          responder_public_key: req.responder_public_key,
-          responder_nonce: req.responder_nonce,
-          transcript_hash: req.transcript_hash,
-        };
-        this.sessionKeyHandle = derived.sessionKeyHandle;
-        this.transcriptHash = derived.transcriptHashBase64;
-        this.fingerprint = derived.fingerprint;
-      }
-      if (req.status === 'approved') {
-        if (this.ciphertext && this.ciphertext !== req.encrypted_payload) {
-          throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
-        }
-        this.ciphertext = req.encrypted_payload;
-      }
-      this.publish({
-        status: req.status === 'approved' ? 'approved-locked' : 'offered',
-        fingerprint: this.fingerprint,
-        error: '',
-      });
-      if (this.confirmedDigest && this.ciphertext) {
-        await this.completeApproval();
+      if (this.validatePolledRequest(this.context, req)) return;
+      if (req.status === 'offered' || req.status === 'approved') {
+        await this.retainPolledOffer(this.context, req);
       }
     } catch (error) {
       this.fail(error);
@@ -638,59 +664,23 @@ export class RequesterDeviceRecoveryAttempt {
     return handle;
   }
 
-  dispose(): void {
-    this.alive = false;
-    releaseQuietly(this.p384Handle);
-    releaseQuietly(this.sessionKeyHandle);
+  override dispose(): void {
     releaseQuietly(this.recoveredHandle);
-    this.p384Handle = null;
-    this.sessionKeyHandle = null;
     this.recoveredHandle = null;
+    super.dispose();
   }
 }
 
-export class ResponderDeviceRecoveryAttempt {
-  private p384Handle: KeyHandle | null = null;
-  private sessionKeyHandle: KeyHandle | null = null;
-  private transcriptHash = '';
+export class ResponderDeviceRecoveryAttempt extends BaseDeviceRecoveryAttempt {
   private confirmed = false;
-  private alive = true;
-  private view: DeviceRecoveryView = {
-    status: 'creating',
-    fingerprint: '',
-    confirmed: false,
-    error: '',
-    retryAt: 0,
-  };
 
   constructor(
-    private readonly api: ConcordApi,
+    api: ConcordApi,
     private readonly request: ReviewableDeviceRecoveryRequest,
     private readonly identityHandle: KeyHandle,
-    private readonly onView: (view: DeviceRecoveryView) => void,
-  ) {}
-
-  private publish(patch: Partial<DeviceRecoveryView>): void {
-    if (!this.alive) return;
-    this.view = { ...this.view, ...patch };
-    this.onView(this.view);
-  }
-
-  private fail(error: unknown): void {
-    if (!this.alive) return;
-    const message =
-      error instanceof DeviceRecoveryError
-        ? error.message
-        : RECOVERY_UPDATE_GUIDANCE;
-    this.dispose();
-    this.view = {
-      status: 'error',
-      fingerprint: '',
-      confirmed: false,
-      error: message,
-      retryAt: 0,
-    };
-    this.onView(this.view);
+    onView: (view: DeviceRecoveryView) => void,
+  ) {
+    super(api, onView);
   }
 
   async start(): Promise<void> {
@@ -811,25 +801,10 @@ export class ResponderDeviceRecoveryAttempt {
       if (!res.ok) {
         throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
       }
+      this.publish({ status: 'rejected', fingerprint: '', confirmed: false, error: '' });
       this.dispose();
-      this.view = {
-        status: 'rejected',
-        fingerprint: '',
-        confirmed: false,
-        error: '',
-        retryAt: 0,
-      };
-      this.onView(this.view);
     } catch (error) {
       this.fail(error);
     }
-  }
-
-  dispose(): void {
-    this.alive = false;
-    releaseQuietly(this.p384Handle);
-    releaseQuietly(this.sessionKeyHandle);
-    this.p384Handle = null;
-    this.sessionKeyHandle = null;
   }
 }

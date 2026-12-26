@@ -1035,12 +1035,12 @@ export class ConcordApi {
   }): Promise<{ ok: boolean; status: number; code?: string }> {
     const res = await this.e2eeRawRequest('PUT', '/mfa/recovery-key', body);
     const err = res.data as { code?: unknown; error?: unknown } | null;
-    const code =
-      typeof err?.code === 'string'
-        ? err.code
-        : typeof err?.error === 'string'
-          ? err.error
-          : undefined;
+    let code: string | undefined;
+    if (typeof err?.code === 'string') {
+      code = err.code;
+    } else if (typeof err?.error === 'string') {
+      code = err.error;
+    }
     return { ok: res.ok, status: res.status, code };
   }
 

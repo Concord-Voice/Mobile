@@ -133,7 +133,9 @@ function parseRetryAfterSeconds(raw: string | null, fallback: number): number {
 
 function base64DecodedLength(b64: string): number {
   if (!CANONICAL_BASE64_RE.test(b64)) return -1;
-  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  let padding = 0;
+  if (b64.endsWith('==')) padding = 2;
+  else if (b64.endsWith('=')) padding = 1;
   return (b64.length / 4) * 3 - padding;
 }
 
@@ -917,15 +919,10 @@ export class E2EEService {
     throw new Error('channel key rotation distribution failed');
   }
 
-  async rotateDMKey(
-    conversationId: string,
-    participantIds: string[],
-    operationGuard: E2EEChannelOperationGuard = this.createChannelOperationGuard(conversationId),
-  ): Promise<RawApiResponse> {
-    operationGuard.assertCurrent();
-    let currentVersion: number;
+  private async readCurrentDMKeyVersion(conversationId: string): Promise<number> {
     try {
-      ({ keyVersion: currentVersion } = await this.getChannelKeyMaterial(conversationId));
+      const { keyVersion } = await this.getChannelKeyMaterial(conversationId);
+      return keyVersion;
     } catch (err) {
       const code = err instanceof E2EEKeyUnavailableError ? err.code : undefined;
       if (code === 'REVOKED_EPOCH') {
@@ -936,12 +933,15 @@ export class E2EEService {
       }
       throw new DMRotationError("Couldn't read the current key; try again");
     }
-    operationGuard.assertCurrent();
-    const api = this.requireApi();
-    const uniqueIds = [...new Set(participantIds)];
+  }
+
+  private async fetchDMParticipantKeys(
+    api: ConcordApi,
+    participantIds: string[],
+  ): Promise<{ memberPublicKeys: Map<string, string>; wrappedKeyVersions: Record<string, number> }> {
     const memberPublicKeys = new Map<string, string>();
     const wrappedKeyVersions: Record<string, number> = {};
-    for (const userId of uniqueIds) {
+    for (const userId of new Set(participantIds)) {
       let info: { publicKey: string; keyVersion: number };
       try {
         info = await api.publicKey(userId);
@@ -954,6 +954,22 @@ export class E2EEService {
       memberPublicKeys.set(userId, info.publicKey);
       wrappedKeyVersions[userId] = info.keyVersion;
     }
+    return { memberPublicKeys, wrappedKeyVersions };
+  }
+
+  async rotateDMKey(
+    conversationId: string,
+    participantIds: string[],
+    operationGuard: E2EEChannelOperationGuard = this.createChannelOperationGuard(conversationId),
+  ): Promise<RawApiResponse> {
+    operationGuard.assertCurrent();
+    const currentVersion = await this.readCurrentDMKeyVersion(conversationId);
+    operationGuard.assertCurrent();
+    const api = this.requireApi();
+    const { memberPublicKeys, wrappedKeyVersions } = await this.fetchDMParticipantKeys(
+      api,
+      participantIds,
+    );
     operationGuard.assertCurrent();
     const { wrappedKeys, keyFingerprint } = await this.wrapFreshKeyForMembers(
       memberPublicKeys,
@@ -1044,6 +1060,43 @@ export class E2EEService {
     }
   }
 
+  private parsePendingPage(
+    res: RawApiResponse,
+    cursor: string | null,
+    requests: Map<string, PendingKeyRequest>,
+    sessionGeneration: number,
+  ): { done: boolean; nextCursor: string | null } {
+    if (!res.ok) {
+      const cursorExpired = cursor !== null && res.status === 400;
+      if (cursorExpired) this.pendingKeyPageCursor = null;
+      if (isRetryableStatus(res.status) || cursorExpired) {
+        this.schedulePendingKeyRetry(sessionGeneration);
+      }
+      return { done: true, nextCursor: cursorExpired ? null : cursor };
+    }
+    const page = res.data as PendingKeyRequestsResponse | null;
+    if (
+      !page ||
+      typeof page !== 'object' ||
+      (page.pending_requests !== undefined &&
+        (!Array.isArray(page.pending_requests) ||
+          !page.pending_requests.every(isValidPendingKeyRequest)))
+    ) {
+      this.schedulePendingKeyRetry(sessionGeneration);
+      return { done: true, nextCursor: cursor };
+    }
+    for (const req of page.pending_requests ?? []) {
+      requests.set(JSON.stringify([req.channel_id, req.user_id, req.key_version]), req);
+    }
+    if (page.next_cursor == null) return { done: true, nextCursor: null };
+    if (typeof page.next_cursor !== 'string' || !PENDING_CURSOR_RE.test(page.next_cursor)) {
+      this.pendingKeyPageCursor = null;
+      this.schedulePendingKeyRetry(sessionGeneration);
+      return { done: true, nextCursor: null };
+    }
+    return { done: false, nextCursor: page.next_cursor };
+  }
+
   private async fetchPendingKeyRequests(
     sessionGeneration: number,
   ): Promise<{ requests: PendingKeyRequest[]; nextCursor: string | null }> {
@@ -1063,38 +1116,9 @@ export class E2EEService {
       if (!this.isPendingSessionCurrent(sessionGeneration)) {
         return { requests: [], nextCursor: null };
       }
-      if (!res.ok) {
-        const cursorExpired = cursor !== null && res.status === 400;
-        if (cursorExpired) this.pendingKeyPageCursor = null;
-        if (isRetryableStatus(res.status) || cursorExpired) {
-          this.schedulePendingKeyRetry(sessionGeneration);
-        }
-        return {
-          requests: [...requests.values()],
-          nextCursor: cursorExpired ? null : cursor,
-        };
-      }
-      const page = res.data as PendingKeyRequestsResponse | null;
-      if (
-        !page ||
-        typeof page !== 'object' ||
-        (page.pending_requests !== undefined &&
-          (!Array.isArray(page.pending_requests) ||
-            !page.pending_requests.every(isValidPendingKeyRequest)))
-      ) {
-        this.schedulePendingKeyRetry(sessionGeneration);
-        return { requests: [...requests.values()], nextCursor: cursor };
-      }
-      for (const req of page.pending_requests ?? []) {
-        requests.set(JSON.stringify([req.channel_id, req.user_id, req.key_version]), req);
-      }
-      if (page.next_cursor == null) return { requests: [...requests.values()], nextCursor: null };
-      if (typeof page.next_cursor !== 'string' || !PENDING_CURSOR_RE.test(page.next_cursor)) {
-        this.pendingKeyPageCursor = null;
-        this.schedulePendingKeyRetry(sessionGeneration);
-        return { requests: [...requests.values()], nextCursor: null };
-      }
-      cursor = page.next_cursor;
+      const step = this.parsePendingPage(res, cursor, requests, sessionGeneration);
+      cursor = step.nextCursor;
+      if (step.done) break;
     }
     return { requests: [...requests.values()], nextCursor: cursor };
   }
@@ -1215,6 +1239,18 @@ export class E2EEService {
     this.pendingVersionedKeyFetches.clear();
   }
 
+  private deletePrefixedEntries(prefix: string): void {
+    for (const k of this.pendingVersionedKeyFetches.keys()) {
+      if (k.startsWith(prefix)) this.pendingVersionedKeyFetches.delete(k);
+    }
+    for (const k of this.keyMissBackoff.keys()) {
+      if (k.startsWith(prefix)) this.keyMissBackoff.delete(k);
+    }
+    for (const k of this.versionedRefetchFlags) {
+      if (k.startsWith(prefix)) this.versionedRefetchFlags.delete(k);
+    }
+  }
+
   invalidateChannelKey(channelId: string): void {
     this.channelKeyGenerations.set(channelId, this.getChannelKeyGeneration(channelId) + 1);
     const main = this.channelKeyCache.get(channelId);
@@ -1229,16 +1265,7 @@ export class E2EEService {
     }
     this.pendingKeyFetches.delete(channelId);
     this.keyMissBackoff.delete(channelId);
-    const prefix = `${channelId}:v`;
-    for (const k of this.pendingVersionedKeyFetches.keys()) {
-      if (k.startsWith(prefix)) this.pendingVersionedKeyFetches.delete(k);
-    }
-    for (const k of this.keyMissBackoff.keys()) {
-      if (k.startsWith(prefix)) this.keyMissBackoff.delete(k);
-    }
-    for (const k of this.versionedRefetchFlags) {
-      if (k.startsWith(prefix)) this.versionedRefetchFlags.delete(k);
-    }
+    this.deletePrefixedEntries(`${channelId}:v`);
   }
 
   revokeChannelAccess(channelId: string): void {
