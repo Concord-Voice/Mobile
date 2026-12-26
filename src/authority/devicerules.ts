@@ -24,7 +24,7 @@ export interface HeadInput {
 export interface DeviceOpInput {
   op: string;
   actor: string;
-  new: DevRecord | null;
+  'new': DevRecord | null;
   removed: string[];
   bind: Uint8Array; // the recovery-bind B bytes, or empty
   bindWait: string;
