@@ -12,11 +12,11 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { MfaCodeMethod } from '../core/ConcordApi';
+import { checkBaseUrl, type MfaCodeMethod } from '../core/ConcordApi';
 import { isPasskeyMfaSupported } from '../core/passkey';
 import { isSsoSupported, type SsoProvider } from '../core/sso';
 import { biometricName, useSession } from '../state/session';
-import { BrandMark } from './components/BrandMark';
+import { BrandMark, ConcordWordmark } from './components/BrandMark';
 import {
   bodyFontStyle,
   displayFontStyle,
@@ -24,7 +24,32 @@ import {
   useTheme,
 } from './theme';
 
-export type AuthMode = 'login' | 'welcome' | 'register' | 'forgot';
+export const CVNET_SERVER_URL = 'https://api.concordvoice.chat';
+const SELF_HOSTING_HELP_URL = 'https://concordvoice.com/self-hosting';
+const SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+const BARE_LOOPBACK_RE = /^(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?$/i;
+
+export type AuthMode =
+  | 'login'
+  | 'self-hosted'
+  | 'welcome'
+  | 'register'
+  | 'forgot';
+
+export function normalizeSelfHostedServerUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    throw new Error('Please enter a server domain or IP address.');
+  }
+  const candidate = SCHEME_RE.test(trimmed)
+    ? trimmed
+    : `${BARE_LOOPBACK_RE.test(trimmed) ? 'http' : 'https'}://${trimmed}`;
+  return checkBaseUrl(candidate);
+}
+
+function displayServerHost(url: string): string {
+  return url.replace(/^https?:\/\//i, '');
+}
 
 export function AuthField(
   props: Readonly<{
@@ -163,6 +188,138 @@ function SsoButtons({
   );
 }
 
+function ServerContextNote({
+  server,
+  onChangeServer,
+}: Readonly<{ server: string; onChangeServer: () => void }>) {
+  const theme = useTheme();
+  return (
+    <View
+      style={[
+        styles.serverChip,
+        { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+      ]}
+    >
+      <Text
+        numberOfLines={1}
+        style={[bodyFontStyle(12.5), styles.serverChipText, { color: theme.textSecondary }]}
+      >
+        Server: {displayServerHost(server)}
+      </Text>
+      <Pressable accessibilityRole="button" onPress={onChangeServer}>
+        <Text style={[bodyFontStyle(12.5, true), { color: theme.linkColor }]}>
+          Change
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function SelfHostedView({
+  initialServer,
+  onContinue,
+  onBackToCvnet,
+}: Readonly<{
+  initialServer: string | null;
+  onContinue: (serverUrl: string) => void;
+  onBackToCvnet: () => void;
+}>) {
+  const theme = useTheme();
+  const [draftServer, setDraftServer] = useState(
+    initialServer ? displayServerHost(initialServer) : '',
+  );
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  const handleContinue = () => {
+    try {
+      const normalized = normalizeSelfHostedServerUrl(draftServer);
+      setValidationError(null);
+      onContinue(normalized);
+    } catch (err) {
+      setValidationError(
+        err instanceof Error ? err.message : 'Invalid server address.',
+      );
+    }
+  };
+
+  return (
+    <View style={styles.formWrap}>
+      <View style={styles.centeredHeader}>
+        <BrandMark size={76} />
+        <Text
+          style={[
+            displayFontStyle(22),
+            styles.centerText,
+            { color: theme.text },
+          ]}
+        >
+          Connect to Self-Hosted Server
+        </Text>
+        <Text
+          style={[
+            bodyFontStyle(13.5),
+            styles.centerText,
+            { color: theme.textMuted },
+          ]}
+        >
+          Enter the IP or domain provided by your server administrator.
+        </Text>
+      </View>
+      <AuthField
+        label="Server address"
+        value={draftServer}
+        onChangeText={value => {
+          setDraftServer(value);
+          if (validationError) {
+            setValidationError(null);
+          }
+        }}
+        keyboard="url"
+        placeholder="concord.example.com"
+      />
+      {validationError ? (
+        <Text
+          accessibilityRole="alert"
+          style={[bodyFontStyle(13), { color: theme.danger }]}
+        >
+          {validationError}
+        </Text>
+      ) : null}
+      <AuthSubmit
+        title="Continue"
+        disabled={draftServer.trim().length === 0}
+        onPress={handleContinue}
+      />
+      <Pressable
+        accessibilityRole="button"
+        style={[
+          styles.secondaryBtn,
+          { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+        ]}
+        onPress={onBackToCvnet}
+      >
+        <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
+          Back to CVNet Sign In
+        </Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => Linking.openURL(SELF_HOSTING_HELP_URL).catch(() => {})}
+      >
+        <Text
+          style={[
+            bodyFontStyle(13),
+            styles.centerLink,
+            { color: theme.linkColor },
+          ]}
+        >
+          Learn about self-hosting
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function WelcomeView({
   onLogin,
   onRegister,
@@ -171,10 +328,7 @@ function WelcomeView({
   return (
     <View style={styles.welcomeWrap}>
       <View style={styles.welcomeHero}>
-        <BrandMark size={96} />
-        <Text style={[displayFontStyle(30), { color: theme.text }]}>
-          Concord Voice
-        </Text>
+        <ConcordWordmark width={250} />
         <Text
           style={[
             bodyFontStyle(15),
@@ -183,9 +337,6 @@ function WelcomeView({
           ]}
         >
           Private, end-to-end encrypted voice, video, and chat.
-        </Text>
-        <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
-          Own Your Voice
         </Text>
       </View>
       <View style={styles.welcomeActions}>
@@ -244,12 +395,14 @@ function WelcomeView({
 
 function RegisterView({
   server,
-  onServerChange,
+  isSelfHosted,
+  onChangeServer,
   onBack,
   onLogin,
 }: Readonly<{
   server: string;
-  onServerChange: (v: string) => void;
+  isSelfHosted: boolean;
+  onChangeServer: () => void;
   onBack: () => void;
   onLogin: () => void;
 }>) {
@@ -262,7 +415,6 @@ function RegisterView({
   const [ssoNote, setSsoNote] = useState<string | null>(null);
 
   const canSubmit =
-    server.length >= 9 &&
     email.trim().length > 3 &&
     username.trim().length >= 2 &&
     password.length >= 8;
@@ -291,13 +443,9 @@ function RegisterView({
       <Text style={[bodyFontStyle(14), { color: theme.textMuted }]}>
         Your encryption keys are generated natively on this device.
       </Text>
-      <AuthField
-        label="Server"
-        value={server}
-        onChangeText={onServerChange}
-        keyboard="url"
-        placeholder="https://chat.example.com"
-      />
+      {isSelfHosted ? (
+        <ServerContextNote server={server} onChangeServer={onChangeServer} />
+      ) : null}
       <AuthField
         label="Email"
         value={email}
@@ -352,11 +500,13 @@ function RegisterView({
 
 function ForgotPasswordView({
   server,
-  onServerChange,
+  isSelfHosted,
+  onChangeServer,
   onBack,
 }: Readonly<{
   server: string;
-  onServerChange: (v: string) => void;
+  isSelfHosted: boolean;
+  onChangeServer: () => void;
   onBack: () => void;
 }>) {
   const theme = useTheme();
@@ -379,14 +529,13 @@ function ForgotPasswordView({
         Reset password
       </Text>
       <Text style={[bodyFontStyle(14), styles.bodyText, { color: theme.textMuted }]}>
-        Enter your server and email address to start account recovery.
+        {isSelfHosted
+          ? `Enter your email address to recover your account on ${displayServerHost(server)}.`
+          : 'Enter your email address to start account recovery.'}
       </Text>
-      <AuthField
-        label="Server"
-        value={server}
-        onChangeText={onServerChange}
-        keyboard="url"
-      />
+      {isSelfHosted ? (
+        <ServerContextNote server={server} onChangeServer={onChangeServer} />
+      ) : null}
       <AuthField
         label="Email"
         value={email}
@@ -397,7 +546,7 @@ function ForgotPasswordView({
       <AuthErrorLine />
       <AuthSubmit
         title="Send recovery email"
-        disabled={server.length < 9 || email.trim().length < 4}
+        disabled={email.trim().length < 4}
         onPress={() => beginRecovery(server, email).catch(() => {})}
       />
     </View>
@@ -409,15 +558,18 @@ export function SignIn() {
   const insets = useSafeAreaInsets();
   const { signIn, restore, canResume } = useSession();
   const [mode, setMode] = useState<AuthMode>('login');
-  const [server, setServer] = useState('https://');
+  const [customServer, setCustomServer] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [ssoNote, setSsoNote] = useState<string | null>(null);
 
+  const activeServer = customServer ?? CVNET_SERVER_URL;
+  const isSelfHosted = customServer !== null;
+
   const submitLogin = () => {
     const pw = password;
     setPassword('');
-    signIn(server, email, pw).catch(() => {});
+    signIn(activeServer, email, pw).catch(() => {});
   };
 
   return (
@@ -438,33 +590,77 @@ export function SignIn() {
             onRegister={() => setMode('register')}
           />
         ) : null}
+        {mode === 'self-hosted' ? (
+          <SelfHostedView
+            initialServer={customServer}
+            onContinue={url => {
+              setCustomServer(url);
+              setMode('login');
+            }}
+            onBackToCvnet={() => {
+              setCustomServer(null);
+              setMode('login');
+            }}
+          />
+        ) : null}
         {mode === 'register' ? (
           <RegisterView
-            server={server}
-            onServerChange={setServer}
+            server={activeServer}
+            isSelfHosted={isSelfHosted}
+            onChangeServer={() => setMode('self-hosted')}
             onBack={() => setMode('login')}
             onLogin={() => setMode('login')}
           />
         ) : null}
         {mode === 'forgot' ? (
           <ForgotPasswordView
-            server={server}
-            onServerChange={setServer}
+            server={activeServer}
+            isSelfHosted={isSelfHosted}
+            onChangeServer={() => setMode('self-hosted')}
             onBack={() => setMode('login')}
           />
         ) : null}
         {mode === 'login' ? (
           <View style={styles.formWrap}>
-            <View style={styles.brandHeader}>
-              <BrandMark size={52} />
-              <View>
-                <Text style={[displayFontStyle(24), { color: theme.text }]}>
-                  Concord Voice
-                </Text>
-                <Text style={[bodyFontStyle(13), { color: theme.textMuted }]}>
-                  Own Your Voice
-                </Text>
-              </View>
+            <View style={styles.centeredHeader}>
+              <ConcordWordmark width={240} />
+              <Text style={[displayFontStyle(24), { color: theme.text }]}>
+                Welcome Back
+              </Text>
+              <Text
+                style={[
+                  bodyFontStyle(13.5),
+                  styles.centerText,
+                  { color: theme.textMuted },
+                ]}
+              >
+                {isSelfHosted
+                  ? `Sign in to ${displayServerHost(activeServer)}`
+                  : 'Sign in to your Concord Voice account'}
+              </Text>
+              {isSelfHosted ? (
+                <View style={styles.selfHostedLinks}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setCustomServer(null)}
+                  >
+                    <Text style={[bodyFontStyle(12.5, true), { color: theme.linkColor }]}>
+                      Use CVNet
+                    </Text>
+                  </Pressable>
+                  <Text style={[bodyFontStyle(12.5), { color: theme.textTertiary }]}>
+                    •
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setMode('self-hosted')}
+                  >
+                    <Text style={[bodyFontStyle(12.5, true), { color: theme.linkColor }]}>
+                      Change server
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
             </View>
             {canResume ? (
               <AuthSubmit
@@ -473,13 +669,6 @@ export function SignIn() {
                 onPress={restore}
               />
             ) : null}
-            <AuthField
-              label="Server"
-              value={server}
-              onChangeText={setServer}
-              keyboard="url"
-              placeholder="https://chat.example.com"
-            />
             <AuthField
               label="Email"
               value={email}
@@ -511,7 +700,7 @@ export function SignIn() {
             ) : null}
             <AuthSubmit
               title="Log in"
-              disabled={!email || !password || server.length < 9}
+              disabled={!email.trim() || !password}
               onPress={submitLogin}
             />
             <SsoButtons
@@ -521,7 +710,7 @@ export function SignIn() {
                 )
               }
             />
-            <View style={styles.footerRow}>
+            <View style={styles.footerStack}>
               <Pressable
                 accessibilityRole="button"
                 onPress={() => setMode('register')}
@@ -532,10 +721,12 @@ export function SignIn() {
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                onPress={() => setMode('welcome')}
+                onPress={() => setMode('self-hosted')}
               >
                 <Text style={[bodyFontStyle(13.5), { color: theme.textMuted }]}>
-                  About Concord
+                  {isSelfHosted
+                    ? 'Change server'
+                    : 'Connect to Self-Hosted Server'}
                 </Text>
               </Pressable>
             </View>
@@ -683,11 +874,32 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
     gap: 14,
   },
-  brandHeader: {
+  centeredHeader: {
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 10,
+  },
+  centerText: {
+    textAlign: 'center',
+  },
+  selfHostedLinks: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    marginBottom: 8,
+    gap: 8,
+    marginTop: 2,
+  },
+  serverChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    borderWidth: 1,
+    borderRadius: radii.md,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  serverChipText: {
+    flex: 1,
   },
   welcomeWrap: {
     flex: 1,
@@ -752,11 +964,10 @@ const styles = StyleSheet.create({
   welcomeCopy: { textAlign: 'center', lineHeight: 22 },
   welcomeLegal: { textAlign: 'center', marginTop: 4 },
   bodyText: { lineHeight: 20 },
-  footerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  footerStack: {
     alignItems: 'center',
-    marginTop: 8,
+    gap: 10,
+    marginTop: 10,
   },
   centerLink: { textAlign: 'center', padding: 8 },
   methods: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

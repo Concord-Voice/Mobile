@@ -1,83 +1,33 @@
 /**
- * Pure-RN Concord Voice crescent + sparkle emblem inspired by
- * `assets/brand/logo-symbol.svg` without adding a native SVG dependency.
+ * Real Concord Voice brand imagery rasterized from the official SVGs under
+ * `assets/brand/` (`logo-symbol.svg` and `logo-full.svg`) at 1x/2x/3x scale.
  */
-import { StyleSheet, View } from 'react-native';
-import { useTheme } from '../theme';
+import { Image } from 'react-native';
+
+const LOGO_SYMBOL = require('../../../assets/brand/logo-symbol.png');
+const LOGO_FULL = require('../../../assets/brand/logo-full.png');
+const WORDMARK_ASPECT = 2400 / 661.470206229081;
 
 export function BrandMark({ size = 84 }: Readonly<{ size?: number }>) {
-  const theme = useTheme();
-  const cutout = Math.round(size * 0.72);
-  const starLg = Math.round(size * 0.28);
-  const starSm = Math.round(size * 0.16);
   return (
-    <View
+    <Image
+      source={LOGO_SYMBOL}
       accessibilityLabel="Concord Voice"
       accessibilityRole="image"
-      style={[
-        styles.outer,
-        {
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          backgroundColor: theme.accent,
-        },
-      ]}
-    >
-      <View
-        style={[
-          styles.cutout,
-          {
-            width: cutout,
-            height: cutout,
-            borderRadius: cutout / 2,
-            backgroundColor: theme.bgPrimary,
-            top: Math.round(size * 0.04),
-            right: -Math.round(size * 0.04),
-          },
-        ]}
-      />
-      <View
-        style={[
-          styles.sparkle,
-          {
-            width: starLg,
-            height: starLg,
-            borderRadius: Math.round(starLg * 0.22),
-            backgroundColor: theme.accentSecondary,
-            top: Math.round(size * 0.18),
-            right: Math.round(size * 0.22),
-            transform: [{ rotate: '45deg' }],
-          },
-        ]}
-      />
-      <View
-        style={[
-          styles.sparkle,
-          {
-            width: starSm,
-            height: starSm,
-            borderRadius: Math.round(starSm * 0.22),
-            backgroundColor: theme.accentSecondary,
-            top: Math.round(size * 0.44),
-            right: Math.round(size * 0.08),
-            transform: [{ rotate: '45deg' }],
-          },
-        ]}
-      />
-    </View>
+      resizeMode="contain"
+      style={{ width: size, height: size }}
+    />
   );
 }
 
-const styles = StyleSheet.create({
-  outer: {
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  cutout: {
-    position: 'absolute',
-  },
-  sparkle: {
-    position: 'absolute',
-  },
-});
+export function ConcordWordmark({ width = 232 }: Readonly<{ width?: number }>) {
+  return (
+    <Image
+      source={LOGO_FULL}
+      accessibilityLabel="Concord Voice"
+      accessibilityRole="image"
+      resizeMode="contain"
+      style={{ width, height: Math.round(width / WORDMARK_ASPECT) }}
+    />
+  );
+}

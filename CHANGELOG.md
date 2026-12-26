@@ -58,6 +58,7 @@ encrypted direct messages.
 
 ### Fixed
 
+- **Sign-in:** Replaced the placeholder CSS emblem with the real Concord Voice wordmark and crescent-sparkle PNGs rasterized from `assets/brand/*.svg`, and switched the start/login screen to default to CVNet (`https://api.concordvoice.chat`) with server IP/domain entry moved to a dedicated **Connect to Self-Hosted Server** page.
 - **Messages:** A rejected direct message now reports when the server has reached its message storage limit and keeps your draft.
 - **Sign-in:** An encryption problem on the device no longer shows up as "Could not reach the server", and the unlock button names your phone's biometric feature.
 - **Messages:** Android no longer says "This version of the app is no longer supported". The app now tells the server it is the Android app and which version it is.
