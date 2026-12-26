@@ -1094,7 +1094,10 @@ export function createSessionStore(
         useSecurityStore.getState().setLocked(true);
         e2eeService.clearKeys();
         set({ identity: null, preferencesKeyHandle: null });
-        await releaseAll().catch(ignoreCleanupError);
+        await Promise.all([
+          releaseAll().catch(ignoreCleanupError),
+          clearAttachments().catch(ignoreCleanupError),
+        ]);
       },
 
       reunlockWithBiometrics: async () => {

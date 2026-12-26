@@ -115,6 +115,7 @@ describe('session app-lock lifecycle', () => {
     expect(store.getState().preferencesKeyHandle).toBeNull();
     expect(mockedE2ee.clearKeys).toHaveBeenCalled();
     expect(mockedCrypto.releaseAll).toHaveBeenCalled();
+    expect(mockedCrypto.clearAttachments).toHaveBeenCalled();
 
     // Biometric re-unlock restores handles and clears lock state.
     const bioOk = await store.getState().reunlockWithBiometrics();

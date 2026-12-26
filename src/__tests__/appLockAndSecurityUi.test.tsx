@@ -110,6 +110,40 @@ describe('useSecurityStore', () => {
     expect(useSecurityStore.getState().locked).toBe(false);
     expect(useSecurityStore.getState().ownSafetyNumber).toBeNull();
   });
+
+  it('serializes concurrent updatePrefs calls so later writes see earlier updates', async () => {
+    let releaseFirst!: () => void;
+    mockedSecurity.setSecurityPrefs
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            releaseFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    const p1 = useSecurityStore
+      .getState()
+      .updatePrefs({ privacyScreenEnabled: false });
+    const p2 = useSecurityStore
+      .getState()
+      .updatePrefs({ inactivityTimeoutSec: 60 });
+
+    await Promise.resolve();
+    releaseFirst();
+    await Promise.all([p1, p2]);
+
+    expect(mockedSecurity.setSecurityPrefs).toHaveBeenNthCalledWith(1, {
+      appLockEnabled: false,
+      inactivityTimeoutSec: 300,
+      privacyScreenEnabled: false,
+    });
+    expect(mockedSecurity.setSecurityPrefs).toHaveBeenNthCalledWith(2, {
+      appLockEnabled: false,
+      inactivityTimeoutSec: 60,
+      privacyScreenEnabled: false,
+    });
+  });
 });
 
 describe('AppLockController', () => {
@@ -179,6 +213,32 @@ describe('AppLockController', () => {
     expect(ctrl.isPromptSuppressed()).toBe(true);
     now += 200;
     expect(ctrl.isPromptSuppressed()).toBe(false);
+    ctrl.dispose();
+  });
+
+  it('re-arms inactivity timer when returning from prompt-suppressed background and retries expiry', () => {
+    let now = 1_000;
+    const onLock = jest.fn();
+    const ctrl = new AppLockController({
+      isSignedIn: () => true,
+      isAppLockEnabled: () => true,
+      getInactivityTimeoutSec: () => 60,
+      isLocked: () => false,
+      onLock,
+      now: () => now,
+    });
+
+    ctrl.beginNativePrompt();
+    ctrl.handleAppStateChange('background');
+    ctrl.handleAppStateChange('active');
+    // Timer expires while prompt is still active -> must retry, not drop.
+    jest.advanceTimersByTime(60_000);
+    expect(onLock).not.toHaveBeenCalled();
+
+    ctrl.endNativePrompt();
+    now += POST_PROMPT_COOLDOWN_MS;
+    jest.advanceTimersByTime(POST_PROMPT_COOLDOWN_MS);
+    expect(onLock).toHaveBeenCalledTimes(1);
     ctrl.dispose();
   });
 

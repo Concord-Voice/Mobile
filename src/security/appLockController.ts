@@ -44,6 +44,9 @@ export class AppLockController {
     if (this.nativePromptDepth > 0) this.nativePromptDepth -= 1;
     if (this.nativePromptDepth === 0) {
       this.cooldownUntil = this.now() + POST_PROMPT_COOLDOWN_MS;
+      if (this.inactivityTimer === null && this.backgroundedAt === null) {
+        this.scheduleInactivityTimer();
+      }
     }
   }
 
@@ -84,7 +87,11 @@ export class AppLockController {
       return;
     }
 
-    if (nextState === 'active' && this.backgroundedAt !== null) {
+    if (nextState === 'active') {
+      if (this.backgroundedAt === null) {
+        this.scheduleInactivityTimer();
+        return;
+      }
       const bgAt = this.backgroundedAt;
       this.backgroundedAt = null;
       if (
@@ -124,7 +131,7 @@ export class AppLockController {
     this.scheduleInactivityTimer();
   }
 
-  scheduleInactivityTimer(): void {
+  scheduleInactivityTimer(delayMs?: number): void {
     this.clearInactivityTimer();
     if (
       !this.cb.isSignedIn() ||
@@ -135,17 +142,26 @@ export class AppLockController {
     }
     const timeoutSec = this.cb.getInactivityTimeoutSec();
     if (timeoutSec <= 0) return;
+    const waitMs = delayMs ?? timeoutSec * 1000;
     this.inactivityTimer = setTimeout(() => {
       this.inactivityTimer = null;
       if (
-        this.cb.isSignedIn() &&
-        this.cb.isAppLockEnabled() &&
-        !this.cb.isLocked() &&
-        !this.isPromptSuppressed()
+        !this.cb.isSignedIn() ||
+        !this.cb.isAppLockEnabled() ||
+        this.cb.isLocked()
       ) {
-        this.cb.onLock();
+        return;
       }
-    }, timeoutSec * 1000);
+      if (this.isPromptSuppressed()) {
+        const retryMs = Math.max(
+          POST_PROMPT_COOLDOWN_MS,
+          this.cooldownUntil - this.now(),
+        );
+        this.scheduleInactivityTimer(retryMs);
+        return;
+      }
+      this.cb.onLock();
+    }, waitMs);
   }
 
   clearInactivityTimer(): void {

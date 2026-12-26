@@ -33,6 +33,9 @@ export type SecurityState = SecurityPrefs & {
   resetLockState(): void;
 };
 
+// Serializes full-snapshot native preference writes so concurrent toggles never clobber each other.
+let prefWriteQueue: Promise<void> = Promise.resolve();
+
 export const useSecurityStore = create<SecurityState>((set, get) => ({
   ...DEFAULT_SECURITY_PREFS,
   hydrated: false,
@@ -48,16 +51,24 @@ export const useSecurityStore = create<SecurityState>((set, get) => ({
   },
 
   updatePrefs: async partial => {
-    const current = get();
-    const next: SecurityPrefs = {
-      appLockEnabled: partial.appLockEnabled ?? current.appLockEnabled,
-      inactivityTimeoutSec:
-        partial.inactivityTimeoutSec ?? current.inactivityTimeoutSec,
-      privacyScreenEnabled:
-        partial.privacyScreenEnabled ?? current.privacyScreenEnabled,
+    const run = async () => {
+      const current = get();
+      const next: SecurityPrefs = {
+        appLockEnabled: partial.appLockEnabled ?? current.appLockEnabled,
+        inactivityTimeoutSec:
+          partial.inactivityTimeoutSec ?? current.inactivityTimeoutSec,
+        privacyScreenEnabled:
+          partial.privacyScreenEnabled ?? current.privacyScreenEnabled,
+      };
+      await setSecurityPrefs(next);
+      set(next);
     };
-    await setSecurityPrefs(next);
-    set(s => ({ ...s, ...partial }));
+    const task = prefWriteQueue.then(run, run);
+    prefWriteQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
   },
 
   setLocked: locked =>
