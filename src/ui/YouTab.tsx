@@ -20,6 +20,7 @@ import {
 import type { PresenceStatus } from '../types/auth';
 import { Avatar } from './components/Avatar';
 import { EncryptionKeysScreen } from './EncryptionKeysScreen';
+import { PrivacySafetyScreen } from './PrivacySafetyScreen';
 import {
   bodyFontStyle,
   displayFontStyle,
@@ -134,12 +135,14 @@ export function YouTab() {
   const theme = useTheme();
   const api = useSession(s => s.api);
   const signOut = useSession(s => s.signOut);
+  const lockSessionKeys = useSession(s => s.lockSessionKeys);
   const needsKeyUpgrade = useSession(s => s.needsKeyUpgrade);
   const profile = useProfileStore(s => s.profile);
   const setProfile = useProfileStore(s => s.setProfile);
   const presenceStatus = useUIStore(s => s.presenceStatus);
   const setPresenceStatus = useUIStore(s => s.setPresenceStatus);
   const [showEncryptionKeys, setShowEncryptionKeys] = useState(false);
+  const [showPrivacySafety, setShowPrivacySafety] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -159,6 +162,17 @@ export function YouTab() {
 
   if (showEncryptionKeys) {
     return <EncryptionKeysScreen onBack={() => setShowEncryptionKeys(false)} />;
+  }
+
+  if (showPrivacySafety) {
+    return (
+      <PrivacySafetyScreen
+        onBack={() => setShowPrivacySafety(false)}
+        onLockNow={() => {
+          lockSessionKeys().catch(() => {});
+        }}
+      />
+    );
   }
 
   const displayName = profile?.displayName ?? profile?.username ?? 'You';
@@ -240,6 +254,7 @@ export function YouTab() {
         >
           {SETTINGS_ROWS.map((label, idx) => {
             const isKeys = label === 'Encryption Keys';
+            const isPrivacy = label === 'Privacy & Safety';
             const rowStyle = [
               styles.settingsRow,
               idx < SETTINGS_ROWS.length - 1 && {
@@ -258,17 +273,33 @@ export function YouTab() {
                 </Text>
               </>
             );
-            return isKeys ? (
-              <Pressable
-                key={label}
-                accessibilityRole="button"
-                accessibilityLabel="Encryption Keys"
-                style={rowStyle}
-                onPress={() => setShowEncryptionKeys(true)}
-              >
-                {inner}
-              </Pressable>
-            ) : (
+            if (isKeys) {
+              return (
+                <Pressable
+                  key={label}
+                  accessibilityRole="button"
+                  accessibilityLabel="Encryption Keys"
+                  style={rowStyle}
+                  onPress={() => setShowEncryptionKeys(true)}
+                >
+                  {inner}
+                </Pressable>
+              );
+            }
+            if (isPrivacy) {
+              return (
+                <Pressable
+                  key={label}
+                  accessibilityRole="button"
+                  accessibilityLabel="Privacy & Safety"
+                  style={rowStyle}
+                  onPress={() => setShowPrivacySafety(true)}
+                >
+                  {inner}
+                </Pressable>
+              );
+            }
+            return (
               <View key={label} style={rowStyle}>
                 {inner}
               </View>

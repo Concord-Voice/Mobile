@@ -790,7 +790,35 @@ export class ConcordApi {
     const session = this.session;
     if (!attester || !session) throw new Error('Not signed in');
     const info = await attester.info();
-    if (!info.supported) throw new Error('App Attest is unavailable');
+    if (!info.supported) {
+      throw new Error(
+        `Client attestation unavailable: ${info.reason ?? 'unsupported'}`,
+      );
+    }
+
+    if (info.platform === 'android') {
+      if (typeof attester.requestIntegrityToken !== 'function') {
+        throw new Error('Client attestation unavailable: sdk_not_linked');
+      }
+      const challenge = text(
+        (await this.request('POST', '/attestation/challenge')).challenge,
+      );
+      const integrityToken = await attester.requestIntegrityToken(challenge);
+      const result = await this.request('POST', '/attestation/verify', {
+        version: info.version,
+        platform: 'android',
+        machine_id: this.machineId,
+        challenge,
+        integrity_token: integrityToken,
+      });
+      if (this.session?.sessionId === session.sessionId) {
+        this.attestation = {
+          token: text(result.attestation_token),
+          sessionId: session.sessionId,
+        };
+      }
+      return;
+    }
 
     let result: Record<string, unknown> | null = null;
     if (info.keyId) {

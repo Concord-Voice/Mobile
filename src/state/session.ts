@@ -31,6 +31,7 @@ import { Platform } from 'react-native';
 import { version as appVersion } from '../../package.json';
 import { nativeAttester } from '../ConcordAttest';
 import { resetAllStores } from '../stores/resetAll';
+import { useSecurityStore } from '../stores/securityStore';
 import {
   MessageStorageCapacityError,
   WsRateLimitedError,
@@ -76,6 +77,8 @@ export type SessionState = {
   needsKeyUpgrade: boolean;
   /** A saved session exists that Face ID can reopen. */
   canResume: boolean;
+  /** Closure-only LoginKeys are available for in-session password re-unlock. */
+  canUnlockWithPassword: boolean;
   restore(): Promise<void>;
   signIn(server: string, email: string, password: string): Promise<void>;
   beginRegister(
@@ -105,6 +108,9 @@ export type SessionState = {
   cancelRecovery(): void;
   sendMfaEmail(): Promise<void>;
   verifyMfa(method: MfaCodeMethod, code: string): Promise<void>;
+  lockSessionKeys(): Promise<void>;
+  reunlockWithBiometrics(): Promise<boolean>;
+  reunlockWithPassword(password: string): Promise<void>;
   signOut(): Promise<void>;
 };
 
@@ -332,7 +338,11 @@ export function createSessionStore(
   // Held only between native keygen in beginRegister and confirm/cancel.
   let pendingRegistrationHandle: KeyHandle | null = null;
   let pendingRegistrationPrefsHandle: KeyHandle | null = null;
+  let pendingRegistrationKeys: LoginKeys | null = null;
   let registeringInFlight = false;
+  // Held only in closure memory while signed in so app-lock password re-unlock can
+  // re-derive the native identity handle without persisting LoginKeys to Zustand state.
+  let activeLoginKeys: LoginKeys | null = null;
   // Where the current api points, for persisting and forgetting its session.
   let origin: Origin | null = null;
   // Per-account KDF floor: once an account unlocks with or upgrades to argon2id,
@@ -356,6 +366,7 @@ export function createSessionStore(
     const prefs = pendingRegistrationPrefsHandle;
     pendingRegistrationHandle = null;
     pendingRegistrationPrefsHandle = null;
+    pendingRegistrationKeys = null;
     if (handle) await releaseKey(handle).catch(ignoreCleanupError);
     if (prefs) await releaseKey(prefs).catch(ignoreCleanupError);
   };
@@ -390,6 +401,7 @@ export function createSessionStore(
         const { stage } = get();
         const userId = stage.kind === 'signed_in' ? stage.userId : knownUserId;
         setPendingPassword(null);
+        activeLoginKeys = null;
         releasePendingRegistration().catch(ignoreCleanupError);
         set({
           stage: { kind: 'signed_out' },
@@ -398,6 +410,7 @@ export function createSessionStore(
           preferencesKeyHandle: null,
           needsKeyUpgrade: false,
           canResume: false,
+          canUnlockWithPassword: false,
           notice: null,
           error: 'Your session ended. Log in again.',
         });
@@ -429,6 +442,7 @@ export function createSessionStore(
     ) => {
       const at = origin;
       if (!at) return;
+      useSecurityStore.getState().beginNativePrompt();
       try {
         const userId = api.userId;
         await persistIdentityWithPreferences(
@@ -449,9 +463,12 @@ export function createSessionStore(
         if (get().api === api) set({ notice: persistNotice(code) });
         await deleteSession().catch(ignoreCleanupError);
         return;
+      } finally {
+        useSecurityStore.getState().endNativePrompt();
       }
       api.onRotated = writer(api, at);
       api.onRotated();
+      if (get().api === api) set({ canResume: true });
     };
 
     const finish = async (
@@ -509,6 +526,7 @@ export function createSessionStore(
       if (!needsKeyUpgrade) {
         kdfFloorByAccount.set(acctKey, 'argon2id');
       }
+      activeLoginKeys = keys;
       e2eeService.initialize(
         api,
         unlocked.privateKeyHandle,
@@ -518,6 +536,7 @@ export function createSessionStore(
         identity: unlocked.privateKeyHandle,
         preferencesKeyHandle: unlocked.preferencesKeyHandle,
         needsKeyUpgrade,
+        canUnlockWithPassword: true,
         stage: { kind: 'signed_in', userId: api.userId },
       });
       if (needsKeyUpgrade) {
@@ -645,6 +664,7 @@ export function createSessionStore(
       preferencesKeyHandle: null,
       needsKeyUpgrade: false,
       canResume: false,
+      canUnlockWithPassword: false,
 
       restore: () => run(restore),
 
@@ -696,6 +716,11 @@ export function createSessionStore(
             }
             pendingRegistrationHandle = created.privateKeyHandle;
             pendingRegistrationPrefsHandle = created.preferencesKeyHandle;
+            pendingRegistrationKeys = {
+              wrappedPrivateKey: created.wrappedPrivateKeyBase64,
+              keyDerivationSalt: created.keyDerivationSalt,
+              keyDerivationAlg: 'argon2id',
+            };
             let pendingId: string;
             try {
               pendingId = await api.register({
@@ -744,8 +769,10 @@ export function createSessionStore(
           }
           const handle = pendingRegistrationHandle;
           const prefsHandle = pendingRegistrationPrefsHandle;
+          const regKeys = pendingRegistrationKeys;
           pendingRegistrationHandle = null;
           pendingRegistrationPrefsHandle = null;
+          pendingRegistrationKeys = null;
           if (get().api !== api) {
             if (handle) await releaseKey(handle).catch(ignoreCleanupError);
             if (prefsHandle) await releaseKey(prefsHandle).catch(ignoreCleanupError);
@@ -758,11 +785,13 @@ export function createSessionStore(
             set({ stage: { kind: 'signed_out' }, api: null });
             throw new Error('Concord native crypto is unavailable');
           }
+          activeLoginKeys = regKeys;
           e2eeService.initialize(api, handle, prefsHandle);
           set({
             identity: handle,
             preferencesKeyHandle: prefsHandle,
             needsKeyUpgrade: false,
+            canUnlockWithPassword: regKeys !== null,
             stage: { kind: 'signed_in', userId: api.userId },
           });
           await remember(api, handle, prefsHandle);
@@ -792,6 +821,8 @@ export function createSessionStore(
       beginRecovery: (server, email) =>
         run(async () => {
           setPendingPassword(null);
+          activeLoginKeys = null;
+          set({ canUnlockWithPassword: false });
           await releasePendingRegistration();
           const api = connect({
             server: withoutTrailingSlashes(server.trim()),
@@ -919,6 +950,7 @@ export function createSessionStore(
           );
           if (get().api !== api) return;
           setPendingPassword(null);
+          activeLoginKeys = null;
           await deleteSession().catch(ignoreCleanupError);
           set({
             stage: { kind: 'signed_out' },
@@ -927,6 +959,7 @@ export function createSessionStore(
             preferencesKeyHandle: null,
             needsKeyUpgrade: false,
             canResume: false,
+            canUnlockWithPassword: false,
             notice: 'Account recovered. Log in with your new password.',
           });
         }),
@@ -946,6 +979,7 @@ export function createSessionStore(
           await releaseKey(privateKeyHandle).catch(ignoreCleanupError);
           if (get().api !== api) return;
           setPendingPassword(null);
+          activeLoginKeys = null;
           await deleteSession().catch(ignoreCleanupError);
           set({
             stage: { kind: 'signed_out' },
@@ -954,6 +988,7 @@ export function createSessionStore(
             preferencesKeyHandle: null,
             needsKeyUpgrade: false,
             canResume: false,
+            canUnlockWithPassword: false,
             notice: 'Account recovered. Log in with your new password.',
           });
         }),
@@ -998,6 +1033,11 @@ export function createSessionStore(
               'argon2id',
             );
           }
+          activeLoginKeys = {
+            wrappedPrivateKey: rewrapped.wrappedPrivateKeyBase64,
+            keyDerivationSalt: rewrapped.keyDerivationSalt,
+            keyDerivationAlg: 'argon2id',
+          };
           e2eeService.updateHandles(identity, rewrapped.preferencesKeyHandle);
           if (preferencesKeyHandle) {
             await releaseKey(preferencesKeyHandle).catch(ignoreCleanupError);
@@ -1005,6 +1045,7 @@ export function createSessionStore(
           set({
             preferencesKeyHandle: rewrapped.preferencesKeyHandle,
             needsKeyUpgrade: false,
+            canUnlockWithPassword: true,
             notice: 'Encryption key format upgraded to Argon2id.',
           });
           await remember(api, identity, rewrapped.preferencesKeyHandle);
@@ -1014,9 +1055,11 @@ export function createSessionStore(
         get().api?.wsReconnect.retire();
         releasePendingRegistration().catch(ignoreCleanupError);
         setPendingPassword(null);
+        activeLoginKeys = null;
         set({
           stage: { kind: 'signed_out' },
           api: null,
+          canUnlockWithPassword: false,
           error: null,
         });
       },
@@ -1045,11 +1088,88 @@ export function createSessionStore(
           await finish(api, keys, password);
         }),
 
+      lockSessionKeys: async () => {
+        const { stage } = get();
+        if (stage.kind !== 'signed_in') return;
+        useSecurityStore.getState().setLocked(true);
+        e2eeService.clearKeys();
+        set({ identity: null, preferencesKeyHandle: null });
+        await releaseAll().catch(ignoreCleanupError);
+      },
+
+      reunlockWithBiometrics: async () => {
+        const { api, stage, needsKeyUpgrade } = get();
+        if (!api || stage.kind !== 'signed_in' || needsKeyUpgrade || !origin) {
+          return false;
+        }
+        try {
+          const loaded = await loadIdentityWithPreferences(
+            account({ ...origin, userId: stage.userId }),
+            UNLOCK_REASON,
+          );
+          if (get().api !== api || get().stage.kind !== 'signed_in') {
+            await releaseKey(loaded.privateKeyHandle).catch(ignoreCleanupError);
+            if (loaded.preferencesKeyHandle) {
+              await releaseKey(loaded.preferencesKeyHandle).catch(
+                ignoreCleanupError,
+              );
+            }
+            return false;
+          }
+          e2eeService.initialize(
+            api,
+            loaded.privateKeyHandle,
+            loaded.preferencesKeyHandle,
+          );
+          set({
+            identity: loaded.privateKeyHandle,
+            preferencesKeyHandle: loaded.preferencesKeyHandle,
+          });
+          useSecurityStore.getState().setLocked(false);
+          useSecurityStore.getState().setUnlockError(null);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+
+      reunlockWithPassword: async password => {
+        const { api, stage } = get();
+        if (!api || stage.kind !== 'signed_in' || !activeLoginKeys) {
+          throw new Error('Password unlock unavailable; sign in again.');
+        }
+        const unlocked = await unlockIdentityWithPreferences(
+          password,
+          activeLoginKeys.keyDerivationSalt,
+          activeLoginKeys.wrappedPrivateKey,
+          activeLoginKeys.keyDerivationAlg as KeyDerivationAlg,
+        );
+        if (get().api !== api || get().stage.kind !== 'signed_in') {
+          await releaseKey(unlocked.privateKeyHandle).catch(ignoreCleanupError);
+          await releaseKey(unlocked.preferencesKeyHandle).catch(
+            ignoreCleanupError,
+          );
+          return;
+        }
+        e2eeService.initialize(
+          api,
+          unlocked.privateKeyHandle,
+          unlocked.preferencesKeyHandle,
+        );
+        set({
+          identity: unlocked.privateKeyHandle,
+          preferencesKeyHandle: unlocked.preferencesKeyHandle,
+        });
+        useSecurityStore.getState().setLocked(false);
+        useSecurityStore.getState().setUnlockError(null);
+      },
+
       signOut: async () => {
         const { api, stage } = get();
         api?.wsReconnect.retire();
         const at = origin;
         setPendingPassword(null);
+        activeLoginKeys = null;
         const regHandle = pendingRegistrationHandle;
         const regPrefs = pendingRegistrationPrefsHandle;
         pendingRegistrationHandle = null;
@@ -1061,6 +1181,7 @@ export function createSessionStore(
           preferencesKeyHandle: null,
           needsKeyUpgrade: false,
           canResume: false,
+          canUnlockWithPassword: false,
           error: null,
           notice: null,
         });

@@ -44,8 +44,7 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
 
 ### Layout
 
-- `App.tsx`: the app shell: sign-in, MFA, and Home (Messages and You tabs; Servers and
-  Alerts are placeholders). Screens follow the internal design prototype's dark scheme.
+- `App.tsx`: the app shell: sign-in, registration, recovery, MFA, and Home (`Messages`, `Servers` with collapsible folders and `ServerDrawer`, `Alerts`, and `You` tabs). Screens follow the internal design prototype's dark themes.
 - `native/ConcordCrypto/`: the native message-crypto module for both platforms. Its iOS pod uses CryptoKit
   AES-256-GCM, Security.framework RSA-OAEP-4096, vendored reference Argon2id, and a
   biometry-bound Keychain. Keys stay native, and JS holds only opaque handles. JS can
@@ -56,15 +55,27 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   outcomes for those formats (`scripts/generate-attachment-vectors.mjs`), and the iOS and
   Android tests both check against it.
 - `src/ConcordCrypto.ts`: the typed JS bridge to that module.
-- `native/ConcordCrypto/Sources/ConcordAttest*.swift` and `src/ConcordAttest.ts`:
-  Apple App Attest for the control plane's client attestation.
-  The key stays in the Secure Enclave; its id is kept in a device-only Keychain item.
+- `native/ConcordCrypto/Sources/ConcordAttest*.swift`, `native/ConcordCrypto/android/.../ConcordAttestModule.kt`, and `src/ConcordAttest.ts`:
+  Platform-aware client attestation for the control plane: Apple App Attest on iOS
+  (Secure Enclave key, `appattest-environment` entitlement) and a Google Play
+  Integrity reflection bridge on Android (gracefully reporting unavailable when
+  the SDK or cloud project number is not configured).
   `ConcordApi` attests only when the server refuses a request with
-  `ATTESTATION_MISSING`, `EXPIRED` or `INVALID`: it asserts with the stored key, makes
-  and attests a new key when the server or Apple no longer knows it, and retries once.
-  The app carries the `appattest-environment` entitlement (`development` for Xcode
-  installs; TestFlight and App Store builds always use production). App Attest does
-  not work on the simulator, and Android has no attestation yet.
+  `ATTESTATION_MISSING`, `EXPIRED` or `INVALID`, and retries once.
+- `src/authority/`: pure-TS Hermes-safe port of Desktop's Account-Key Authority v1
+  verifier with an injectable `AuthorityCryptoBackend` (native Swift/Kotlin in
+  production; WebCrypto in Jest). All 573 pinned vectors in
+  `docs/design/account-key-authority-vectors.json` are verified by
+  `src/__tests__/authorityVectorsParity.test.ts`. Native authority head stores
+  enforce monotonic rollback protection and AES-256-GCM (with AAD) integrity
+  (5 XCTest methods in `ConcordAuthorityTests.swift` and 5 JUnit tests in
+  `ConcordAuthorityTest.kt`).
+- App Lock & Privacy (`src/security/appLockController.ts`, `src/stores/securityStore.ts`,
+  `src/ui/AppLockOverlay.tsx`, `src/ui/PrivacySafetyScreen.tsx`): optional
+  biometric/password app lock with inactivity auto-lock timers, native
+  `releaseAll()` key eviction while locked, Android `FLAG_SECURE` and iOS
+  `SceneDelegate` app-switcher privacy shield, attestation status, and safety
+  number / verified device summary under **You › Privacy & Safety**.
 - `src/core/`: the control-plane REST client (sign-in with code-based MFA, token
   refresh with one shared rotation and a single retry on 401, logout), the DM WebSocket,
   and `createSocket`, which opens every socket with the app's fixed origin
@@ -184,8 +195,10 @@ has runtime evidence only for the exact OS recorded in its own artifact. Android
 minSdk is 26; the automated runtime guest is API 36, and other API levels are not
 covered by that run.
 
-Release builds are unsigned on purpose until a release key exists. Only Argon2id
-accounts can unlock; a legacy key-derivation account is refused with a distinct error.
+Release builds are unsigned on purpose until a release key exists. New accounts
+and key upgrades use Argon2id exclusively; legacy PBKDF2 (600,000 iterations)
+accounts can unlock and upgrade to Argon2id under **You › Encryption Keys**
+(biometric persistence is deferred until upgraded).
 
 ### Native validation
 
@@ -311,7 +324,7 @@ no entry there, so the check does not depend on local pre-commit hooks.
 
 ### Not built yet
 
-- Servers, channels, alerts, voice and the rest of the prototype's screens.
+- Voice, video, and live alerts (Servers tab and `ServerDrawer` navigation are built; channel chat and calling remain to be wired).
 - WebAuthn (passkey) MFA.
 - Store-release CI.
 

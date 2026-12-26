@@ -103,10 +103,18 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
       saving = null
     }
     attachments.cancel()
-    executor.shutdownNow()
+    executor.shutdown()
+    attachmentExecutor.shutdown()
+    sessionExecutor.shutdown()
+    authorityExecutor.shutdown()
+    if (!authorityExecutor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)) {
+      authorityExecutor.shutdownNow()
+    }
+    if (!executor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)) {
+      executor.shutdownNow()
+    }
     attachmentExecutor.shutdownNow()
     sessionExecutor.shutdownNow()
-    authorityExecutor.shutdownNow()
     service.store.releaseAll()
     super.invalidate()
   }
@@ -243,7 +251,12 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
 
   @ReactMethod fun releaseKey(handle: String, promise: Promise) = run(promise) { service.store.release(handle); null }
 
-  @ReactMethod fun releaseAll(promise: Promise) = run(promise) { service.store.releaseAll(); null }
+  @ReactMethod
+  fun releaseAll(promise: Promise) =
+    run(promise) {
+      authorityExecutor.submit { service.store.releaseAll() }.get()
+      null
+    }
 
   // MARK: Biometric Identity Vault
 
@@ -998,6 +1011,12 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
     }
     val settled = java.util.concurrent.atomic.AtomicBoolean(false)
     activity.runOnUiThread {
+      if (activity.isFinishing || activity.isDestroyed || activity.supportFragmentManager.isStateSaved) {
+        if (settled.compareAndSet(false, true)) {
+          promise.reject("E_CONCORD_CRYPTO_INTERACTIONNOTALLOWED", "Crypto operation failed")
+        }
+        return@runOnUiThread
+      }
       val callback =
         object : BiometricPrompt.AuthenticationCallback() {
           override fun onAuthenticationSucceeded(authResult: BiometricPrompt.AuthenticationResult) {
