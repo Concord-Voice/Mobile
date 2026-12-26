@@ -25,22 +25,43 @@ import {
   SEND_MESSAGES,
 } from '../utils/permissions';
 
-jest.mock('../ConcordCrypto', () => ({
-  unlockIdentity: jest.fn(async () => 'HANDLE'),
-  releaseAll: jest.fn(async () => {}),
-  releaseKey: jest.fn(async () => {}),
-  persistIdentity: jest.fn(async () => {}),
-  loadIdentity: jest.fn(async () => 'SAVED_HANDLE'),
-  deleteIdentity: jest.fn(async () => {}),
-  saveSession: jest.fn(async () => {}),
-  loadSession: jest.fn(async () => null),
-  deleteSession: jest.fn(async () => {}),
-  deleteAllSessionBindingKeys: jest.fn(async () => {}),
-  randomId: jest.fn(async () => '00000000-0000-4000-8000-000000000001'),
-  clearAttachments: jest.fn(async () => {}),
-  nativeErrorCode: (e: unknown) =>
-    (e as { code?: string } | null)?.code ?? null,
-}));
+jest.mock('../ConcordCrypto', () => {
+  const unlockIdentity = jest.fn(async () => 'HANDLE');
+  const persistIdentity = jest.fn(async () => {});
+  const loadIdentity = jest.fn(async () => 'SAVED_HANDLE');
+  return {
+    unlockIdentity,
+    unlockIdentityWithPreferences: jest.fn(
+      async (pw: string, s: string, w: string, a: string) => ({
+        privateKeyHandle: await (unlockIdentity as jest.Mock)(pw, s, w, a),
+        preferencesKeyHandle: 'PREFS_HANDLE',
+        publicKeySpkiBase64: 'AAAA',
+      }),
+    ),
+    releaseAll: jest.fn(async () => {}),
+    releaseKey: jest.fn(async () => {}),
+    persistIdentity,
+    persistIdentityWithPreferences: jest.fn(
+      async (pk: string, _prefs: string | null, acct: string) =>
+        (persistIdentity as jest.Mock)(pk, acct),
+    ),
+    loadIdentity,
+    loadIdentityWithPreferences: jest.fn(async (acct: string, reason: string) => ({
+      privateKeyHandle: await (loadIdentity as jest.Mock)(acct, reason),
+      preferencesKeyHandle: 'PREFS_HANDLE',
+      publicKeySpkiBase64: 'AAAA',
+    })),
+    deleteIdentity: jest.fn(async () => {}),
+    saveSession: jest.fn(async () => {}),
+    loadSession: jest.fn(async () => null),
+    deleteSession: jest.fn(async () => {}),
+    deleteAllSessionBindingKeys: jest.fn(async () => {}),
+    randomId: jest.fn(async () => '00000000-0000-4000-8000-000000000001'),
+    clearAttachments: jest.fn(async () => {}),
+    nativeErrorCode: (e: unknown) =>
+      (e as { code?: string } | null)?.code ?? null,
+  };
+});
 
 const TS1 = '2026-12-25T08:00:00Z';
 const TS2 = '2026-12-25T09:00:00Z';

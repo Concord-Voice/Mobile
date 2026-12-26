@@ -35,6 +35,7 @@ encrypted direct messages.
 
 ### Added
 
+- **Security:** Added pure-TS E2EE orchestration (`e2eeService`, encrypted user blob transport for all 5 domains, streaming chunked upload session coordinator with `assertKeyCurrent()` fencing, Recovery Key ceremony, Trusted Device Recovery v2 requester/responder, and legacy PBKDF2-to-Argon2id upgrade UI).
 - **Security:** Added hardware-backed P-256 session binding (`DPoP` ES256) on sign-in, MFA verification, and token refresh (ADR-0050), running on a dedicated session queue so refreshes never stall behind biometrics.
 - **Security:** Added native Swift and Kotlin E2EE parity primitives (ADR-0051 v1 dormant readers and credential proofs, streaming v2/v3 chunked attachment encryption and upload staging, legacy PBKDF2 unlock, domain-separated preferences keys with v2 biometric bundling, Recovery Key wrap/unwrap, and Trusted Device Recovery v2 P-384 ECDH) behind 7 purpose-separated opaque handle kinds.
 - **Messages:** Android now encrypts natively, the same way iOS does. Private keys stay in Android Keystore behind your fingerprint, and phones without secure hardware ask for your password instead.

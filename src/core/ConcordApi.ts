@@ -76,12 +76,24 @@ export type RecoveryVerifyResult =
       kind: 'verified';
       recoveryToken: string;
       hasRecoveryKey: boolean;
+      hasTrustedDevices?: boolean;
+      recoveryWrappedPrivateKey?: string;
+      recoveryKeySalt?: string;
+      recoveryWrappedPrefsKey?: string;
+      recoveryPrefsKeySalt?: string;
     }
   | {
       kind: 'mfa';
       challengeToken: string;
       methods: string[];
     };
+
+export type RawApiResponse = {
+  status: number;
+  ok: boolean;
+  retryAfter: string | null;
+  data: unknown;
+};
 
 export type LoginKeys = {
   wrappedPrivateKey: string;
@@ -259,6 +271,16 @@ export class ConcordApi {
     return this.session?.sessionId || null;
   }
 
+  /** Control-plane origin (scheme + host + optional port). */
+  get apiOrigin(): string {
+    return this.origin;
+  }
+
+  /** Control-plane API base URL including `/api/v1`. */
+  get apiBase(): string {
+    return this.base;
+  }
+
   /** Monotonic auth lineage counter; advances on login, resume, and logout, NOT same-login refresh. */
   get authGeneration(): number {
     return this._authGeneration;
@@ -368,45 +390,62 @@ export class ConcordApi {
     return headers;
   }
 
+  private async fetchRawWithTimeout(
+    method: string,
+    path: string,
+    body: unknown,
+    signal?: AbortSignal,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<{ response: Response; parsed: unknown }> {
+    const headers = await this.headers({
+      ...extraHeaders,
+      Accept: 'application/json',
+    });
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), this.requestTimeoutMs);
+    const onCallerAbort = () => abort.abort();
+    if (signal) {
+      if (signal.aborted) abort.abort();
+      else signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+    try {
+      const response = await this.fetchImpl(`${this.base}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        credentials: 'omit',
+        signal: abort.signal,
+      });
+      const parsed = await response.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError) return {};
+        throw error;
+      });
+      return { response, parsed };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (abort.signal.aborted)
+        throw new Error('Concord API request timed out');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onCallerAbort);
+    }
+  }
+
   private async request(
     method: string,
     path: string,
     body?: unknown,
     extraHeaders: Record<string, string> = {},
   ): Promise<Record<string, unknown>> {
-    const headers = await this.headers({
-      ...extraHeaders,
-      Accept: 'application/json',
-    });
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    // A stalled server must not hold a caller (and its native key handles) forever:
-    // the abort covers the headers and the body read.
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), this.requestTimeoutMs);
-    let response: Response;
-    let parsed: unknown;
-    try {
-      response = await this.fetchImpl(`${this.base}${path}`, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        // Tokens travel only in headers: an ambient cookie jar would take precedence
-        // server-side over the refresh token this client actually holds.
-        credentials: 'omit',
-        signal: abort.signal,
-      });
-      // Only a malformed body counts as empty; an abort or a failed body read must surface.
-      parsed = await response.json().catch((error: unknown) => {
-        if (error instanceof SyntaxError) return {};
-        throw error;
-      });
-    } catch (error) {
-      if (abort.signal.aborted)
-        throw new Error('Concord API request timed out');
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    const { response, parsed } = await this.fetchRawWithTimeout(
+      method,
+      path,
+      body,
+      undefined,
+      extraHeaders,
+    );
     if (!response.ok) {
       const errBody = parsed as { code?: unknown; server_time?: unknown } | null;
       const code = typeof errBody?.code === 'string' ? errBody.code : undefined;
@@ -418,6 +457,70 @@ export class ConcordApi {
       throw new ApiError(response.status, code, serverTime);
     }
     return record(parsed);
+  }
+
+  /**
+   * Authenticated request returning structured status/headers/body without throwing
+   * on application-level non-2xx statuses (404, 409, 410, 429, etc.). Still performs
+   * single 401 refresh and attestation retry on non-credential routes.
+   */
+  async e2eeRawRequest(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    body?: unknown,
+    options?: {
+      signal?: AbortSignal;
+      refreshOn401?: boolean;
+      extraHeaders?: Record<string, string>;
+    },
+  ): Promise<RawApiResponse> {
+    const refreshOn401 = options?.refreshOn401 ?? true;
+    const retry: RequestRetryState = { refreshed: false, attested: false };
+    for (;;) {
+      const { response, parsed } = await this.fetchRawWithTimeout(
+        method,
+        path,
+        body,
+        options?.signal,
+        options?.extraHeaders,
+      );
+      if (response.ok) {
+        return {
+          status: response.status,
+          ok: true,
+          retryAfter: response.headers.get('Retry-After'),
+          data: parsed,
+        };
+      }
+      const errBody = parsed as { code?: unknown } | null;
+      const code = typeof errBody?.code === 'string' ? errBody.code : undefined;
+      const canRecover =
+        this.session !== null &&
+        !CREDENTIAL_ROUTE.test(path) &&
+        ((response.status === 401 && !retry.refreshed && refreshOn401) ||
+          (response.status === 403 &&
+            !retry.attested &&
+            this.attester !== null &&
+            ATTEST_AND_RETRY.has(code ?? '')));
+      if (!canRecover) {
+        return {
+          status: response.status,
+          ok: false,
+          retryAfter: response.headers.get('Retry-After'),
+          data: parsed,
+        };
+      }
+      await this.recoverRequest(new ApiError(response.status, code), path, refreshOn401, retry);
+    }
+  }
+
+  /**
+   * Authenticated headers for native streaming chunk upload PUT requests.
+   * Ensures the access token is fresh before handing headers to native code.
+   */
+  async attachmentUploadHeaders(): Promise<Record<string, string>> {
+    await this.fresh();
+    return this.headers({ 'Content-Type': 'application/octet-stream' });
   }
 
   private adopt(
@@ -433,6 +536,7 @@ export class ConcordApi {
     if (newGeneration) {
       this._authGeneration += 1;
       this.refreshing = null;
+      this.attesting = null;
     }
     const expiresIn = result.expires_in;
     this.session = {
@@ -817,11 +921,31 @@ export class ConcordApi {
         methods,
       };
     }
-    return {
+    return this.parseVerifiedRecovery(result);
+  }
+
+  private parseVerifiedRecovery(
+    result: Record<string, unknown>,
+  ): Extract<RecoveryVerifyResult, { kind: 'verified' }> {
+    const verified: Extract<RecoveryVerifyResult, { kind: 'verified' }> = {
       kind: 'verified',
       recoveryToken: text(result.recovery_token),
       hasRecoveryKey: result.has_recovery_key === true,
     };
+    if (result.has_trusted_devices === true) verified.hasTrustedDevices = true;
+    if (typeof result.recovery_wrapped_private_key === 'string' && result.recovery_wrapped_private_key) {
+      verified.recoveryWrappedPrivateKey = result.recovery_wrapped_private_key;
+    }
+    if (typeof result.recovery_key_salt === 'string' && result.recovery_key_salt) {
+      verified.recoveryKeySalt = result.recovery_key_salt;
+    }
+    if (typeof result.recovery_wrapped_prefs_key === 'string' && result.recovery_wrapped_prefs_key) {
+      verified.recoveryWrappedPrefsKey = result.recovery_wrapped_prefs_key;
+    }
+    if (typeof result.recovery_prefs_key_salt === 'string' && result.recovery_prefs_key_salt) {
+      verified.recoveryPrefsKeySalt = result.recovery_prefs_key_salt;
+    }
+    return verified;
   }
 
   async verifyRecoveryMfa(
@@ -835,6 +959,19 @@ export class ConcordApi {
       code,
     });
     return text(result.recovery_token);
+  }
+
+  async verifyRecoveryMfaDetailed(
+    challengeToken: string,
+    method: MfaCodeMethod,
+    code: string,
+  ): Promise<Extract<RecoveryVerifyResult, { kind: 'verified' }>> {
+    const result = await this.call('POST', '/auth/mfa/verify', {
+      mfa_challenge_token: challengeToken,
+      method,
+      code,
+    });
+    return this.parseVerifiedRecovery(result);
   }
 
   async recoveryResetAccount(input: {
@@ -853,6 +990,59 @@ export class ConcordApi {
       key_derivation_alg: 'argon2id',
       acknowledge_data_loss: true,
     });
+  }
+
+  /** Preserves the existing RSA identity key after recovery-key or TDR v2 unwrap. */
+  async recoveryResetPassword(input: {
+    recoveryToken: string;
+    newPassword: string;
+    wrappedPrivateKey: string;
+    keyDerivationSalt: string;
+  }): Promise<void> {
+    await this.call('POST', '/auth/recovery/reset-password', {
+      recovery_token: input.recoveryToken,
+      new_password: input.newPassword,
+      wrapped_private_key: input.wrappedPrivateKey,
+      key_derivation_salt: input.keyDerivationSalt,
+      key_derivation_alg: 'argon2id',
+    });
+  }
+
+  /** Stores recovery-wrapped identity + preferences key blobs on the account. */
+  async putRecoveryKey(body: {
+    recovery_wrapped_private_key: string;
+    recovery_key_salt: string;
+    recovery_wrapped_prefs_key?: string;
+    recovery_prefs_key_salt?: string;
+  }): Promise<{ ok: boolean; status: number; code?: string }> {
+    const res = await this.e2eeRawRequest('PUT', '/mfa/recovery-key', body);
+    const err = res.data as { code?: unknown; error?: unknown } | null;
+    let code: string | undefined;
+    if (typeof err?.code === 'string') {
+      code = err.code;
+    } else if (typeof err?.error === 'string') {
+      code = err.error;
+    }
+    return { ok: res.ok, status: res.status, code };
+  }
+
+  /** Upgrades a legacy PBKDF2-wrapped identity to Argon2id without resetting keys. */
+  async upgradeIdentityKeys(input: {
+    publicKey: string;
+    wrappedPrivateKey: string;
+    keyDerivationSalt: string;
+    currentPassword: string;
+    mfaCode?: string;
+  }): Promise<void> {
+    const body: Record<string, unknown> = {
+      public_key: input.publicKey,
+      wrapped_private_key: input.wrappedPrivateKey,
+      key_derivation_salt: input.keyDerivationSalt,
+      key_derivation_alg: 'argon2id',
+      current_password: input.currentPassword,
+    };
+    if (input.mfaCode) body.mfa_code = input.mfaCode;
+    await this.call('PUT', '/users/me/keys', body);
   }
 
   private async buildAuthDPoPHeader(

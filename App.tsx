@@ -41,7 +41,13 @@ function AppShell() {
       {stage.kind === 'recovery_verify' ? (
         <RecoveryVerify email={stage.email} format={stage.format} />
       ) : null}
-      {stage.kind === 'recovery_reset' ? <RecoveryReset /> : null}
+      {stage.kind === 'recovery_reset' ? (
+        <RecoveryReset
+          recoveryToken={stage.recoveryToken}
+          hasRecoveryKey={stage.hasRecoveryKey}
+          hasTrustedDevices={stage.hasTrustedDevices}
+        />
+      ) : null}
       {stage.kind === 'signed_out' ? <SignIn /> : null}
     </>
   );
