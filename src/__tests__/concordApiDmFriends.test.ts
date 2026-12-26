@@ -1,0 +1,301 @@
+import {
+  ApiError,
+  ConcordApi,
+  type Fetch,
+  parseDmConversation,
+} from '../core/ConcordApi';
+
+const ORIGIN = 'https://api.example.test';
+const BASE = `${ORIGIN}/api/v1`;
+const MACHINE_ID = '00000000-0000-4000-8000-000000000002';
+const SELF_ID = '11111111-1111-4111-8111-111111111111';
+const PEER_ID = '22222222-2222-4222-8222-222222222222';
+const CONV_ID = '33333333-3333-4333-8333-333333333333';
+const REQ_ID = '44444444-4444-4444-8444-444444444444';
+
+type QueuedResponse = {
+  status: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+};
+
+function makeResponse(item: QueuedResponse): Response {
+  const ok = item.status >= 200 && item.status < 300;
+  const headerMap = new Map<string, string>(
+    Object.entries(item.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
+  );
+  return {
+    ok,
+    status: item.status,
+    headers: {
+      get: (name: string) => headerMap.get(name.toLowerCase()) ?? null,
+    },
+    json: async () => item.body ?? {},
+  } as unknown as Response;
+}
+
+function makeApi(queue: QueuedResponse[]) {
+  const calls: { url: string; method: string; body: unknown }[] = [];
+  let idx = 0;
+  const fetchImpl: Fetch = jest.fn(async (input, init) => {
+    const url = typeof input === 'string' ? input : String(input);
+    const rawBody = typeof init?.body === 'string' ? init.body : undefined;
+    calls.push({
+      url,
+      method: init?.method ?? 'GET',
+      body: rawBody ? JSON.parse(rawBody) : undefined,
+    });
+    const next = queue[idx++];
+    if (!next) throw new Error(`Unexpected fetch #${idx}: ${url}`);
+    return makeResponse(next);
+  }) as unknown as Fetch;
+
+  return { api: new ConcordApi(ORIGIN, MACHINE_ID, fetchImpl), calls };
+}
+
+const LOGIN_OK: QueuedResponse = {
+  status: 200,
+  body: {
+    user: { id: SELF_ID, email: 'alice@example.test' },
+    access_token: 'tok-1',
+    refresh_token: 'ref-1',
+    session_id: 'sess-1',
+    expires_in: 3600,
+    e2ee_keys: {
+      wrapped_private_key: 'wrap', // pragma: allowlist secret
+      key_derivation_salt: 'salt',
+      key_derivation_alg: 'argon2id',
+    },
+  },
+};
+
+function rawConv(overrides: Record<string, unknown> = {}) {
+  return {
+    id: CONV_ID,
+    is_group: true,
+    is_personal: false,
+    name: 'Team',
+    icon_url: '/api/v1/media/dm-icons/icon.png',
+    created_by: SELF_ID,
+    participants: [
+      {
+        user_id: SELF_ID,
+        username: 'alice',
+        display_name: 'Alice',
+        avatar_url: 'https://cdn.example.test/a.png',
+        role: 'admin',
+      },
+      {
+        user_id: PEER_ID,
+        username: 'bob',
+        role: 'member',
+      },
+      'malformed-participant',
+      { username: 'missing-id' },
+    ],
+    last_message: {
+      content: 'cipher',
+      user_id: PEER_ID,
+      username: 'bob',
+      created_at: '2026-01-01T00:00:00Z',
+      key_version: 3,
+      attachment_type: 'image',
+      attachment_mime: 'image/png',
+    },
+    unread_count: -5,
+    created_at: '2026-01-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+describe('ConcordApi DM and Friends methods', () => {
+  it('parseDmConversation sanitizes URLs, filters invalid participants, and validates key_version', () => {
+    const parsed = parseDmConversation(
+      rawConv({
+        icon_url: 'http://insecure.example.test/icon.png',
+        participants: [
+          {
+            user_id: PEER_ID,
+            username: 'bob',
+            avatar_url: '/api/v1/media/bob.png',
+            role: 'invalid',
+          },
+        ],
+        last_message: {
+          content: 'c',
+          user_id: PEER_ID,
+          created_at: '2026-01-01T00:00:00Z',
+          key_version: 0,
+        },
+      }),
+      ORIGIN,
+    );
+    expect(parsed.iconUrl).toBeUndefined();
+    expect(parsed.participants[0].avatarUrl).toBe(`${BASE}/media/bob.png`);
+    expect(parsed.participants[0].role).toBeUndefined();
+    expect(parsed.lastMessage?.keyVersion).toBeUndefined();
+    expect(parsed.unreadCount).toBe(0);
+
+    const noLast = parseDmConversation(
+      rawConv({ last_message: { content: 123 } }),
+      ORIGIN,
+    );
+    expect(noLast.lastMessage).toBeNull();
+  });
+
+  it('lists, gets, opens, creates, renames, hides, unhides, and deletes conversations', async () => {
+    const { api, calls } = makeApi([
+      LOGIN_OK,
+      { status: 200, body: { conversations: [rawConv()] } },
+      { status: 200, body: { conversation: rawConv() } },
+      { status: 200, body: { conversation: rawConv({ is_group: false }) } },
+      { status: 200, body: { conversation: rawConv({ is_personal: true }) } },
+      { status: 200, body: { conversation: rawConv() } },
+      { status: 200, body: {} },
+      { status: 200, body: { conversation: rawConv() } },
+      { status: 200, body: {} },
+      { status: 200, body: {} },
+      { status: 200, body: {} },
+      { status: 200, body: {} },
+    ]);
+    await api.login('alice@example.test', 'password123');
+
+    expect(await api.listDmConversations()).toHaveLength(1);
+    expect((await api.getDmConversation(CONV_ID)).id).toBe(CONV_ID);
+    expect((await api.openDmConversation(PEER_ID)).isGroup).toBe(false);
+    expect((await api.openPersonalThread()).isPersonal).toBe(true);
+    await api.createGroupDm([PEER_ID, PEER_ID], `  ${'a'.repeat(120)}  `);
+    await api.updateGroupDm(CONV_ID, '  New Name  ');
+    await api.addGroupMember(CONV_ID, PEER_ID);
+    await api.updateGroupMemberRole(CONV_ID, PEER_ID, 'admin');
+    await api.hideDmConversation(CONV_ID);
+    await api.unhideDmConversation(CONV_ID);
+    await api.deleteGroupDm(CONV_ID);
+
+    expect(calls[5].body).toEqual({
+      user_ids: [PEER_ID],
+      name: 'a'.repeat(100),
+    });
+    expect(calls[6].body).toEqual({ name: 'New Name' });
+
+    await expect(api.createGroupDm([])).rejects.toThrow('1 to 9');
+    await expect(api.getDmConversation('../bad')).rejects.toThrow(
+      'Invalid conversation id',
+    );
+  });
+
+  it('removeGroupMember handles 200, confirmed 503 peer removal, 503 self-leave 404, and unconfirmed 503 rethrow', async () => {
+    const { api } = makeApi([
+      LOGIN_OK,
+      { status: 200, body: {} },
+      // 503 peer removal confirmed gone via getDmConversation
+      { status: 503, body: { code: 'PRESENCE_LAG' } },
+      {
+        status: 200,
+        body: {
+          conversation: rawConv({
+            participants: [{ user_id: SELF_ID, username: 'alice' }],
+          }),
+        },
+      },
+      // 503 self-leave confirmed via 404
+      { status: 503, body: { code: 'PRESENCE_LAG' } },
+      { status: 404, body: { code: 'NOT_FOUND' } },
+      // 503 still present -> rethrow
+      { status: 503, body: { code: 'OUTAGE' } },
+      { status: 200, body: { conversation: rawConv() } },
+    ]);
+    await api.login('alice@example.test', 'password123');
+
+    await api.removeGroupMember(CONV_ID, PEER_ID);
+    await api.removeGroupMember(CONV_ID, PEER_ID);
+    await api.removeGroupMember(CONV_ID, SELF_ID);
+    await expect(api.removeGroupMember(CONV_ID, PEER_ID)).rejects.toThrow(
+      ApiError,
+    );
+  });
+
+  it('dmIconSource validates UUID and returns authenticated source', async () => {
+    const { api } = makeApi([LOGIN_OK]);
+    await api.login('alice@example.test', 'password123');
+
+    expect(await api.dmIconSource('not-a-uuid')).toBeNull();
+    const src = await api.dmIconSource(CONV_ID);
+    expect(src?.uri).toBe(`${BASE}/media/dm-icons/${CONV_ID}`);
+    expect(src?.headers.Authorization).toBe('Bearer tok-1');
+  });
+
+  it('searches users and manages friends/requests/blocks with UUID checks', async () => {
+    const { api, calls } = makeApi([
+      LOGIN_OK,
+      {
+        status: 200,
+        body: {
+          users: [
+            { id: PEER_ID, username: 'bob', avatar_url: '/api/v1/media/b.png' },
+            'bad',
+          ],
+        },
+      },
+      {
+        status: 200,
+        body: {
+          friends: [{ id: 'f-1', user_id: PEER_ID, username: 'bob' }, null],
+        },
+      },
+      {
+        status: 200,
+        body: {
+          requests: [
+            {
+              id: REQ_ID,
+              direction: 'sent',
+              from_user_id: SELF_ID,
+              from_username: 'alice',
+              to_user_id: PEER_ID,
+              to_username: 'bob',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+            {
+              id: '55555555-5555-4555-8555-555555555555',
+              direction: 'received',
+              from_user_id: PEER_ID,
+              from_username: 'bob',
+              created_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+        },
+      },
+      { status: 200, body: { id: REQ_ID, status: 'pending', created_at: 't' } },
+      { status: 200, body: { id: REQ_ID, status: 'accepted', created_at: 't' } },
+      { status: 200, body: {} },
+      { status: 200, body: {} },
+      { status: 200, body: {} },
+    ]);
+    await api.login('alice@example.test', 'password123');
+
+    expect(await api.searchUsers('   ')).toEqual([]);
+    const hits = await api.searchUsers(' bob ');
+    expect(hits[0].avatarUrl).toBe(`${BASE}/media/b.png`);
+
+    expect(await api.listFriends()).toHaveLength(1);
+    const reqs = await api.listFriendRequests();
+    expect(reqs.outgoing).toHaveLength(1);
+    expect(reqs.incoming).toHaveLength(1);
+
+    await api.sendFriendRequest({ username: ' bob ' });
+    await api.sendFriendRequest({ userId: PEER_ID });
+    expect(calls[4].body).toEqual({ username: 'bob' });
+    expect(calls[5].body).toEqual({ user_id: PEER_ID });
+
+    await api.respondFriendRequest(REQ_ID, 'accept');
+    await api.removeFriend(PEER_ID);
+    await api.blockUser(PEER_ID);
+
+    await expect(api.respondFriendRequest('bad', 'accept')).rejects.toThrow(
+      'Invalid friend request id',
+    );
+    await expect(api.removeFriend('bad')).rejects.toThrow('Invalid user id');
+    await expect(api.blockUser('bad')).rejects.toThrow('Invalid user id');
+  });
+});

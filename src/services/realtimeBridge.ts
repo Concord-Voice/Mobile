@@ -1,0 +1,511 @@
+/**
+ * Live WebSocket -> Store / Service bridge for DMs, Friends, Presence & E2EE.
+ *
+ * Returns a single detach function that removes every registered listener.
+ */
+import { type ConcordApi, parseDmConversation } from '../core/ConcordApi';
+import type {
+  ConnectionState,
+  MobileWebSocketClient,
+} from '../core/MobileWebSocketClient';
+import { e2eeService } from '../e2ee/e2eeService';
+import type { WebSocketEvent } from '../protocol/wsEvents';
+import { useChatStore } from '../stores/chatStore';
+import { useDMStore } from '../stores/dmStore';
+import { type Friend, useFriendStore } from '../stores/friendStore';
+import { sanitizeProfileImageUrl } from '../stores/profileStore';
+import { type ShellConnectionState, useUIStore } from '../stores/uiStore';
+import type { PresenceStatus } from '../types/auth';
+import type { ServerTag } from '../types/server';
+import { dmPreviewCache } from './dmPreviewCache';
+import {
+  handleKeyRevocationRotation,
+  hydrateConversations,
+  markConversationRemoved,
+  refreshConversation,
+} from './dmService';
+
+type EventOf<T extends WebSocketEvent['type']> = Extract<
+  WebSocketEvent,
+  { type: T }
+>;
+
+function mapConnectionState(state: ConnectionState): ShellConnectionState {
+  if (state === 'connected') {
+    return 'connected';
+  }
+  if (state === 'connecting' || state === 'reconnecting') {
+    return 'reconnecting';
+  }
+  return 'offline';
+}
+
+function safeSelfUserId(api: ConcordApi): string | null {
+  try {
+    return api.userId;
+  } catch {
+    return null;
+  }
+}
+
+function toFriendFromFlat(
+  data: {
+    id?: string;
+    friendship_id?: string;
+    user_id?: string;
+    username?: string;
+    display_name?: string | null;
+    avatar_url?: string | null;
+    color_scheme?: string | null;
+    server_tag?: ServerTag | null;
+    created_at?: string;
+  },
+  origin: string,
+): Friend | null {
+  if (!data.user_id || !data.username) {
+    return null;
+  }
+  return {
+    id: data.id ?? data.friendship_id,
+    userId: data.user_id,
+    username: data.username,
+    displayName: data.display_name ?? undefined,
+    avatarUrl: sanitizeProfileImageUrl(data.avatar_url, origin),
+    colorScheme: data.color_scheme ?? undefined,
+    serverTag: data.server_tag ?? undefined,
+    createdAt: data.created_at,
+    status: 'offline',
+  };
+}
+
+function removeMatchingOutgoingRequest(
+  userId?: string,
+  username?: string,
+): void {
+  const store = useFriendStore.getState();
+  for (const req of store.outgoingRequests) {
+    const matchesId = userId !== undefined && req.toUserId === userId;
+    const matchesName =
+      username !== undefined &&
+      req.toUsername !== undefined &&
+      req.toUsername.toLowerCase() === username.toLowerCase();
+    if (matchesId || matchesName) {
+      store.removeOutgoingRequest(req.id);
+    }
+  }
+}
+
+function handleFriendRequestAccepted(
+  event: EventOf<'friend_request_accepted'>,
+  origin: string,
+): void {
+  const d = event.data;
+  const store = useFriendStore.getState();
+  if (d.request_id) {
+    store.removeOutgoingRequest(d.request_id);
+  }
+  if (d.friend) {
+    removeMatchingOutgoingRequest(d.friend.user_id, d.friend.username);
+    store.upsertFriend({
+      id: d.friend.id,
+      userId: d.friend.user_id,
+      username: d.friend.username,
+      displayName: d.friend.display_name ?? undefined,
+      avatarUrl: sanitizeProfileImageUrl(d.friend.avatar_url, origin),
+      colorScheme: d.friend.color_scheme ?? undefined,
+      serverTag: d.friend.server_tag ?? undefined,
+      status: d.friend.status ?? 'offline',
+    });
+    return;
+  }
+  const flat = toFriendFromFlat(d, origin);
+  if (flat) {
+    if (!d.request_id) {
+      removeMatchingOutgoingRequest(flat.userId, flat.username);
+    }
+    store.upsertFriend(flat);
+  }
+}
+
+function handleFriendCodeClaimed(
+  event: EventOf<'friend_code_claimed'>,
+  origin: string,
+): void {
+  const d = event.data;
+  const store = useFriendStore.getState();
+  if (d.friend) {
+    store.upsertFriend({
+      id: d.friend.id,
+      userId: d.friend.user_id,
+      username: d.friend.username,
+      displayName: d.friend.display_name ?? undefined,
+      avatarUrl: sanitizeProfileImageUrl(d.friend.avatar_url, origin),
+      colorScheme: d.friend.color_scheme ?? undefined,
+      serverTag: d.friend.server_tag ?? undefined,
+      status: d.friend.status ?? 'offline',
+    });
+    return;
+  }
+  if (d.request) {
+    store.addIncomingRequest({
+      id: d.request.id,
+      fromUserId: d.request.from_user_id,
+      fromUsername: d.request.from_username,
+      fromDisplayName: d.request.from_display_name ?? undefined,
+      fromAvatarUrl: sanitizeProfileImageUrl(d.request.from_avatar_url, origin),
+      fromServerTag: d.request.from_server_tag ?? undefined,
+      toUserId: d.request.to_user_id,
+      toUsername: d.request.to_username,
+      toDisplayName: d.request.to_display_name ?? undefined,
+      toAvatarUrl: sanitizeProfileImageUrl(d.request.to_avatar_url, origin),
+      createdAt: d.request.created_at,
+    });
+    return;
+  }
+  if (d.status === 'accepted') {
+    const flat = toFriendFromFlat(d, origin);
+    if (flat) {
+      store.upsertFriend(flat);
+    }
+  }
+}
+
+function handlePresenceSnapshot(event: EventOf<'presence_snapshot'>): void {
+  const store = useFriendStore.getState();
+  const statuses = new Map<string, PresenceStatus>();
+  if (event.data.users) {
+    for (const user of event.data.users) {
+      statuses.set(user.user_id, user.status);
+    }
+    store.applyPresenceSnapshot(statuses, true);
+    return;
+  }
+  if (event.data.online_user_ids) {
+    for (const id of event.data.online_user_ids) {
+      statuses.set(id, 'online');
+    }
+    store.applyPresenceSnapshot(statuses, true);
+  }
+}
+
+function handleProfileUpdated(
+  event: EventOf<'profile_updated'>,
+  origin: string,
+): void {
+  const d = event.data;
+  const updates = {
+    username: d.username,
+    displayName: d.display_name ?? undefined,
+    avatarUrl: sanitizeProfileImageUrl(d.avatar_url, origin),
+    colorScheme: d.color_scheme ?? undefined,
+    serverTag: d.server_tag ?? undefined,
+  };
+  useFriendStore.getState().updateFriendProfile(d.user_id, updates);
+  useDMStore.getState().updateParticipantProfile(d.user_id, updates);
+}
+
+function handleParticipantAdded(
+  event: EventOf<'dm_participant_added'>,
+  api: ConcordApi,
+  isActive: () => boolean,
+): void {
+  const d = event.data;
+  if (!d.username) {
+    if (!isActive()) {
+      return;
+    }
+    // Serialize refresh ahead of immediately following key_revocation rotation.
+    refreshConversation(api, d.conversation_id).catch(() => {});
+    return;
+  }
+  const conv = useDMStore
+    .getState()
+    .conversations.find(c => c.id === d.conversation_id);
+  if (!conv) {
+    return;
+  }
+  const exists = conv.participants.some(p => p.userId === d.user_id);
+  if (exists) {
+    return;
+  }
+  useDMStore.getState().updateConversation(d.conversation_id, {
+    participants: [
+      ...conv.participants,
+      {
+        userId: d.user_id,
+        username: d.username,
+        displayName: d.display_name ?? undefined,
+        avatarUrl: sanitizeProfileImageUrl(d.avatar_url, api.apiOrigin),
+        colorScheme: d.color_scheme ?? undefined,
+        role: 'member',
+      },
+    ],
+  });
+}
+
+function handleParticipantRemoved(
+  event: EventOf<'dm_participant_removed'>,
+  api: ConcordApi,
+): void {
+  const d = event.data;
+  const selfId = safeSelfUserId(api);
+  if (selfId && d.user_id === selfId) {
+    markConversationRemoved(d.conversation_id);
+    e2eeService.revokeChannelAccess(d.conversation_id);
+    dmPreviewCache.forget(d.conversation_id);
+    useDMStore.getState().purgeConversation(d.conversation_id);
+    return;
+  }
+  const conv = useDMStore
+    .getState()
+    .conversations.find(c => c.id === d.conversation_id);
+  if (!conv) {
+    return;
+  }
+  useDMStore.getState().updateConversation(d.conversation_id, {
+    participants: conv.participants.filter(p => p.userId !== d.user_id),
+  });
+}
+
+function handleDmMessage(
+  event: EventOf<'dm_message'>,
+  api: ConcordApi,
+): void {
+  const d = event.data;
+  const store = useDMStore.getState();
+  if (d.content !== undefined && d.created_at) {
+    const firstAttachment = d.attachments?.[0];
+    store.updateLastMessage(d.conversation_id, {
+      id: d.id,
+      content: d.content,
+      userId: d.user_id,
+      username: d.username,
+      createdAt: d.created_at,
+      keyVersion:
+        d.key_version && d.key_version >= 1 ? d.key_version : undefined,
+      gifSlug: d.gif_slug,
+      attachmentType: firstAttachment?.file_type,
+      attachmentMime: firstAttachment?.mime_type,
+    });
+  }
+  const selfId = safeSelfUserId(api);
+  if (d.user_id !== selfId && store.activeConversationId !== d.conversation_id) {
+    store.incrementUnread(d.conversation_id);
+  }
+}
+
+function handleDmUnreadNotify(event: EventOf<'dm_unread_notify'>): void {
+  const d = event.data;
+  const store = useDMStore.getState();
+  const lm = d.last_message;
+  if (lm?.content !== undefined && lm.created_at) {
+    store.updateLastMessage(d.conversation_id, {
+      content: lm.content,
+      userId: lm.user_id ?? '',
+      username: lm.username,
+      createdAt: lm.created_at,
+      keyVersion: lm.key_version,
+      attachmentType: lm.attachment_type,
+      attachmentMime: lm.attachment_mime,
+    });
+  }
+  if (store.activeConversationId !== d.conversation_id) {
+    store.incrementUnread(d.conversation_id);
+  }
+}
+
+function handleKeyRevocation(
+  event: EventOf<'key_revocation'>,
+  api: ConcordApi,
+): void {
+  const channelId = event.data.channel_id;
+  if (!channelId) {
+    return;
+  }
+  e2eeService.invalidateChannelKey(channelId);
+  dmPreviewCache.forget(channelId);
+  const isKnownDm = useDMStore
+    .getState()
+    .conversations.some(c => c.id === channelId);
+  if (!isKnownDm) {
+    return;
+  }
+  handleKeyRevocationRotation(
+    api,
+    channelId,
+    event.data.revoked_epoch,
+    event.data.new_epoch,
+  ).catch(() => {});
+}
+
+export function attachRealtimeBridge(
+  ws: MobileWebSocketClient,
+  api: ConcordApi,
+): () => void {
+  const origin = api.apiOrigin;
+  const authGen = api.authGeneration;
+  let detached = false;
+  const isActive = (): boolean => !detached && api.authGeneration === authGen;
+
+  const unsubs: Array<() => void> = [
+    ws.onConnectionState(state => {
+      useUIStore.getState().setConnectionState(mapConnectionState(state));
+    }),
+    ws.on('friend_request_received', event => {
+      const r = event.data;
+      useFriendStore.getState().addIncomingRequest({
+        id: r.id,
+        fromUserId: r.from_user_id,
+        fromUsername: r.from_username,
+        fromDisplayName: r.from_display_name ?? undefined,
+        fromAvatarUrl: sanitizeProfileImageUrl(r.from_avatar_url, origin),
+        fromServerTag: r.from_server_tag ?? undefined,
+        toUserId: r.to_user_id,
+        toUsername: r.to_username,
+        toDisplayName: r.to_display_name ?? undefined,
+        toAvatarUrl: sanitizeProfileImageUrl(r.to_avatar_url, origin),
+        createdAt: r.created_at,
+      });
+    }),
+    ws.on('friend_request_accepted', event =>
+      handleFriendRequestAccepted(event, origin),
+    ),
+    ws.on('friend_removed', event => {
+      useFriendStore.getState().removeFriend(event.data.user_id);
+    }),
+    ws.on('friend_code_claimed', event =>
+      handleFriendCodeClaimed(event, origin),
+    ),
+    ws.on('presence_snapshot', handlePresenceSnapshot),
+    ws.on('presence', event => {
+      if (event.data.user_id === safeSelfUserId(api)) {
+        return;
+      }
+      useFriendStore
+        .getState()
+        .setFriendPresence(event.data.user_id, event.data.status);
+    }),
+    ws.on('profile_updated', event => handleProfileUpdated(event, origin)),
+    ws.on('dm_conversation_created', event => {
+      const parsed = parseDmConversation(event.data.conversation, origin);
+      useDMStore.getState().upsertConversation(parsed);
+    }),
+    ws.on('dm_participant_added', event =>
+      handleParticipantAdded(event, api, isActive),
+    ),
+    ws.on('dm_participant_removed', event =>
+      handleParticipantRemoved(event, api),
+    ),
+    ws.on('dm_role_changed', event => {
+      const d = event.data;
+      const conv = useDMStore
+        .getState()
+        .conversations.find(c => c.id === d.conversation_id);
+      if (!conv) {
+        return;
+      }
+      useDMStore.getState().updateConversation(d.conversation_id, {
+        participants: conv.participants.map(p =>
+          p.userId === d.user_id ? { ...p, role: d.role } : p,
+        ),
+      });
+    }),
+    ws.on('dm_group_deleted', event => {
+      const convId = event.data.conversation_id;
+      markConversationRemoved(convId);
+      e2eeService.revokeChannelAccess(convId);
+      dmPreviewCache.forget(convId);
+      useDMStore.getState().purgeConversation(convId);
+    }),
+    ws.on('dm_conversation_hidden', event => {
+      const convId = event.data.conversation_id;
+      if (event.data.hidden_at !== null) {
+        e2eeService.invalidateChannelKey(convId);
+        dmPreviewCache.forget(convId);
+        useDMStore.getState().hideConversation(convId);
+        return;
+      }
+      if (isActive()) {
+        hydrateConversations(api).catch(() => {});
+      }
+    }),
+    ws.on('dm_conversation_cleared', event => {
+      const convId = event.data.conversation_id;
+      dmPreviewCache.forget(convId);
+      useChatStore.getState().clearMessages(convId);
+      useDMStore.getState().updateConversation(convId, { lastMessage: null });
+    }),
+    ws.on('dm_purged', event => {
+      const d = event.data;
+      const convId = d.conversation_id;
+      dmPreviewCache.forget(convId);
+      if ('range' in d && d.range === 'all') {
+        useChatStore.getState().clearMessages(convId);
+        useDMStore.getState().updateConversation(convId, { lastMessage: null });
+        return;
+      }
+      if ('reason' in d && d.reason === 'expiry') {
+        const cutoff = Date.parse(d.expires_before);
+        if (Number.isFinite(cutoff)) {
+          const existing = useChatStore.getState().messagesByScope.get(convId);
+          if (existing) {
+            useChatStore
+              .getState()
+              .setMessages(
+                convId,
+                existing.filter(m => Date.parse(m.created_at) >= cutoff),
+              );
+          }
+        }
+      } else {
+        // Bounded manual purge: drop cached history so deleted rows cannot linger.
+        useChatStore.getState().clearMessages(convId);
+      }
+      if (isActive()) {
+        refreshConversation(api, convId).catch(() => {});
+      }
+    }),
+    ws.on('dm_message', event => handleDmMessage(event, api)),
+    ws.on('dm_message_update', event => {
+      const convId = event.data.conversation_id;
+      dmPreviewCache.forget(convId);
+      if (isActive()) {
+        refreshConversation(api, convId).catch(() => {});
+      }
+    }),
+    ws.on('dm_message_delete', event => {
+      const convId = event.data.conversation_id;
+      dmPreviewCache.forget(convId);
+      if (isActive()) {
+        refreshConversation(api, convId).catch(() => {});
+      }
+    }),
+    ws.on('dm_unread_notify', handleDmUnreadNotify),
+    ws.on('key_needed', () => {
+      e2eeService.processPendingKeyRequests().catch(() => {});
+    }),
+    ws.on('key_revocation', event => handleKeyRevocation(event, api)),
+    ws.on('key_delivered', event => {
+      e2eeService.invalidateChannelKey(event.data.channel_id);
+      dmPreviewCache.forget(event.data.channel_id);
+    }),
+    ws.on('error', event => {
+      if (event.data.code !== 'epoch_revoked') {
+        return;
+      }
+      const scopeId = event.data.conversation_id ?? event.data.channel_id;
+      if (!scopeId) {
+        return;
+      }
+      e2eeService.invalidateChannelKey(scopeId);
+      dmPreviewCache.forget(scopeId);
+    }),
+  ];
+
+  return () => {
+    detached = true;
+    for (const unsub of unsubs) {
+      unsub();
+    }
+  };
+}

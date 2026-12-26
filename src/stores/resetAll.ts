@@ -1,6 +1,9 @@
 /**
  * Clears all portable domain Zustand stores on sign-out or session expiry.
  */
+import { dmPreviewCache } from '../services/dmPreviewCache';
+import { resetDmServiceState } from '../services/dmService';
+import { resetFriendServiceState } from '../services/friendService';
 import { useChannelStore } from './channelStore';
 import { useChatStore } from './chatStore';
 import { useDMStore } from './dmStore';
@@ -16,6 +19,9 @@ import { useUIStore } from './uiStore';
 import { useUnreadStore } from './unreadStore';
 
 export function resetAllStores(): void {
+  resetDmServiceState();
+  resetFriendServiceState();
+  dmPreviewCache.clear();
   useChatStore.getState().reset();
   useDMStore.getState().reset();
   useFriendStore.getState().reset();
