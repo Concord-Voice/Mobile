@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   KeyboardAvoidingView,
   Linking,
   Platform,
@@ -30,11 +31,55 @@ const SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 const BARE_LOOPBACK_RE = /^(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?$/i;
 
 export type AuthMode =
+  | 'connection-select'
   | 'login'
-  | 'self-hosted'
-  | 'welcome'
   | 'register'
+  | 'self-hosted'
   | 'forgot';
+
+type ConnectionOption = 'hosted-login' | 'hosted' | 'self-hosted';
+
+const OPTION_ICON_HOSTED_LOGIN = require('../../assets/auth/option-hosted-login.png');
+const OPTION_ICON_HOSTED = require('../../assets/auth/option-hosted.png');
+const OPTION_ICON_SELF_HOSTED = require('../../assets/auth/option-self-hosted.png');
+
+const CONNECTION_OPTIONS: ReadonlyArray<{
+  value: ConnectionOption;
+  title: string;
+  icon: ReturnType<typeof require>;
+  features: readonly string[];
+}> = [
+  {
+    value: 'hosted-login',
+    title: 'Sign In to Existing Account',
+    icon: OPTION_ICON_HOSTED_LOGIN,
+    features: [
+      'Already have a Concord Voice account',
+      'Access your servers and communities',
+      'Secure E2EE authentication',
+    ],
+  },
+  {
+    value: 'hosted',
+    title: 'Create New Account',
+    icon: OPTION_ICON_HOSTED,
+    features: [
+      'New to Concord Voice? Start here',
+      'Access public servers and communities',
+      'Add self-hosted servers later',
+    ],
+  },
+  {
+    value: 'self-hosted',
+    title: 'Connect to Self-Hosted Server',
+    icon: OPTION_ICON_SELF_HOSTED,
+    features: [
+      'Private and independent',
+      'No hosted account required',
+      'Complete control over your data',
+    ],
+  },
+];
 
 export function normalizeSelfHostedServerUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
@@ -215,14 +260,149 @@ function ServerContextNote({
   );
 }
 
+function ConnectionSelectorView({
+  onSelect,
+  canResume,
+  onRestore,
+}: Readonly<{
+  onSelect: (option: ConnectionOption) => void;
+  canResume: boolean;
+  onRestore: () => void;
+}>) {
+  const theme = useTheme();
+  const [selected, setSelected] = useState<ConnectionOption | null>(null);
+
+  return (
+    <View style={styles.formWrap}>
+      <View style={styles.centeredHeader}>
+        <ConcordWordmark width={240} />
+        <Text
+          style={[
+            displayFontStyle(24),
+            styles.centerText,
+            { color: theme.text },
+          ]}
+        >
+          Choose how you connect
+        </Text>
+      </View>
+
+      {canResume ? (
+        <AuthSubmit
+          title={`Unlock with ${biometricName()}`}
+          disabled={false}
+          onPress={onRestore}
+        />
+      ) : null}
+
+      <View style={styles.optionList}>
+        {CONNECTION_OPTIONS.map(option => {
+          const isSelected = selected === option.value;
+          return (
+            <Pressable
+              key={option.value}
+              accessibilityRole="radio"
+              accessibilityLabel={option.title}
+              accessibilityState={{ checked: isSelected }}
+              style={[
+                styles.optionCard,
+                {
+                  backgroundColor: isSelected
+                    ? theme.bgTertiary
+                    : theme.bgSecondary,
+                  borderColor: isSelected ? theme.accent : theme.border,
+                },
+              ]}
+              onPress={() => setSelected(option.value)}
+            >
+              <View style={styles.optionTopRow}>
+                <Image
+                  source={option.icon}
+                  resizeMode="contain"
+                  style={[styles.optionIcon, { tintColor: theme.accent }]}
+                />
+                <View style={styles.optionTextWrap}>
+                  <Text
+                    style={[
+                      displayFontStyle(15),
+                      { color: theme.text },
+                    ]}
+                  >
+                    {option.title}
+                  </Text>
+                  <View style={styles.optionFeatures}>
+                    {option.features.map(feature => (
+                      <Text
+                        key={feature}
+                        style={[
+                          bodyFontStyle(12),
+                          { color: theme.textSecondary },
+                        ]}
+                      >
+                        {feature}
+                      </Text>
+                    ))}
+                  </View>
+                </View>
+                <View
+                  style={[
+                    styles.radioOuter,
+                    {
+                      borderColor: isSelected ? theme.accent : theme.textMuted,
+                    },
+                  ]}
+                >
+                  {isSelected ? (
+                    <View
+                      style={[
+                        styles.radioInner,
+                        { backgroundColor: theme.accent },
+                      ]}
+                    />
+                  ) : null}
+                </View>
+              </View>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <AuthSubmit
+        title="Continue"
+        disabled={!selected}
+        onPress={() => {
+          if (selected) {
+            onSelect(selected);
+          }
+        }}
+      />
+
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => Linking.openURL(SELF_HOSTING_HELP_URL).catch(() => {})}
+      >
+        <Text
+          style={[
+            bodyFontStyle(13),
+            styles.centerLink,
+            { color: theme.linkColor },
+          ]}
+        >
+          Learn about self-hosting
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function SelfHostedView({
   initialServer,
   onContinue,
-  onBackToCvnet,
+  onBack,
 }: Readonly<{
   initialServer: string | null;
   onContinue: (serverUrl: string) => void;
-  onBackToCvnet: () => void;
+  onBack: () => void;
 }>) {
   const theme = useTheme();
   const [draftServer, setDraftServer] = useState(
@@ -245,7 +425,7 @@ function SelfHostedView({
   return (
     <View style={styles.formWrap}>
       <View style={styles.centeredHeader}>
-        <BrandMark size={76} />
+        <BrandMark size={72} />
         <Text
           style={[
             displayFontStyle(22),
@@ -262,7 +442,7 @@ function SelfHostedView({
             { color: theme.textMuted },
           ]}
         >
-          Enter the IP or domain provided by your server administrator.
+          Enter the address provided by your server administrator.
         </Text>
       </View>
       <AuthField
@@ -286,7 +466,7 @@ function SelfHostedView({
         </Text>
       ) : null}
       <AuthSubmit
-        title="Continue"
+        title="Connect to Server"
         disabled={draftServer.trim().length === 0}
         onPress={handleContinue}
       />
@@ -296,10 +476,10 @@ function SelfHostedView({
           styles.secondaryBtn,
           { backgroundColor: theme.bgSecondary, borderColor: theme.border },
         ]}
-        onPress={onBackToCvnet}
+        onPress={onBack}
       >
-        <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
-          Back to CVNet Sign In
+        <Text style={[bodyFontStyle(14.5, true), { color: theme.text }]}>
+          ← Back to Connection Options
         </Text>
       </Pressable>
       <Pressable
@@ -320,90 +500,17 @@ function SelfHostedView({
   );
 }
 
-function WelcomeView({
-  onLogin,
-  onRegister,
-}: Readonly<{ onLogin: () => void; onRegister: () => void }>) {
-  const theme = useTheme();
-  return (
-    <View style={styles.welcomeWrap}>
-      <View style={styles.welcomeHero}>
-        <ConcordWordmark width={250} />
-        <Text
-          style={[
-            bodyFontStyle(15),
-            styles.welcomeCopy,
-            { color: theme.textSecondary },
-          ]}
-        >
-          Private, end-to-end encrypted voice, video, and chat.
-        </Text>
-      </View>
-      <View style={styles.welcomeActions}>
-        <AuthSubmit
-          title="Create account"
-          disabled={false}
-          onPress={onRegister}
-        />
-        <Pressable
-          accessibilityRole="button"
-          style={[
-            styles.secondaryBtn,
-            { backgroundColor: theme.bgSecondary, borderColor: theme.border },
-          ]}
-          onPress={onLogin}
-        >
-          <Text style={[bodyFontStyle(15.5, true), { color: theme.text }]}>
-            Log in
-          </Text>
-        </Pressable>
-        <Text
-          style={[
-            bodyFontStyle(11.5),
-            styles.welcomeLegal,
-            { color: theme.textTertiary },
-          ]}
-        >
-          By continuing you agree to the{' '}
-          <Text
-            style={{ color: theme.linkColor }}
-            onPress={() =>
-              Linking.openURL('https://concordvoice.com/terms-of-service').catch(
-                () => {},
-              )
-            }
-          >
-            Terms
-          </Text>{' '}
-          &amp;{' '}
-          <Text
-            style={{ color: theme.linkColor }}
-            onPress={() =>
-              Linking.openURL('https://concordvoice.com/privacy-policy').catch(
-                () => {},
-              )
-            }
-          >
-            Privacy Policy
-          </Text>
-          .
-        </Text>
-      </View>
-    </View>
-  );
-}
-
 function RegisterView({
   server,
   isSelfHosted,
   onChangeServer,
-  onBack,
+  onBackToSelector,
   onLogin,
 }: Readonly<{
   server: string;
   isSelfHosted: boolean;
   onChangeServer: () => void;
-  onBack: () => void;
+  onBackToSelector: () => void;
   onLogin: () => void;
 }>) {
   const theme = useTheme();
@@ -427,22 +534,29 @@ function RegisterView({
 
   return (
     <View style={styles.formWrap}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Back"
-        style={styles.backBtn}
-        onPress={onBack}
-      >
-        <Text style={[bodyFontStyle(15), { color: theme.textSecondary }]}>
-          ‹ Back
+      <View style={styles.centeredHeader}>
+        <ConcordWordmark width={216} />
+        <Text
+          style={[
+            displayFontStyle(24),
+            styles.centerText,
+            { color: theme.text },
+          ]}
+        >
+          Create Your Account
         </Text>
-      </Pressable>
-      <Text style={[displayFontStyle(24), { color: theme.text }]}>
-        Create account
-      </Text>
-      <Text style={[bodyFontStyle(14), { color: theme.textMuted }]}>
-        Your encryption keys are generated natively on this device.
-      </Text>
+        <Text
+          style={[
+            bodyFontStyle(13.5),
+            styles.centerText,
+            { color: theme.textMuted },
+          ]}
+        >
+          {isSelfHosted
+            ? `Create an account on ${displayServerHost(server)}`
+            : 'Join the Concord Voice network with end-to-end encryption'}
+        </Text>
+      </View>
       {isSelfHosted ? (
         <ServerContextNote server={server} onChangeServer={onChangeServer} />
       ) : null}
@@ -478,7 +592,7 @@ function RegisterView({
         </Text>
       ) : null}
       <AuthSubmit
-        title="Create account"
+        title="Create Account"
         disabled={!canSubmit}
         onPress={submit}
       />
@@ -489,9 +603,27 @@ function RegisterView({
           )
         }
       />
+      <Pressable
+        accessibilityRole="button"
+        style={[
+          styles.secondaryBtn,
+          { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+        ]}
+        onPress={onBackToSelector}
+      >
+        <Text style={[bodyFontStyle(14.5, true), { color: theme.text }]}>
+          ← Back to Connection Options
+        </Text>
+      </Pressable>
       <Pressable accessibilityRole="button" onPress={onLogin}>
-        <Text style={[bodyFontStyle(13.5), styles.centerLink, { color: theme.linkColor }]}>
-          Have an account? Log in
+        <Text
+          style={[
+            bodyFontStyle(13.5),
+            styles.centerLink,
+            { color: theme.linkColor },
+          ]}
+        >
+          Have an account? Sign In
         </Text>
       </Pressable>
     </View>
@@ -557,7 +689,7 @@ export function SignIn() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const { signIn, restore, canResume } = useSession();
-  const [mode, setMode] = useState<AuthMode>('login');
+  const [mode, setMode] = useState<AuthMode>('connection-select');
   const [customServer, setCustomServer] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -572,6 +704,26 @@ export function SignIn() {
     signIn(activeServer, email, pw).catch(() => {});
   };
 
+  const handleSelectOption = (option: ConnectionOption) => {
+    if (option === 'hosted-login') {
+      setCustomServer(null);
+      setMode('login');
+      return;
+    }
+    if (option === 'hosted') {
+      setCustomServer(null);
+      setMode('register');
+      return;
+    }
+    setMode('self-hosted');
+  };
+
+  const returnToSelector = () => {
+    setCustomServer(null);
+    setSsoNote(null);
+    setMode('connection-select');
+  };
+
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -584,10 +736,11 @@ export function SignIn() {
         ]}
         keyboardShouldPersistTaps="handled"
       >
-        {mode === 'welcome' ? (
-          <WelcomeView
-            onLogin={() => setMode('login')}
-            onRegister={() => setMode('register')}
+        {mode === 'connection-select' ? (
+          <ConnectionSelectorView
+            onSelect={handleSelectOption}
+            canResume={canResume}
+            onRestore={restore}
           />
         ) : null}
         {mode === 'self-hosted' ? (
@@ -597,10 +750,7 @@ export function SignIn() {
               setCustomServer(url);
               setMode('login');
             }}
-            onBackToCvnet={() => {
-              setCustomServer(null);
-              setMode('login');
-            }}
+            onBack={returnToSelector}
           />
         ) : null}
         {mode === 'register' ? (
@@ -608,7 +758,7 @@ export function SignIn() {
             server={activeServer}
             isSelfHosted={isSelfHosted}
             onChangeServer={() => setMode('self-hosted')}
-            onBack={() => setMode('login')}
+            onBackToSelector={returnToSelector}
             onLogin={() => setMode('login')}
           />
         ) : null}
@@ -623,9 +773,9 @@ export function SignIn() {
         {mode === 'login' ? (
           <View style={styles.formWrap}>
             <View style={styles.centeredHeader}>
-              <ConcordWordmark width={240} />
+              <ConcordWordmark width={216} />
               <Text style={[displayFontStyle(24), { color: theme.text }]}>
-                Welcome Back
+                Sign In
               </Text>
               <Text
                 style={[
@@ -638,35 +788,11 @@ export function SignIn() {
                   ? `Sign in to ${displayServerHost(activeServer)}`
                   : 'Sign in to your Concord Voice account'}
               </Text>
-              {isSelfHosted ? (
-                <View style={styles.selfHostedLinks}>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => setCustomServer(null)}
-                  >
-                    <Text style={[bodyFontStyle(12.5, true), { color: theme.linkColor }]}>
-                      Use CVNet
-                    </Text>
-                  </Pressable>
-                  <Text style={[bodyFontStyle(12.5), { color: theme.textTertiary }]}>
-                    •
-                  </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => setMode('self-hosted')}
-                  >
-                    <Text style={[bodyFontStyle(12.5, true), { color: theme.linkColor }]}>
-                      Change server
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : null}
             </View>
-            {canResume ? (
-              <AuthSubmit
-                title={`Unlock with ${biometricName()}`}
-                disabled={false}
-                onPress={restore}
+            {isSelfHosted ? (
+              <ServerContextNote
+                server={activeServer}
+                onChangeServer={() => setMode('self-hosted')}
               />
             ) : null}
             <AuthField
@@ -699,7 +825,7 @@ export function SignIn() {
               </Text>
             ) : null}
             <AuthSubmit
-              title="Log in"
+              title="Sign In"
               disabled={!email.trim() || !password}
               onPress={submitLogin}
             />
@@ -710,26 +836,32 @@ export function SignIn() {
                 )
               }
             />
-            <View style={styles.footerStack}>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setMode('register')}
+            <Pressable
+              accessibilityRole="button"
+              style={[
+                styles.secondaryBtn,
+                { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+              ]}
+              onPress={returnToSelector}
+            >
+              <Text style={[bodyFontStyle(14.5, true), { color: theme.text }]}>
+                ← Back to Connection Options
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setMode('register')}
+            >
+              <Text
+                style={[
+                  bodyFontStyle(13.5),
+                  styles.centerLink,
+                  { color: theme.linkColor },
+                ]}
               >
-                <Text style={[bodyFontStyle(13.5, true), { color: theme.linkColor }]}>
-                  Create account
-                </Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setMode('self-hosted')}
-              >
-                <Text style={[bodyFontStyle(13.5), { color: theme.textMuted }]}>
-                  {isSelfHosted
-                    ? 'Change server'
-                    : 'Connect to Self-Hosted Server'}
-                </Text>
-              </Pressable>
-            </View>
+                Don&apos;t have an account? Create one
+              </Text>
+            </Pressable>
           </View>
         ) : null}
       </ScrollView>
@@ -882,11 +1014,45 @@ const styles = StyleSheet.create({
   centerText: {
     textAlign: 'center',
   },
-  selfHostedLinks: {
+  optionList: {
+    gap: 12,
+  },
+  optionCard: {
+    borderWidth: 2,
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  optionTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginTop: 2,
+    gap: 14,
+  },
+  optionIcon: {
+    width: 36,
+    height: 36,
+    flexShrink: 0,
+  },
+  optionTextWrap: {
+    flex: 1,
+    gap: 4,
+  },
+  optionFeatures: {
+    gap: 2,
+  },
+  radioOuter: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  radioInner: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
   },
   serverChip: {
     flexDirection: 'row',

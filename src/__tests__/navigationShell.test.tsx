@@ -311,7 +311,7 @@ describe('SignIn and AuthScreens flows', () => {
     );
   });
 
-  it('defaults to CVNet without a server box, and supports self-hosted server switching', async () => {
+  it('mirrors Desktop connection selector and routes CVNet and self-hosted flows', async () => {
     const signIn = jest.fn(async () => {});
     const beginRegister = jest.fn(async () => {});
     const beginRecovery = jest.fn(async () => {});
@@ -322,8 +322,17 @@ describe('SignIn and AuthScreens flows', () => {
         <SignIn />
       </SafeAreaProvider>,
     );
-    expect(allText(tree)).toContain('Welcome Back');
+    expect(allText(tree)).toContain('Choose how you connect');
+    expect(allText(tree)).toContain('Sign In to Existing Account');
+    expect(allText(tree)).toContain('Create New Account');
+    expect(allText(tree)).toContain('Connect to Self-Hosted Server');
+    expect(allText(tree)).not.toContain('Welcome Back');
+
+    // Select Sign In to Existing Account -> CVNet login (no Server field, no Welcome Back)
+    await pressByA11yLabel(tree, 'Sign In to Existing Account');
+    await pressButtonByText(tree, 'Continue');
     expect(allText(tree)).toContain('Sign in to your Concord Voice account');
+    expect(allText(tree)).not.toContain('Welcome Back');
     expect(
       tree.root.findAll(n => n.props.accessibilityLabel === 'Server'),
     ).toHaveLength(0);
@@ -331,7 +340,6 @@ describe('SignIn and AuthScreens flows', () => {
       tree.root.findAll(n => n.props.accessibilityLabel === 'Server address'),
     ).toHaveLength(0);
 
-    // Default Login targets CVNet directly
     await ReactTestRenderer.act(async () => {
       tree.root
         .findByProps({ accessibilityLabel: 'Email' })
@@ -340,7 +348,7 @@ describe('SignIn and AuthScreens flows', () => {
         .findByProps({ accessibilityLabel: 'Password' })
         .props.onChangeText('password123');
     });
-    await pressButtonByText(tree, 'Log in');
+    await pressButtonByText(tree, 'Sign In');
     expect(signIn).toHaveBeenCalledWith(
       CVNET_SERVER_URL,
       'alice@example.test',
@@ -353,8 +361,11 @@ describe('SignIn and AuthScreens flows', () => {
       'Google sign-in is not yet configured for this build. Use email and password.',
     );
 
-    // Register defaults to CVNet with no Server field
-    await pressButtonByText(tree, 'Create account');
+    // Back to Connection Options -> Create New Account (CVNet, no Server field)
+    await pressButtonByText(tree, '← Back to Connection Options');
+    await pressByA11yLabel(tree, 'Create New Account');
+    await pressButtonByText(tree, 'Continue');
+    expect(allText(tree)).toContain('Create Your Account');
     expect(
       tree.root.findAll(n => n.props.accessibilityLabel === 'Server'),
     ).toHaveLength(0);
@@ -373,7 +384,7 @@ describe('SignIn and AuthScreens flows', () => {
         .findByProps({ accessibilityLabel: 'Password' })
         .props.onChangeText('password123');
     });
-    await pressButtonByText(tree, 'Create account');
+    await pressButtonByText(tree, 'Create Account');
     expect(beginRegister).toHaveBeenCalledWith(
       CVNET_SERVER_URL,
       'alice@example.test',
@@ -381,9 +392,10 @@ describe('SignIn and AuthScreens flows', () => {
       'password123',
     );
 
-    // Back to Login -> Self-Hosted server page
-    await pressButtonByText(tree, 'Have an account? Log in');
-    await pressButtonByText(tree, 'Connect to Self-Hosted Server');
+    // Back to Connection Options -> Connect to Self-Hosted Server
+    await pressButtonByText(tree, '← Back to Connection Options');
+    await pressByA11yLabel(tree, 'Connect to Self-Hosted Server');
+    await pressButtonByText(tree, 'Continue');
     expect(allText(tree)).toContain('Connect to Self-Hosted Server');
 
     // Invalid non-loopback http URL rejected inline
@@ -392,18 +404,18 @@ describe('SignIn and AuthScreens flows', () => {
         .findByProps({ accessibilityLabel: 'Server address' })
         .props.onChangeText('http://insecure.example');
     });
-    await pressButtonByText(tree, 'Continue');
+    await pressButtonByText(tree, 'Connect to Server');
     expect(allText(tree)).toContain(
       'Plain http is only allowed for the local dev stack',
     );
 
-    // Bare domain normalized to https:// and used across Login / Forgot / Register
+    // Bare domain normalized to https:// and used across Login & Forgot
     await ReactTestRenderer.act(async () => {
       tree.root
         .findByProps({ accessibilityLabel: 'Server address' })
         .props.onChangeText('chat.example.test');
     });
-    await pressButtonByText(tree, 'Continue');
+    await pressButtonByText(tree, 'Connect to Server');
     expect(allText(tree)).toContain('Sign in to chat.example.test');
 
     await pressButtonByText(tree, 'Forgot password?');
@@ -428,15 +440,17 @@ describe('SignIn and AuthScreens flows', () => {
         .findByProps({ accessibilityLabel: 'Password' })
         .props.onChangeText('password123');
     });
-    await pressButtonByText(tree, 'Log in');
+    await pressButtonByText(tree, 'Sign In');
     expect(signIn).toHaveBeenLastCalledWith(
       'https://chat.example.test',
       'alice@example.test',
       'password123',
     );
 
-    // Switch back to CVNet
-    await pressButtonByText(tree, 'Use CVNet');
+    // Back to Connection Options resets custom server back to CVNet
+    await pressButtonByText(tree, '← Back to Connection Options');
+    await pressByA11yLabel(tree, 'Sign In to Existing Account');
+    await pressButtonByText(tree, 'Continue');
     expect(allText(tree)).toContain('Sign in to your Concord Voice account');
   });
 
