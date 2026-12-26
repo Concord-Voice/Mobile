@@ -428,6 +428,27 @@ describe('dmService', () => {
     resolveGet?.(makeConv({ name: 'Zombie' }));
     expect(await pending).toBeUndefined();
     expect(useDMStore.getState().conversations).toHaveLength(0);
+
+    // Intervening realtime message retries single-conversation refresh
+    let resolveStale: ((v: DMConversation) => void) | undefined;
+    const retryConvApi = mockApi({
+      getDmConversation: jest
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<DMConversation>(resolve => {
+              resolveStale = resolve;
+            }),
+        )
+        .mockResolvedValueOnce(makeConv({ name: 'Fresh', unreadCount: 1 })),
+    });
+    const refreshRetry = refreshConversation(retryConvApi, 'conv-1');
+    await Promise.resolve();
+    useDMStore.getState().upsertConversation(makeConv({ name: 'Interim' }));
+    resolveStale?.(makeConv({ name: 'Stale' }));
+    const refreshed = await refreshRetry;
+    expect(retryConvApi.getDmConversation).toHaveBeenCalledTimes(2);
+    expect(refreshed?.name).toBe('Fresh');
   });
 
   it('fences queued serialized tasks across resetDmServiceState', async () => {

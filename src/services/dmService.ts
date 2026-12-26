@@ -284,15 +284,23 @@ export async function refreshConversation(
   const gen = lifecycleGeneration;
   const convGen = getConversationGeneration(conversationId);
   return runSerialized(conversationId, gen, async () => {
-    const conv = await api.getDmConversation(conversationId);
-    if (
-      !isLifecycleCurrent(gen) ||
-      getConversationGeneration(conversationId) !== convGen
-    ) {
-      return undefined;
+    for (let attempt = 0; attempt < MAX_HYDRATE_ATTEMPTS; attempt += 1) {
+      const startMutationVersion = useDMStore.getState().mutationVersion;
+      const conv = await api.getDmConversation(conversationId);
+      if (
+        !isLifecycleCurrent(gen) ||
+        getConversationGeneration(conversationId) !== convGen
+      ) {
+        return undefined;
+      }
+      if (useDMStore.getState().mutationVersion === startMutationVersion) {
+        useDMStore.getState().upsertConversation(conv);
+        return conv;
+      }
     }
-    useDMStore.getState().upsertConversation(conv);
-    return conv;
+    return useDMStore
+      .getState()
+      .conversations.find(c => c.id === conversationId);
   });
 }
 
