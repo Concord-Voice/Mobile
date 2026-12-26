@@ -21,6 +21,7 @@ import { hydrateFriends } from '../services/friendService';
 import { describeError, useSession } from '../state/session';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
 import { useFriendStore } from '../stores/friendStore';
+import { useSecurityStore } from '../stores/securityStore';
 import type { PresenceStatus } from '../types/auth';
 import { Avatar } from './components/Avatar';
 import { EmptyState } from './components/EmptyState';
@@ -191,6 +192,7 @@ export function MessagesTab({
   const friends = useFriendStore(s => s.friends);
   const presenceByUserId = useFriendStore(s => s.presenceByUserId);
   const incomingCount = useFriendStore(s => s.incomingRequests.length);
+  const locked = useSecurityStore(s => s.locked);
   const [segment, setSegment] = useState<Segment>('Messages');
   const [filter, setFilter] = useState('');
   const [loading, setLoading] = useState(false);
@@ -253,12 +255,15 @@ export function MessagesTab({
   }, [api]);
 
   useEffect(() => {
+    if (locked) {
+      return;
+    }
     for (const conv of conversations) {
       if (conv.lastMessage) {
         dmPreviewCache.request(conv.id, conv.lastMessage);
       }
     }
-  }, [conversations, retryTick]);
+  }, [conversations, retryTick, locked]);
 
   const peerStatus = (conv: DMConversation): PresenceStatus | undefined => {
     if (conv.isGroup || conv.isPersonal) {

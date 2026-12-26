@@ -587,4 +587,29 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     });
     expect(reqSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('MessagesTab defers preview decryption while locked and retries on unlock', async () => {
+    const conv = makeConv({
+      lastMessage: {
+        content: 'cipher-locked',
+        userId: ALICE_ID,
+        createdAt: '2026-12-26T00:00:00.000Z',
+        keyVersion: 1,
+      },
+    });
+    const api = makeApi();
+    (api.listDmConversations as jest.Mock).mockResolvedValue([conv]);
+    useSession.setState({ stage: { kind: 'signed_in', userId: SELF_ID }, api });
+    useSecurityStore.setState({ locked: true });
+    const reqSpy = jest.spyOn(dmPreviewCache, 'request');
+
+    await renderNode(<MessagesTab onOpenConversation={jest.fn()} />);
+    expect(reqSpy).not.toHaveBeenCalled();
+
+    await ReactTestRenderer.act(async () => {
+      useSecurityStore.setState({ locked: false });
+      await Promise.resolve();
+    });
+    expect(reqSpy).toHaveBeenCalledTimes(1);
+  });
 });
