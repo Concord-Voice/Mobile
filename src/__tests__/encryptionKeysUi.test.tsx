@@ -59,6 +59,23 @@ jest.mock('../ConcordCrypto', () => ({
     wrappedPreferencesKeyBase64: null,
     preferencesKeySaltBase64: null,
   })),
+  unwrapKeysWithRecoveryKey: jest.fn(async () => ({
+    privateKeyHandle: '66666666-6666-4666-8666-666666666666',
+    preferencesKeyHandle: '77777777-7777-4777-8777-777777777777',
+    publicKeySpkiBase64: 'spki',
+  })),
+  sha256Base64: jest.fn(async () => 'A'.repeat(43) + '='),
+  generateDeviceRecoveryKeyPair: jest.fn(async () => ({
+    privateKeyHandle: '88888888-8888-4888-8888-888888888888',
+    publicKeyBase64: 'B' + 'A'.repeat(129) + '==',
+    nonceBase64: 'A'.repeat(43) + '=',
+  })),
+  deriveDeviceRecoverySession: jest.fn(async () => ({
+    sessionKeyHandle: '99999999-9999-4999-8999-999999999999',
+    transcriptHashBase64: 'A'.repeat(43) + '=',
+    fingerprint: 'ABCD 1234 EF56 7890',
+  })),
+  encryptDeviceRecoveryApproval: jest.fn(async () => 'B' + 'C'.repeat(43)),
 }));
 
 function findButtonByText(
@@ -132,6 +149,7 @@ describe('E2EE UI screens', () => {
   });
 
   it('renders RecoveryReset mode tabs when recovery key and trusted devices exist', async () => {
+    const origRecoverWithKey = useSession.getState().completeRecoveryWithKey;
     const completeRecoveryWithKey = jest.fn(async () => {});
     useSession.setState({ completeRecoveryWithKey } as never);
     let renderer!: ReactTestRenderer.ReactTestRenderer;
@@ -176,18 +194,20 @@ describe('E2EE UI screens', () => {
     });
     expect(JSON.stringify(renderer.toJSON())).toContain('Encrypted history will be reset');
 
+    useSession.setState({ completeRecoveryWithKey: origRecoverWithKey });
     await act(async () => {
       renderer.unmount();
     });
   });
 
   it('exercises UpgradeCard, RecoveryKeyCard, and TrustedDeviceResponderCard interactions', async () => {
+    const origUpgrade = useSession.getState().upgradeLegacyKeys;
     const upgradeLegacyKeys = jest.fn(async () => {});
     const userId = '22222222-2222-4222-8222-222222222222';
     const fakeApi = {
       apiOrigin: 'https://chat.example.test',
       putRecoveryKey: jest.fn(async () => ({ ok: true, status: 200 })),
-      e2eeRawRequest: jest.fn(async (method: string) => {
+      e2eeRawRequest: jest.fn(async (method: string): Promise<{ status: number; ok: boolean; retryAfter: string | null; data: unknown }> => {
         if (method === 'GET') {
           return { status: 200, ok: true, retryAfter: null, data: { requests: [] } };
         }
@@ -252,8 +272,119 @@ describe('E2EE UI screens', () => {
     });
     expect(JSON.stringify(renderer.toJSON())).toContain('Could not load pending recovery requests.');
 
+    // Refresh responder list with a pending request -> Review -> confirmMatch -> Approve.
+    const pendingReq = {
+      request_id: '11111111-1111-4111-8111-111111111111',
+      protocol_version: 2,
+      server_origin: 'https://chat.example.test',
+      account_binding: 'A'.repeat(43) + '=',
+      expires_at: Date.now() + 60_000,
+      requester_nonce: 'A'.repeat(43) + '=',
+      requester_public_key: 'B' + 'A'.repeat(129) + '==',
+      recovery_token_jti_hash: 'A'.repeat(43) + '=',
+      status: 'pending',
+    };
+    fakeApi.e2eeRawRequest.mockResolvedValueOnce({
+      status: 200,
+      ok: true,
+      retryAfter: null,
+      data: { requests: [pendingReq] },
+    });
+    await act(async () => {
+      findButtonByText(renderer.root, 'Refresh requests').props.onPress();
+    });
+    await act(async () => {
+      findButtonByText(renderer.root, 'Review').props.onPress();
+    });
+    expect(JSON.stringify(renderer.toJSON())).toContain('ABCD 1234 EF56 7890');
+    const fpCheck = renderer.root
+      .findAllByProps({ accessibilityRole: 'checkbox' })
+      .find(el => typeof el.props.onPress === 'function');
+    if (!fpCheck) throw new Error('Fingerprint checkbox not found');
+    await act(async () => {
+      fpCheck.props.onPress();
+    });
+    await act(async () => {
+      findButtonByText(renderer.root, 'Approve').props.onPress();
+    });
+    expect(JSON.stringify(renderer.toJSON())).toContain('Recovery approval sent');
+
+    // Also test direct Reject on an already-offered request row.
+    const offeredReq = {
+      ...pendingReq,
+      status: 'offered',
+      responder_public_key: 'B' + 'A'.repeat(129) + '==',
+      responder_nonce: 'A'.repeat(43) + '=',
+      transcript_hash: 'A'.repeat(43) + '=',
+    };
+    fakeApi.e2eeRawRequest.mockResolvedValueOnce({
+      status: 200,
+      ok: true,
+      retryAfter: null,
+      data: { requests: [offeredReq] },
+    });
+    await act(async () => {
+      findButtonByText(renderer.root, 'Refresh requests').props.onPress();
+    });
+    await act(async () => {
+      findButtonByText(renderer.root, 'Reject').props.onPress();
+    });
+    expect(JSON.stringify(renderer.toJSON())).toContain('Recovery request rejected.');
+
+    useSession.setState({ upgradeLegacyKeys: origUpgrade });
     await act(async () => {
       renderer.unmount();
     });
+  });
+
+  it('exercises session upgradeLegacyKeys, completeRecoveryWithKey, and completeRecoveryWithDeviceHandle', async () => {
+    const fakeApi = {
+      userId: '22222222-2222-4222-8222-222222222222',
+      upgradeIdentityKeys: jest.fn(async () => {}),
+      recoveryResetPassword: jest.fn(async () => {}),
+      onRotated: null,
+      saved: () => null,
+    };
+    useSession.setState({
+      api: fakeApi as never,
+      identity: '11111111-1111-4111-8111-111111111111' as never,
+      preferencesKeyHandle: '22222222-2222-4222-8222-222222222222' as never,
+      needsKeyUpgrade: true,
+      stage: { kind: 'signed_in', userId: fakeApi.userId },
+    });
+    await useSession.getState().upgradeLegacyKeys('pw-now', '123456');
+    expect(fakeApi.upgradeIdentityKeys).toHaveBeenCalledTimes(1);
+    expect(useSession.getState().needsKeyUpgrade).toBe(false);
+
+    useSession.setState({
+      api: fakeApi as never,
+      stage: {
+        kind: 'recovery_reset',
+        recoveryToken: 'rtok',
+        hasRecoveryKey: true,
+        recoveryData: { wrappedPrivateKey: 'wpk', keySalt: 'salt' },
+      },
+    });
+    await useSession.getState().completeRecoveryWithKey('ABCDE-FGHIJ', 'new-pass-123');
+    expect(fakeApi.recoveryResetPassword).toHaveBeenCalledTimes(1);
+    expect(useSession.getState().stage.kind).toBe('signed_out');
+
+    useSession.setState({
+      api: fakeApi as never,
+      stage: {
+        kind: 'recovery_reset',
+        recoveryToken: 'rtok',
+        hasRecoveryKey: false,
+        hasTrustedDevices: true,
+      },
+    });
+    await useSession
+      .getState()
+      .completeRecoveryWithDeviceHandle(
+        '66666666-6666-4666-8666-666666666666' as never,
+        'new-pass-456',
+      );
+    expect(fakeApi.recoveryResetPassword).toHaveBeenCalledTimes(2);
+    expect(useSession.getState().stage.kind).toBe('signed_out');
   });
 });

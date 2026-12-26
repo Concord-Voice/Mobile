@@ -531,6 +531,36 @@ export class RequesterDeviceRecoveryAttempt extends BaseDeviceRecoveryAttempt {
     return req.status === 'pending';
   }
 
+  private async deriveAndStoreOffer(
+    context: DeviceRecoveryContext,
+    req: Extract<DeviceRecoveryRequest, { status: 'offered' | 'approved' }>,
+  ): Promise<boolean> {
+    if (!this.p384Handle) throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
+    const transcript = canonicalRecoveryTranscript(context, req);
+    const derived = await deriveDeviceRecoverySession(
+      this.p384Handle,
+      req.responder_public_key,
+      transcript,
+    );
+    if (!this.alive || this.offer) {
+      releaseQuietly(derived.sessionKeyHandle);
+      return false;
+    }
+    if (derived.transcriptHashBase64 !== req.transcript_hash) {
+      releaseQuietly(derived.sessionKeyHandle);
+      throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
+    }
+    this.offer = {
+      responder_public_key: req.responder_public_key,
+      responder_nonce: req.responder_nonce,
+      transcript_hash: req.transcript_hash,
+    };
+    this.sessionKeyHandle = derived.sessionKeyHandle;
+    this.transcriptHash = derived.transcriptHashBase64;
+    this.fingerprint = derived.fingerprint;
+    return true;
+  }
+
   private async retainPolledOffer(
     context: DeviceRecoveryContext,
     req: Extract<DeviceRecoveryRequest, { status: 'offered' | 'approved' }>,
@@ -538,30 +568,8 @@ export class RequesterDeviceRecoveryAttempt extends BaseDeviceRecoveryAttempt {
     if (this.offer && !sameOffer(this.offer, req)) {
       throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
     }
-    if (!this.offer) {
-      if (!this.p384Handle) throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
-      const transcript = canonicalRecoveryTranscript(context, req);
-      const derived = await deriveDeviceRecoverySession(
-        this.p384Handle,
-        req.responder_public_key,
-        transcript,
-      );
-      if (!this.alive || this.offer) {
-        releaseQuietly(derived.sessionKeyHandle);
-        return;
-      }
-      if (derived.transcriptHashBase64 !== req.transcript_hash) {
-        releaseQuietly(derived.sessionKeyHandle);
-        throw new DeviceRecoveryError(RECOVERY_UPDATE_GUIDANCE);
-      }
-      this.offer = {
-        responder_public_key: req.responder_public_key,
-        responder_nonce: req.responder_nonce,
-        transcript_hash: req.transcript_hash,
-      };
-      this.sessionKeyHandle = derived.sessionKeyHandle;
-      this.transcriptHash = derived.transcriptHashBase64;
-      this.fingerprint = derived.fingerprint;
+    if (!this.offer && !(await this.deriveAndStoreOffer(context, req))) {
+      return;
     }
     if (req.status === 'approved') {
       if (this.ciphertext && this.ciphertext !== req.encrypted_payload) {
