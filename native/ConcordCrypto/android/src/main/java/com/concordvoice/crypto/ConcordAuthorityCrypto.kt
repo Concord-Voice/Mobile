@@ -21,8 +21,6 @@ import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.OAEPParameterSpec
-import javax.crypto.spec.PSource
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -466,13 +464,8 @@ object ConcordAuthorityCrypto {
         val probe = ByteArray(32).also(random::nextBytes)
         var probeOut = ByteArray(0)
         try {
-          val oaep = OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT)
-          val enc = Cipher.getInstance("RSA/ECB/OAEPPadding")
-          enc.init(Cipher.ENCRYPT_MODE, ekPub, oaep)
-          val probeCt = enc.doFinal(probe)
-          val dec = Cipher.getInstance("RSA/ECB/OAEPPadding")
-          dec.init(Cipher.DECRYPT_MODE, ekPriv, oaep)
-          probeOut = dec.doFinal(probeCt)
+          val probeCt = ConcordCrypto.rsaEncrypt(probe, ekPub)
+          probeOut = ConcordCrypto.rsaDecrypt(probeCt, ekPriv)
           if (!constantTimeEqual(probe, probeOut)) fail(Failure.AUTHENTICATIONFAILED)
         } catch (_: Exception) {
           fail(Failure.AUTHENTICATIONFAILED)
