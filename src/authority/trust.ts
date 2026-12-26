@@ -106,15 +106,15 @@ function disjointKeys(arrs: readonly Uint8Array[][]): Map<string, Uint8Array> | 
  */
 export class Trust {
   readonly realm: string;
-  readonly #gens: Gen[];
-  readonly #succ = new Map<number, Uint8Array[]>(); // prev_root_gen → distinct valid msgs
-  readonly #dels = new Map<string, DelRec[]>(); // "gen:serial" → valid delegations
-  readonly #seen = new Set<string>(); // SHA-384(msg) of every accepted object (D-222)
-  #halt: string | null = null;
+  private readonly gens: Gen[];
+  private readonly succ = new Map<number, Uint8Array[]>(); // prev_root_gen → distinct valid msgs
+  private readonly dels = new Map<string, DelRec[]>(); // "gen:serial" → valid delegations
+  private readonly seen = new Set<string>(); // SHA-384(msg) of every accepted object (D-222)
+  private halt: string | null = null;
 
   private constructor(realm: string, anchors: Gen) {
     this.realm = realm;
-    this.#gens = [anchors];
+    this.gens = [anchors];
   }
 
   /** T1, the only constructor: the anchors' four keys must be pairwise distinct (LD-3). */
@@ -128,13 +128,13 @@ export class Trust {
 
   /** The top of the contiguous succession chain (T2). */
   currentGen(): number {
-    return this.#gens.length - 1;
+    return this.gens.length - 1;
   }
 
   /** The anchor and succession keys of generations 0..last, or null past the known top. */
-  #keysThrough(last: number): Uint8Array[] | null {
-    if (last >= this.#gens.length) return null;
-    return this.#gens.slice(0, last + 1).flatMap((g) => [...g]);
+  private keysThrough(last: number): Uint8Array[] | null {
+    if (last >= this.gens.length) return null;
+    return this.gens.slice(0, last + 1).flatMap((g) => [...g]);
   }
 
   /**
@@ -146,67 +146,68 @@ export class Trust {
     if (!s) return 'malformed';
     if (s.type !== 'succession' && s.type !== 'delegation') return 'malformed';
     const seenKey = toHex(await sha384(s.msg));
-    if (this.#seen.has(seenKey)) return 'ignored';
-    const r = s.type === 'succession' ? await this.#addSuccession(s) : await this.#addDelegation(s);
+    if (this.seen.has(seenKey)) return 'ignored';
+    const r =
+      s.type === 'succession' ? await this.addSuccession(s) : await this.addDelegation(s);
     if (r !== 'admitted') return r;
-    this.#seen.add(seenKey);
-    this.#evalHalt();
-    return this.#halt === null ? 'admitted' : 'halt';
+    this.seen.add(seenKey);
+    this.evalHalt();
+    return this.halt === null ? 'admitted' : 'halt';
   }
 
-  async #addSuccession(s: Signed): Promise<Admission> {
+  private async addSuccession(s: Signed): Promise<Admission> {
     const m = await decodeAs('succession', s.msg);
     if (!m) return 'malformed';
     if (
       m.realm_id !== this.realm ||
-      m.prev_root_gen >= this.#gens.length ||
+      m.prev_root_gen >= this.gens.length ||
       m.new_root_gen !== m.prev_root_gen + 1
     ) {
       return 'ignored';
     }
-    const g = this.#gens[m.prev_root_gen];
+    const g = this.gens[m.prev_root_gen];
     if (!(await verifyOver(g[2], s.msg, s.sig_a)) || !(await verifyOver(g[3], s.msg, s.sig_b)))
       return 'ignored';
     const next: Gen = [m.new_primary_a, m.new_primary_b, m.new_recovery_a, m.new_recovery_b];
-    if (!this.#freshSuccessor(next, m.prev_root_gen)) return 'ignored';
-    const list = this.#succ.get(m.prev_root_gen) ?? [];
+    if (!this.freshSuccessor(next, m.prev_root_gen)) return 'ignored';
+    const list = this.succ.get(m.prev_root_gen) ?? [];
     list.push(s.msg);
-    this.#succ.set(m.prev_root_gen, list);
-    if (m.prev_root_gen === this.currentGen() && list.length === 1) this.#gens.push(next);
+    this.succ.set(m.prev_root_gen, list);
+    if (m.prev_root_gen === this.currentGen() && list.length === 1) this.gens.push(next);
     return 'admitted';
   }
 
   /** T2's key rule, judged against generations 0..prev only (arrival-order independent). */
-  #freshSuccessor(next: Gen, prev: number): boolean {
+  private freshSuccessor(next: Gen, prev: number): boolean {
     if (!pairwiseDistinct(next)) return false;
-    const earlier = this.#keysThrough(prev);
+    const earlier = this.keysThrough(prev);
     if (!earlier) return false;
     return !earlier.some((old) => next.some((k) => equalBytes(k, old)));
   }
 
-  async #addDelegation(s: Signed): Promise<Admission> {
+  private async addDelegation(s: Signed): Promise<Admission> {
     const d = await decodeAs('delegation', s.msg);
     if (!d) return 'malformed';
     const gen = d.product_root_gen;
-    if (d.realm_id !== this.realm || gen >= this.#gens.length) return 'ignored';
-    const g = this.#gens[gen];
+    if (d.realm_id !== this.realm || gen >= this.gens.length) return 'ignored';
+    const g = this.gens[gen];
     if (!(await verifyOver(g[0], s.msg, s.sig_a)) || !(await verifyOver(g[1], s.msg, s.sig_b)))
       return 'ignored';
-    if (!delegationBoundsOK(d) || !(await this.#keySeparationOK(d))) return 'ignored';
+    if (!delegationBoundsOK(d) || !(await this.keySeparationOK(d))) return 'ignored';
     const k = key(gen, d.serial);
-    this.#dels.set(k, [...(this.#dels.get(k) ?? []), { d, msg: s.msg }]);
+    this.dels.set(k, [...(this.dels.get(k) ?? []), { d, msg: s.msg }]);
     return 'admitted';
   }
 
   /** §2.4's key separation for this delegation alone (D-223, A14). */
-  async #keySeparationOK(d: Delegation): Promise<boolean> {
+  private async keySeparationOK(d: Delegation): Promise<boolean> {
     const keys = disjointKeys([
       d.rsk_public_keys,
       d.cak_public_keys,
       d.operator_public_keys,
       d.authority_tls_keys,
     ]);
-    const anchored = this.#keysThrough(d.product_root_gen);
+    const anchored = this.keysThrough(d.product_root_gen);
     if (!keys || !anchored) return false;
     if (anchored.some((k) => keys.has(b64e(k)))) return false;
     const listed = new Set(d.cp_tls_pins.map(b64e));
@@ -221,18 +222,18 @@ export class Trust {
   }
 
   /** T4 over the retained set, recomputed from scratch after every admission. */
-  #evalHalt(): void {
-    this.#halt = null;
-    for (const [prev, msgs] of this.#succ) {
-      if (msgs.length > 1) this.#halt = `T4: two successions for generation ${prev}`;
+  private evalHalt(): void {
+    this.halt = null;
+    for (const [prev, msgs] of this.succ) {
+      if (msgs.length > 1) this.halt = `T4: two successions for generation ${prev}`;
     }
-    if (this.#halt === null) this.#halt = this.#delegationHalt();
+    if (this.halt === null) this.halt = this.delegationHalt();
   }
 
   /** current_gen only: two different msgs at one (gen, serial), or a higher serial lowering a cutover. */
-  #delegationHalt(): string | null {
+  private delegationHalt(): string | null {
     const cg = this.currentGen();
-    const serials = this.#serialsOf(cg).sort((a, b) => a - b);
+    const serials = this.serialsOf(cg).sort((a, b) => a - b);
     const cur: Delegation[] = [];
     for (const serial of serials) {
       const ds = this.delegations(cg, serial);
@@ -247,9 +248,9 @@ export class Trust {
     return null;
   }
 
-  #serialsOf(gen: number): number[] {
+  private serialsOf(gen: number): number[] {
     const out: number[] = [];
-    for (const recs of this.#dels.values()) {
+    for (const recs of this.dels.values()) {
       if (recs[0].d.product_root_gen === gen) out.push(recs[0].d.serial);
     }
     return out;
@@ -262,7 +263,7 @@ export class Trust {
    * what this Trust retains.
    */
   delegations(gen: number, serial: number): Delegation[] {
-    const recs = [...(this.#dels.get(key(gen, serial)) ?? [])].sort((a, b) =>
+    const recs = [...(this.dels.get(key(gen, serial)) ?? [])].sort((a, b) =>
       compareBytes(a.msg, b.msg)
     );
     return recs
@@ -287,7 +288,7 @@ export class Trust {
 
   /** The retained (gen, serial) keys, highest first. */
   sortedKeys(): [number, number][] {
-    const ks = [...this.#dels.values()].map((recs): [number, number] => [
+    const ks = [...this.dels.values()].map((recs): [number, number] => [
       recs[0].d.product_root_gen,
       recs[0].d.serial,
     ]);
@@ -297,7 +298,7 @@ export class Trust {
   /** T5 over the valid delegations this trust holds. */
   highWater(): HighWater {
     let hw = ZERO_HW;
-    for (const recs of this.#dels.values()) {
+    for (const recs of this.dels.values()) {
       const d = recs[0].d;
       hw = maxHW(hw, { gen: d.product_root_gen, serial: d.serial, minValid: d.min_valid_serial });
     }
@@ -306,13 +307,13 @@ export class Trust {
 
   /** T4's state, including "no valid delegation for current_gen" (evaluated now, never stored). */
   haltReason(): Reason {
-    if (this.#halt !== null) return 'trust_halt';
-    return this.#serialsOf(this.currentGen()).length > 0 ? 'ok' : 'trust_halt';
+    if (this.halt !== null) return 'trust_halt';
+    return this.serialsOf(this.currentGen()).length > 0 ? 'ok' : 'trust_halt';
   }
 
   /** The halt rule in force, or null when this trust is not halted. */
   halted(): string | null {
-    if (this.#halt !== null) return this.#halt;
+    if (this.halt !== null) return this.halt;
     return this.haltReason() === 'ok' ? null : 'T4: no valid delegation for the current generation';
   }
 
@@ -326,7 +327,7 @@ export class Trust {
     for (const it of env.items) {
       if ((await this.addSigned(it)) === 'malformed') return 'malformed';
     }
-    return this.#halt === null ? 'admitted' : 'halt';
+    return this.halt === null ? 'admitted' : 'halt';
   }
 }
 
