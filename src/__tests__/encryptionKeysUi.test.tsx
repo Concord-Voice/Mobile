@@ -183,6 +183,173 @@ describe('E2EE UI screens', () => {
     });
   });
 
+  it('keeps an unrelated 403 recovery upload unconfirmed and retries the same payload', async () => {
+    const putRecoveryKey = jest.fn()
+      .mockResolvedValueOnce({ ok: false, status: 403, stepUpRequired: false })
+      .mockResolvedValueOnce({ ok: true, status: 200, stepUpRequired: false });
+    const api = recoveryApi(putRecoveryKey);
+    useSession.setState({ api: api as never });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
+    });
+
+    await generateAndConfirmRecoveryKey(renderer);
+    await act(async () => {
+      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
+    });
+    const firstUpload = putRecoveryKey.mock.calls[0][0];
+    expect(JSON.stringify(renderer.toJSON())).toContain('Could not confirm that this recovery key was saved.');
+    expect(JSON.stringify(renderer.toJSON())).toContain('ABCDE-FGHIJ');
+
+    await act(async () => {
+      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
+    });
+    expect(putRecoveryKey).toHaveBeenCalledTimes(2);
+    expect(putRecoveryKey.mock.calls[1][0]).toEqual(firstUpload);
+    expect(JSON.stringify(renderer.toJSON())).toContain('Recovery key saved to your account.');
+    await act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('retains an unconfirmed recovery key after a timeout and retries its exact upload', async () => {
+    const putRecoveryKey = jest.fn()
+      .mockRejectedValueOnce(new Error('timed out'))
+      .mockResolvedValueOnce({ ok: true, status: 200, stepUpRequired: false });
+    const api = recoveryApi(putRecoveryKey);
+    useSession.setState({ api: api as never });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
+    });
+
+    await generateAndConfirmRecoveryKey(renderer);
+    await act(async () => {
+      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
+    });
+    const firstUpload = putRecoveryKey.mock.calls[0][0];
+    expect(JSON.stringify(renderer.toJSON())).toContain('Could not confirm that this recovery key was saved.');
+    expect(JSON.stringify(renderer.toJSON())).toContain('ABCDE-FGHIJ');
+
+    await act(async () => {
+      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
+    });
+    expect(putRecoveryKey.mock.calls[1][0]).toEqual(firstUpload);
+    await act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('discards a pending recovery key when Cancel is pressed', async () => {
+    const putRecoveryKey = jest.fn();
+    useSession.setState({ api: recoveryApi(putRecoveryKey) as never });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
+    });
+
+    await generateAndConfirmRecoveryKey(renderer);
+    await act(async () => {
+      findButtonByText(renderer.root, 'Cancel').props.onPress();
+    });
+    const json = JSON.stringify(renderer.toJSON());
+    expect(json).not.toContain('ABCDE-FGHIJ');
+    expect(json).toContain('Generate recovery key');
+    expect(putRecoveryKey).not.toHaveBeenCalled();
+    await act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('discards a prepared recovery key when the signed-in account changes', async () => {
+    const putRecoveryKey = jest.fn();
+    const api = recoveryApi(putRecoveryKey);
+    useSession.setState({ api: api as never });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
+    });
+
+    await generateAndConfirmRecoveryKey(renderer);
+    await act(async () => {
+      useSession.setState({
+        identity: '99999999-9999-4999-8999-999999999999' as never,
+        stage: { kind: 'signed_in', userId: '99999999-9999-4999-8999-999999999999' },
+      });
+    });
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('ABCDE-FGHIJ');
+    expect(JSON.stringify(renderer.toJSON())).toContain('Generate recovery key');
+    await act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('ignores a late recovery-key generation after its session context changes', async () => {
+    const pending = deferred<{
+      wrappedPrivateKeyBase64: string;
+      privateKeySaltBase64: string;
+      wrappedPreferencesKeyBase64: null;
+      preferencesKeySaltBase64: null;
+    }>();
+    (wrapKeysWithRecoveryKey as jest.Mock).mockImplementationOnce(() => pending.promise);
+    useSession.setState({ api: recoveryApi(jest.fn()) as never });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
+    });
+
+    await act(async () => {
+      findButtonByText(renderer.root, 'Generate recovery key').props.onPress();
+    });
+    await act(async () => {
+      useSession.setState({ api: recoveryApi(jest.fn()) as never });
+      pending.resolve({
+        wrappedPrivateKeyBase64: 'wpk',
+        privateKeySaltBase64: 'salt',
+        wrappedPreferencesKeyBase64: null,
+        preferencesKeySaltBase64: null,
+      });
+      await pending.promise;
+    });
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('ABCDE-FGHIJ');
+    expect(JSON.stringify(renderer.toJSON())).toContain('Generate recovery key');
+    await act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('ignores a late save after its session context changes and blocks duplicate taps', async () => {
+    const pending = deferred<{ ok: boolean; status: number; stepUpRequired: boolean }>();
+    const putRecoveryKey = jest.fn(() => pending.promise);
+    const api = recoveryApi(putRecoveryKey);
+    useSession.setState({ api: api as never });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
+    });
+
+    await generateAndConfirmRecoveryKey(renderer);
+    const save = findButtonByText(renderer.root, 'Save recovery key');
+    await act(async () => {
+      save.props.onPress();
+      save.props.onPress();
+    });
+    expect(putRecoveryKey).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      useSession.setState({
+        preferencesKeyHandle: '99999999-9999-4999-8999-999999999999' as never,
+      });
+      pending.resolve({ ok: true, status: 200, stepUpRequired: false });
+      await pending.promise;
+    });
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('Recovery key saved to your account.');
+    expect(JSON.stringify(renderer.toJSON())).toContain('Generate recovery key');
+    await act(async () => {
+      renderer.unmount();
+    });
+  });
+
   it('renders RecoveryReset mode tabs when recovery key and trusted devices exist', async () => {
     const origRecoverWithKey = useSession.getState().completeRecoveryWithKey;
     const completeRecoveryWithKey = jest.fn(async () => {});
@@ -375,173 +542,6 @@ describe('E2EE UI screens', () => {
     expect(JSON.stringify(renderer.toJSON())).toContain('Recovery request rejected.');
 
     useSession.setState({ upgradeLegacyKeys: origUpgrade });
-    await act(async () => {
-      renderer.unmount();
-    });
-  });
-
-  it('keeps an unrelated 403 recovery upload unconfirmed and retries the same payload', async () => {
-    const putRecoveryKey = jest.fn()
-      .mockResolvedValueOnce({ ok: false, status: 403, stepUpRequired: false })
-      .mockResolvedValueOnce({ ok: true, status: 200, stepUpRequired: false });
-    const api = recoveryApi(putRecoveryKey);
-    useSession.setState({ api: api as never });
-    let renderer!: ReactTestRenderer.ReactTestRenderer;
-    await act(async () => {
-      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
-    });
-
-    await generateAndConfirmRecoveryKey(renderer);
-    await act(async () => {
-      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
-    });
-    const firstUpload = putRecoveryKey.mock.calls[0][0];
-    expect(JSON.stringify(renderer.toJSON())).toContain('Could not confirm that this recovery key was saved.');
-    expect(JSON.stringify(renderer.toJSON())).toContain('ABCDE-FGHIJ');
-
-    await act(async () => {
-      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
-    });
-    expect(putRecoveryKey).toHaveBeenCalledTimes(2);
-    expect(putRecoveryKey.mock.calls[1][0]).toEqual(firstUpload);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Recovery key saved to your account.');
-    await act(async () => {
-      renderer.unmount();
-    });
-  });
-
-  it('retains an unconfirmed recovery key after a timeout and retries its exact upload', async () => {
-    const putRecoveryKey = jest.fn()
-      .mockRejectedValueOnce(new Error('timed out'))
-      .mockResolvedValueOnce({ ok: true, status: 200, stepUpRequired: false });
-    const api = recoveryApi(putRecoveryKey);
-    useSession.setState({ api: api as never });
-    let renderer!: ReactTestRenderer.ReactTestRenderer;
-    await act(async () => {
-      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
-    });
-
-    await generateAndConfirmRecoveryKey(renderer);
-    await act(async () => {
-      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
-    });
-    const firstUpload = putRecoveryKey.mock.calls[0][0];
-    expect(JSON.stringify(renderer.toJSON())).toContain('Could not confirm that this recovery key was saved.');
-    expect(JSON.stringify(renderer.toJSON())).toContain('ABCDE-FGHIJ');
-
-    await act(async () => {
-      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
-    });
-    expect(putRecoveryKey.mock.calls[1][0]).toEqual(firstUpload);
-    await act(async () => {
-      renderer.unmount();
-    });
-  });
-
-  it('discards a pending recovery key when Cancel is pressed', async () => {
-    const putRecoveryKey = jest.fn();
-    useSession.setState({ api: recoveryApi(putRecoveryKey) as never });
-    let renderer!: ReactTestRenderer.ReactTestRenderer;
-    await act(async () => {
-      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
-    });
-
-    await generateAndConfirmRecoveryKey(renderer);
-    await act(async () => {
-      findButtonByText(renderer.root, 'Cancel').props.onPress();
-    });
-    const json = JSON.stringify(renderer.toJSON());
-    expect(json).not.toContain('ABCDE-FGHIJ');
-    expect(json).toContain('Generate recovery key');
-    expect(putRecoveryKey).not.toHaveBeenCalled();
-    await act(async () => {
-      renderer.unmount();
-    });
-  });
-
-  it('discards a prepared recovery key when the signed-in account changes', async () => {
-    const putRecoveryKey = jest.fn();
-    const api = recoveryApi(putRecoveryKey);
-    useSession.setState({ api: api as never });
-    let renderer!: ReactTestRenderer.ReactTestRenderer;
-    await act(async () => {
-      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
-    });
-
-    await generateAndConfirmRecoveryKey(renderer);
-    await act(async () => {
-      useSession.setState({
-        identity: '99999999-9999-4999-8999-999999999999' as never,
-        stage: { kind: 'signed_in', userId: '99999999-9999-4999-8999-999999999999' },
-      });
-    });
-    expect(JSON.stringify(renderer.toJSON())).not.toContain('ABCDE-FGHIJ');
-    expect(JSON.stringify(renderer.toJSON())).toContain('Generate recovery key');
-    await act(async () => {
-      renderer.unmount();
-    });
-  });
-
-  it('ignores a late recovery-key generation after its session context changes', async () => {
-    const pending = deferred<{
-      wrappedPrivateKeyBase64: string;
-      privateKeySaltBase64: string;
-      wrappedPreferencesKeyBase64: null;
-      preferencesKeySaltBase64: null;
-    }>();
-    (wrapKeysWithRecoveryKey as jest.Mock).mockImplementationOnce(() => pending.promise);
-    useSession.setState({ api: recoveryApi(jest.fn()) as never });
-    let renderer!: ReactTestRenderer.ReactTestRenderer;
-    await act(async () => {
-      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
-    });
-
-    await act(async () => {
-      findButtonByText(renderer.root, 'Generate recovery key').props.onPress();
-    });
-    await act(async () => {
-      useSession.setState({ api: recoveryApi(jest.fn()) as never });
-      pending.resolve({
-        wrappedPrivateKeyBase64: 'wpk',
-        privateKeySaltBase64: 'salt',
-        wrappedPreferencesKeyBase64: null,
-        preferencesKeySaltBase64: null,
-      });
-      await pending.promise;
-    });
-    expect(JSON.stringify(renderer.toJSON())).not.toContain('ABCDE-FGHIJ');
-    expect(JSON.stringify(renderer.toJSON())).toContain('Generate recovery key');
-    await act(async () => {
-      renderer.unmount();
-    });
-  });
-
-  it('ignores a late save after its session context changes and blocks duplicate taps', async () => {
-    const pending = deferred<{ ok: boolean; status: number; stepUpRequired: boolean }>();
-    const putRecoveryKey = jest.fn(() => pending.promise);
-    const api = recoveryApi(putRecoveryKey);
-    useSession.setState({ api: api as never });
-    let renderer!: ReactTestRenderer.ReactTestRenderer;
-    await act(async () => {
-      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
-    });
-
-    await generateAndConfirmRecoveryKey(renderer);
-    const save = findButtonByText(renderer.root, 'Save recovery key');
-    await act(async () => {
-      save.props.onPress();
-      save.props.onPress();
-    });
-    expect(putRecoveryKey).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      useSession.setState({
-        preferencesKeyHandle: '99999999-9999-4999-8999-999999999999' as never,
-      });
-      pending.resolve({ ok: true, status: 200, stepUpRequired: false });
-      await pending.promise;
-    });
-    expect(JSON.stringify(renderer.toJSON())).not.toContain('Recovery key saved to your account.');
-    expect(JSON.stringify(renderer.toJSON())).toContain('Generate recovery key');
     await act(async () => {
       renderer.unmount();
     });

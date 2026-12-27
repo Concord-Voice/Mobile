@@ -143,6 +143,10 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   or a running share or save, holds. A file is reused only in the chat that opened it.
   Not yet: older pages, starting a new DM, starting a key rotation, edits, reactions and
   automatic reconnect.
+- Recovery Key (`src/ui/EncryptionKeysScreen.tsx`, `src/e2ee/recoveryKeyCeremony.ts`):
+  keep your original key if the server confirms that one already exists. If
+  Mobile cannot confirm a save, retry with the same key before you leave the
+  screen. Canceling or signing out clears the pending key from the screen.
 - Persisted sessions (`src/state/session.ts`): after sign-in, the unlocked identity key
   is stored behind Face ID / Touch ID, and the session record (server, machine id,
   refresh token, session id, user id) in a device-only Keychain item readable after
@@ -156,10 +160,6 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   the next launch retries the revocation, and a sign-out whose delete fails is retried
   once and then reported. Devices with no biometrics enrolled save nothing and sign in
   on every launch. The machine id is a native random UUID.
-- Recovery Key (`src/ui/EncryptionKeysScreen.tsx`, `src/e2ee/recoveryKeyCeremony.ts`):
-  keep your original key if the server confirms that one already exists. If
-  Mobile cannot confirm a save, retry with the same key before you leave the
-  screen. Canceling or signing out clears the pending key from the screen.
 
 The crypto and core code come from the #663 framework probe.
 

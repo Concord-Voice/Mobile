@@ -25,7 +25,7 @@ import {
   type ReviewableDeviceRecoveryRequest,
 } from '../e2ee/trustedDeviceRecovery';
 import { recordUserActivity } from '../security/appLockController';
-import { type SessionState, useSession } from '../state/session';
+import { useSession } from '../state/session';
 import { useSecurityStore } from '../stores/securityStore';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
 
@@ -134,7 +134,7 @@ function RecoveryKeyCard() {
   );
 }
 
-type RecoveryKeyFormProps = Pick<SessionState, 'api' | 'identity' | 'preferencesKeyHandle'> & {
+type RecoveryKeyFormProps = Pick<ReturnType<typeof useSession.getState>, 'api' | 'identity' | 'preferencesKeyHandle'> & {
   cancel: () => void;
 };
 
