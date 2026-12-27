@@ -191,6 +191,10 @@ export class Conversation {
         ? line
         : { ...line, reactions: next };
     }
+    // An absent chip on a partial page may already be selected by us.
+    // Keep it behind the cursor until we know the viewer's selection.
+    if (!existing && line.reactionsNextCursor && selected === undefined)
+      return line;
     // The shared socket aggregate has no viewer identity. Only the actor may
     // alter the local selected state; everybody else preserves what we know.
     const next: ReactionSummary = {
@@ -240,6 +244,8 @@ export class Conversation {
     this.lines = this.lines.map(line => {
       if (line.id !== event.messageId) return line;
       const next = this.applyReactionToLine(line, event, selected);
+      // Ignoring an off-page count must not suppress a viewer-specific read.
+      if (next === line && event.reaction?.count) return line;
       const read = this.reactionReconciliations.get(line.id);
       if (read?.line === line) {
         // This absolute update supersedes only its own symbol. Track removals

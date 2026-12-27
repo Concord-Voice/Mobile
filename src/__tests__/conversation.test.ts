@@ -242,6 +242,66 @@ const page = {
   nextCursor: 'next-page',
 };
 
+test('off-page peer counts stay behind the cursor until our selection is known', async () => {
+  const { api, conv, socket, changes } = setup();
+  const visible = { emoji: '🐶', count: 2, me: true };
+  api.dmHistory.mockImplementationOnce(async () => {
+    socket.onReaction?.(reactionEvent());
+    return [
+      {
+        ...row('m1', '1:hi'),
+        reactions: [visible],
+        reactionsNextCursor: page.nextCursor,
+      },
+    ];
+  });
+  await conv.start();
+  changes.mockClear();
+  socket.onReaction?.(reactionEvent());
+  expect(changes).not.toHaveBeenCalled();
+  expect(api.getMessageReactionPage).not.toHaveBeenCalled();
+  expect(conv.lines[0]).toMatchObject({
+    reactions: [visible],
+    reactionsNextCursor: page.nextCursor,
+  });
+
+  socket.onReaction?.(reactionEvent({ userId: ME }));
+  socket.onReaction?.(
+    reactionEvent({ reaction: { emoji: '👍', count: 4, me: false } }),
+  );
+  expect(conv.lines[0].reactions).toEqual([
+    visible,
+    { emoji: '👍', count: 4, me: true },
+  ]);
+  socket.onReaction?.(reactionEvent({ action: 'removed', reaction: null }));
+  expect(conv.lines[0].reactions).toEqual([visible]);
+  expect(conv.lines[0].reactionsNextCursor).toBe(page.nextCursor);
+});
+
+test('an off-page peer count does not discard a pending viewer-specific summary', async () => {
+  const { api, conv, socket } = setup([
+    {
+      ...row('m1', '1:hi'),
+      reactions: [],
+      reactionsNextCursor: page.nextCursor,
+    },
+  ]);
+  const selected = { emoji: '👍', count: 3, me: true };
+  api.getMessageReactionPage.mockResolvedValue({
+    reactions: [selected],
+    nextCursor: null,
+  });
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(reactionEvent());
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0]).toMatchObject({
+    reactions: [selected],
+    reactionsNextCursor: null,
+  });
+});
+
 test('legacy capability hides both stored and incoming reactions and refuses writes', async () => {
   const { api, conv, socket } = setup([
     {

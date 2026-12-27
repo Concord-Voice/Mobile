@@ -595,7 +595,11 @@ function collectionPageQuery(cursor: string | null): string {
 
 function parseOpaqueCursor(value: unknown, label: string): string | null {
   if (value === null) return null;
-  if (typeof value !== 'string' || !value || value.trim() !== value) {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.trim() !== value
+  ) {
     throw new TypeError(`Invalid ${label} cursor`);
   }
   return value;
@@ -714,6 +718,11 @@ export class ConcordApi {
   /** Monotonic auth lineage counter; advances on login, resume, and logout, NOT same-login refresh. */
   get authGeneration(): number {
     return this._authGeneration;
+  }
+
+  /** Reconnects and account changes retire in-flight collection reads. */
+  get collectionGeneration(): number {
+    return this.collectionRequestGeneration;
   }
 
   private advanceAuthGeneration(): void {

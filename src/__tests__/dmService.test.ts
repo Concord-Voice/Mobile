@@ -1,4 +1,4 @@
-import { ApiError, type ConcordApi } from '../core/ConcordApi';
+import { ApiError, ConcordApi, type Fetch } from '../core/ConcordApi';
 import { e2eeService } from '../e2ee/e2eeService';
 import { E2EEKeyUnavailableError } from '../protocol/e2eeErrors';
 import { dmPreviewCache } from '../services/dmPreviewCache';
@@ -119,6 +119,119 @@ describe('dmService', () => {
     ]);
     expect(snapshot).toHaveBeenCalledTimes(2);
     expect(useDMStore.getState().preserveServerOrder).toBe(true);
+  });
+
+  it('shares the original removal baseline with a caller joining after a kick', async () => {
+    const kept = makeConv({ id: 'kept' });
+    const snapshot = jest.fn().mockResolvedValue({
+      conversations: [makeConv(), kept],
+      serverOrdered: true,
+    });
+    const api = mockApi({ listDmConversationSnapshot: snapshot });
+    const first = hydrateConversations(api);
+    markConversationRemoved('conv-1');
+    const late = hydrateConversations(api);
+    expect(late).toBe(first);
+    expect(scheduleConversationHydration(api)).toBe(first);
+    await expect(late).resolves.toEqual([kept]);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(useDMStore.getState().conversations).toEqual([kept]);
+  });
+
+  it('keeps a purged row out when a shared traversal needs a retry and that retry fails', async () => {
+    const kept = makeConv({ id: 'kept' });
+    const store = useDMStore.getState();
+    store.setConversations([makeConv(), kept]);
+    const stale = Promise.resolve({
+      conversations: [makeConv(), kept],
+      serverOrdered: true,
+    });
+    const snapshot = jest.fn().mockReturnValue(stale);
+    const api = mockApi({ listDmConversationSnapshot: snapshot });
+    const first = hydrateConversations(api);
+    markConversationRemoved('conv-1');
+    store.purgeConversation('conv-1');
+    const late = hydrateConversations(api);
+    snapshot.mockRejectedValue(new Error('offline'));
+    const results = await Promise.allSettled([first, late]);
+    expect(results.map(result => result.status)).toEqual([
+      'rejected',
+      'rejected',
+    ]);
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    expect(useDMStore.getState().conversations).toEqual([kept]);
+
+    snapshot.mockResolvedValue({ conversations: [kept], serverOrdered: true });
+    await expect(hydrateConversations(api)).resolves.toEqual([kept]);
+    expect(snapshot).toHaveBeenCalledTimes(3);
+  });
+
+  it('starts a new hydration on reconnect and ignores the late prior result', async () => {
+    let generation = 0;
+    let finish!: (rows: DMConversation[]) => void;
+    const api = mockApi({
+      listDmConversations: jest
+        .fn()
+        .mockResolvedValueOnce([makeConv()])
+        .mockImplementationOnce(
+          () =>
+            new Promise<DMConversation[]>(resolve => {
+              finish = resolve;
+            }),
+        ),
+    });
+    Object.defineProperty(api, 'collectionGeneration', {
+      get: () => generation,
+    });
+    const old = hydrateConversations(api);
+    generation += 1;
+    const next = hydrateConversations(api);
+    expect(next).not.toBe(old);
+    await expect(old).resolves.toEqual([]);
+    expect(useDMStore.getState().conversations).toEqual([]);
+    expect(scheduleConversationHydration(api)).toBe(next);
+    const kept = makeConv({ id: 'new' });
+    finish([kept]);
+    await expect(next).resolves.toEqual([kept]);
+  });
+
+  it('never adopts a direct API projection that started before removal', async () => {
+    const response = (body: unknown) =>
+      ({
+        ok: true,
+        status: 200,
+        json: async () => body,
+      }) as Response;
+    let finish!: (page: Response) => void;
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(
+        response({ features: { collectionPagesV1: true } }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>(resolve => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(
+        response({ conversations: [], next_cursor: null }),
+      );
+    const api = new ConcordApi(
+      'https://api.example.test',
+      'machine',
+      fetchImpl as Fetch,
+    );
+    const external = api.listDmConversations();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    markConversationRemoved('conv-1');
+    useDMStore.getState().purgeConversation('conv-1');
+    const current = hydrateConversations(api);
+    finish(response({ conversations: [{ id: 'conv-1' }], next_cursor: null }));
+    await expect(external).resolves.toHaveLength(1);
+    await expect(current).resolves.toEqual([]);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(useDMStore.getState().conversations).toEqual([]);
   });
 
   it('drops work queued before reset without clearing the next session queue', async () => {

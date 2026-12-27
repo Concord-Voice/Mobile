@@ -526,6 +526,9 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     );
     api.listDmConversationSnapshot =
       reader.listDmConversationSnapshot.bind(reader);
+    Object.defineProperty(api, 'collectionGeneration', {
+      get: () => reader.collectionGeneration,
+    });
     api.setDmPagePrompt = reader.setDmPagePrompt.bind(reader);
     useDMStore.getState().setConversations([makeGroup()]);
     useSession.setState({ stage: { kind: 'signed_in', userId: SELF_ID }, api });

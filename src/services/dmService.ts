@@ -29,9 +29,10 @@ let lifecycleGeneration = 0;
 const conversationQueues = new Map<string, Promise<unknown>>();
 const conversationGenerations = new Map<string, number>();
 const retryAfterUntil = new Map<string, number>();
-let scheduledConversationHydrations = new WeakMap<
+let hydrationScope = new AbortController();
+let conversationHydrations = new WeakMap<
   ConcordApi,
-  Promise<DMConversation[]>
+  { collectionGeneration: number; task: Promise<DMConversation[]> }
 >();
 
 export function resetDmServiceState(): void {
@@ -39,7 +40,9 @@ export function resetDmServiceState(): void {
   conversationQueues.clear();
   conversationGenerations.clear();
   retryAfterUntil.clear();
-  scheduledConversationHydrations = new WeakMap();
+  hydrationScope.abort();
+  hydrationScope = new AbortController();
+  conversationHydrations = new WeakMap();
 }
 
 function getConversationGeneration(conversationId: string): number {
@@ -256,38 +259,42 @@ async function uploadInitialKeys(
 const MAX_HYDRATE_ATTEMPTS = 2;
 
 type ConversationSnapshotReader = {
-  listDmConversationSnapshot?: () => Promise<{
+  listDmConversationSnapshot?: (signal: AbortSignal) => Promise<{
     conversations: DMConversation[];
     serverOrdered: boolean;
   }>;
-  listDmConversations: () => Promise<DMConversation[]>;
+  listDmConversations: (signal: AbortSignal) => Promise<DMConversation[]>;
 };
 
 async function readConversationSnapshot(
   api: ConcordApi,
+  signal: AbortSignal,
 ): Promise<{ conversations: DMConversation[]; serverOrdered: boolean }> {
   const reader = api as unknown as ConversationSnapshotReader;
   if (typeof reader.listDmConversationSnapshot === 'function') {
-    return reader.listDmConversationSnapshot();
+    // The signal isolates store reads from an older projection started outside
+    // this service, whose removal and mutation baseline we cannot recover.
+    return reader.listDmConversationSnapshot(signal);
   }
   return {
-    conversations: await reader.listDmConversations(),
+    conversations: await reader.listDmConversations(signal),
     serverOrdered: false,
   };
 }
 
-export async function hydrateConversations(
+async function loadConversations(
   api: ConcordApi,
+  collectionGeneration: number,
+  signal: AbortSignal,
 ): Promise<DMConversation[]> {
-  const gen = lifecycleGeneration;
-  let attempt = 0;
-  while (attempt < MAX_HYDRATE_ATTEMPTS) {
-    const startConvGens = new Map(conversationGenerations);
+  const current = () =>
+    !signal.aborted && api.collectionGeneration === collectionGeneration;
+  const startConvGens = new Map(conversationGenerations);
+  for (let attempt = 0; attempt < MAX_HYDRATE_ATTEMPTS; attempt += 1) {
+    if (!current()) return [];
     const startMutationVersion = useDMStore.getState().mutationVersion;
-    const snapshot = await readConversationSnapshot(api);
-    if (!isLifecycleCurrent(gen)) {
-      return [];
-    }
+    const snapshot = await readConversationSnapshot(api, signal);
+    if (!current()) return [];
     const surviving = snapshot.conversations.filter(
       conv =>
         getConversationGeneration(conv.id) ===
@@ -299,32 +306,43 @@ export async function hydrateConversations(
       });
       return surviving;
     }
-    attempt += 1;
   }
   return useDMStore.getState().conversations;
 }
 
-/**
- * Coalesces activity-driven refreshes into one microtask and lets the snapshot
- * reader share any currently active tab or reconnect traversal.
- */
+/** All callers share the initial removal baseline, retry and publication. */
+function startConversationHydration(
+  api: ConcordApi,
+  defer: boolean,
+): Promise<DMConversation[]> {
+  const { collectionGeneration } = api;
+  const pending = conversationHydrations.get(api);
+  if (pending && pending.collectionGeneration === collectionGeneration) {
+    return pending.task;
+  }
+  const signal = hydrationScope.signal;
+  const load = () => loadConversations(api, collectionGeneration, signal);
+  const read = defer ? Promise.resolve().then(load) : load();
+  const task = read.finally(() => {
+    if (conversationHydrations.get(api)?.task === task) {
+      conversationHydrations.delete(api);
+    }
+  });
+  conversationHydrations.set(api, { collectionGeneration, task });
+  return task;
+}
+
+export function hydrateConversations(
+  api: ConcordApi,
+): Promise<DMConversation[]> {
+  return startConversationHydration(api, false);
+}
+
+/** Batch activity from the same tick before starting a new traversal. */
 export function scheduleConversationHydration(
   api: ConcordApi,
 ): Promise<DMConversation[]> {
-  const pending = scheduledConversationHydrations.get(api);
-  if (pending) {
-    return pending;
-  }
-  const gen = lifecycleGeneration;
-  const task = Promise.resolve()
-    .then(() => (isLifecycleCurrent(gen) ? hydrateConversations(api) : []))
-    .finally(() => {
-      if (scheduledConversationHydrations.get(api) === task) {
-        scheduledConversationHydrations.delete(api);
-      }
-    });
-  scheduledConversationHydrations.set(api, task);
-  return task;
+  return startConversationHydration(api, true);
 }
 
 /**

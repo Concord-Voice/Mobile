@@ -226,6 +226,34 @@ function ConversationRefreshPrompt({
   );
 }
 
+function ConversationRefreshStatus({
+  prompt,
+  refreshError,
+  onRetry,
+}: Readonly<{
+  prompt: DmPagePrompt | null;
+  refreshError: string | null;
+  onRetry: () => void;
+}>) {
+  const theme = useTheme();
+  if (prompt) return <ConversationRefreshPrompt prompt={prompt} />;
+  if (!refreshError) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onRetry}
+      style={[styles.refreshBtn, styles.note]}
+    >
+      <Text style={[bodyFontStyle(13), { color: theme.text }]}>
+        {refreshError}
+      </Text>
+      <Text style={[bodyFontStyle(14, true), { color: theme.accent }]}>
+        Retry loading
+      </Text>
+    </Pressable>
+  );
+}
+
 export function MessagesTab({
   onOpenConversation,
 }: Readonly<MessagesTabProps>) {
@@ -252,6 +280,7 @@ export function MessagesTab({
   const lastInvalidationRef = useRef(dmPreviewCache.getInvalidationVersion());
   const mountedRef = useRef(true);
 
+  const showList = conversations.length > 0 || (!prompt && !refreshError);
   const selfId = stage.kind === 'signed_in' ? stage.userId : null;
 
   useEffect(() => {
@@ -495,24 +524,12 @@ export function MessagesTab({
               {error}
             </Text>
           ) : null}
-          {prompt ? (
-            <ConversationRefreshPrompt prompt={prompt} />
-          ) : null}
-          {!prompt && refreshError ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setRefreshTick(tick => tick + 1)}
-              style={[styles.refreshBtn, styles.note]}
-            >
-              <Text style={[bodyFontStyle(13), { color: theme.text }]}>
-                {refreshError}
-              </Text>
-              <Text style={[bodyFontStyle(14, true), { color: theme.accent }]}>
-                Retry loading
-              </Text>
-            </Pressable>
-          ) : null}
-          {conversations.length > 0 || (!prompt && !refreshError) ? (
+          <ConversationRefreshStatus
+            prompt={prompt}
+            refreshError={refreshError}
+            onRetry={() => setRefreshTick(tick => tick + 1)}
+          />
+          {showList ? (
             <ConversationListPane
               previewTick={previewTick}
               conversations={visible}
