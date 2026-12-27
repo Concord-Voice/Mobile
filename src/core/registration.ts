@@ -26,7 +26,7 @@ export function isRegistrationPasswordValid(password: string): boolean {
   const groups = [
     /[A-Z]/,
     /[a-z]/,
-    /[0-9]/,
+    /\d/,
     /[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/,
   ];
   return groups.filter(group => group.test(password)).length >= 3;

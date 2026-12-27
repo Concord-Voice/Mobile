@@ -339,21 +339,23 @@ function useRegistrationPolicies(server: string) {
     let active = true;
     const timer = setTimeout(() => abort.abort(), 5000);
     async function load() {
-      let links = concordPolicies;
-      try {
-        const response = await fetch(`${origin}/api/v1/server/capabilities`, {
-          credentials: 'omit',
-          signal: abort.signal,
-        });
-        if (response.ok) links = registrationPolicies(await response.json());
-      } catch {
-        // Older installations can lack this public endpoint.
-      } finally {
-        clearTimeout(timer);
-        if (active) setPolicies(links);
-      }
+      const response = await fetch(`${origin}/api/v1/server/capabilities`, {
+        credentials: 'omit',
+        signal: abort.signal,
+      });
+      return response.ok
+        ? registrationPolicies(await response.json())
+        : concordPolicies;
     }
-    load();
+    load()
+      .then(links => {
+        if (active) setPolicies(links);
+      })
+      .catch(() => {
+        // Older installations can lack this public endpoint.
+        if (active) setPolicies(concordPolicies);
+      })
+      .finally(() => clearTimeout(timer));
     return () => {
       active = false;
       clearTimeout(timer);
