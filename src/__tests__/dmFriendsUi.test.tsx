@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { AccessibilityInfo, Alert, Modal } from 'react-native';
+import * as ReactNative from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import ReactTestRenderer from 'react-test-renderer';
 import type { KeyHandle } from '../ConcordCrypto';
@@ -19,6 +19,10 @@ import { GroupInfoSheet } from '../ui/GroupInfoSheet';
 import { MessagesTab } from '../ui/MessagesTab';
 import { NewDmModal } from '../ui/NewDmModal';
 import { Chat } from '../ui/Chat';
+
+// Resolve React Native's lazy component exports when the suite loads. A cold
+// coverage transform during the first act() can otherwise outlive its test.
+const { AccessibilityInfo, Alert, FlatList, Modal, TextInput } = ReactNative;
 
 const SELF_ID = '11111111-1111-4111-8111-111111111111';
 const ALICE_ID = '22222222-2222-4222-8222-222222222222';
@@ -185,7 +189,10 @@ async function typeByLabel(
   value: string,
   waitForSearch = false,
 ) {
-  const input = tree.root.findByProps({ accessibilityLabel: label });
+  const input = tree.root
+    .findAllByType(TextInput)
+    .find(node => node.props.accessibilityLabel === label);
+  if (!input) throw new Error(`Missing text input: ${label}`);
   await ReactTestRenderer.act(async () => {
     input.props.onChangeText(value);
     await new Promise<void>(resolve => setImmediate(resolve));
@@ -232,12 +239,17 @@ afterEach(async () => {
 });
 
 describe('PR 2 DM, Group DM, and Friends UI', () => {
-  it('MessagesTab hydrates, filters, opens Notes, hides a DM, and switches to Friends', async () => {
+  async function renderMessages() {
     const api = makeApi();
     useSession.setState({ stage: { kind: 'signed_in', userId: SELF_ID }, api });
     const onOpen = jest.fn();
 
     const tree = await renderNode(<MessagesTab onOpenConversation={onOpen} />);
+    return { api, onOpen, tree };
+  }
+
+  it('MessagesTab hydrates, filters and restores the conversation list', async () => {
+    const { tree } = await renderMessages();
     expect(allText(tree)).toContain('Alice');
     expect(allText(tree)).toContain('Core Team');
 
@@ -246,14 +258,21 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     expect(allText(tree)).not.toContain('Alice');
 
     await typeByLabel(tree, 'Filter conversations', '');
+    expect(allText(tree)).toContain('Alice');
+  });
+
+  it('opens Notes and hides a direct conversation', async () => {
+    const { tree, api, onOpen } = await renderMessages();
     await pressByText(tree, 'Notes');
     expect(onOpen).toHaveBeenCalledTimes(1);
 
     const hideSpy = jest.spyOn(dmService, 'hideConversation');
     await pressByLabel(tree, 'Hide Alice');
     expect(hideSpy).toHaveBeenCalledWith(api, CONV_ID);
+  });
 
-    // Previews for plaintext, pending, attachment, and m1: envelopes
+  it('distinguishes plaintext previews from encrypted messages', async () => {
+    const { tree } = await renderMessages();
     await ReactTestRenderer.act(async () => {
       useDMStore.getState().setConversations([
         makeConv({
@@ -278,7 +297,10 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     });
     expect(allText(tree)).toContain('Hey there');
     expect(allText(tree)).toContain('Encrypted message');
+  });
 
+  it('opens both creation dialogs and switches to the hydrated Friends tab', async () => {
+    const { tree } = await renderMessages();
     await pressByText(tree, '+ DM');
     await pressByLabel(tree, 'Close new message modal');
 
@@ -489,10 +511,10 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     const onOpen = jest.fn();
 
     const tree = await renderNode(<MessagesTab onOpenConversation={onOpen} />);
-    const text = allText(tree);
-    expect(text).toMatch(
-      /Core Team.*Open to view latest message.*Alice.*No messages yet/,
-    );
+    const rows: DMConversation[] = tree.root.findByType(FlatList).props.data;
+    expect(rows.map(row => row.id)).toEqual([GROUP_ID, CONV_ID]);
+    expect(allText(tree)).toContain('Open to view latest message');
+    expect(allText(tree)).toContain('No messages yet');
     expect(preview).not.toHaveBeenCalled();
     await pressByText(tree, 'Core Team');
     expect(onOpen).toHaveBeenCalledWith(deferred);
