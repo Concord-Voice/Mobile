@@ -67,7 +67,8 @@ export async function commitRecoveryKey(
 ): Promise<CommitRecoveryOutcome> {
   const res = await api.putRecoveryKey(prepared.body);
   if (res.ok) return 'created';
-  if (res.status === 403) return 'kept';
+  // Only a first-store request for additional proof confirms an existing key.
+  if (res.stepUpRequired) return 'kept';
   return 'failed';
 }
 

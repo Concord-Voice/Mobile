@@ -58,6 +58,7 @@ encrypted direct messages.
 
 ### Fixed
 
+- **Account recovery:** Mobile checks the server response before it reports a saved or existing recovery key. If it cannot confirm the save, you can retry with the same key while the screen stays open.
 - **Messages:** A rejected direct message now reports when the server has reached its message storage limit and keeps your draft.
 - **Sign-in:** An encryption problem on the device no longer shows up as "Could not reach the server", and the unlock button names your phone's biometric feature.
 - **Messages:** Android no longer says "This version of the app is no longer supported". The app now tells the server it is the Android app and which version it is.

@@ -1224,16 +1224,24 @@ export class ConcordApi {
     recovery_key_salt: string;
     recovery_wrapped_prefs_key?: string;
     recovery_prefs_key_salt?: string;
-  }): Promise<{ ok: boolean; status: number; code?: string }> {
+  }): Promise<{ ok: boolean; status: number; stepUpRequired: boolean }> {
     const res = await this.e2eeRawRequest('PUT', '/mfa/recovery-key', body);
-    const err = res.data as { code?: unknown; error?: unknown } | null;
-    let code: string | undefined;
-    if (typeof err?.code === 'string') {
-      code = err.code;
-    } else if (typeof err?.error === 'string') {
-      code = err.error;
-    }
-    return { ok: res.ok, status: res.status, code };
+    const reply = res.data as {
+      message?: unknown;
+      delete_rate_limited?: unknown;
+      password_required?: unknown;
+      mfa_required?: unknown;
+    } | null;
+    // Both the first store and its byte-for-byte retry return this receipt.
+    // A generic 200 (for example, an HTML sign-in page) is not a receipt.
+    return {
+      ok: res.ok && res.status === 200 && reply?.message === 'Recovery key stored',
+      status: res.status,
+      stepUpRequired:
+        res.status === 403 &&
+        reply?.delete_rate_limited !== true &&
+        (reply?.password_required === true || reply?.mfa_required === true),
+    };
   }
 
   /** Upgrades a legacy PBKDF2-wrapped identity to Argon2id without resetting keys. */
