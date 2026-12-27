@@ -22,6 +22,7 @@ import type {
   ReactionSummary,
   ReactionUser,
 } from '../types/chat';
+import { utf8ByteLength } from '../utils/utf8';
 import { confirmed, type RegistrationConsent } from './registration';
 import { WsReconnectGate } from './wsEventBudget';
 
@@ -389,6 +390,10 @@ export type DmConversationSnapshot = {
   serverOrdered: boolean;
 };
 
+export type DmPagePrompt = { answer: (proceed: boolean) => void };
+export class DmRefreshCancelled extends Error {}
+export class DmScopeChanged extends Error {}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -537,9 +542,6 @@ function capabilityResponse(
   response: Response,
   parsed: unknown,
 ): CollectionCapabilities {
-  if (response.status === 404) {
-    return { collectionPagesV1: false };
-  }
   if (!response.ok) {
     const body = parsed as { code?: unknown } | null;
     throw new ApiError(
@@ -599,10 +601,22 @@ function parseOpaqueCursor(value: unknown, label: string): string | null {
   return value;
 }
 
+// Four default pages cover the measured 151-row walk. The server can
+// shorten a page for bytes, so charge pages even when they contain few rows.
+const DM_PAGE_BURST = 4;
+const DM_PAGE_MAX_ITEMS = 100;
+const DM_PAGE_MAX_BYTES = 256 * 1024;
+
 function parseDmConversationPage(
   result: Record<string, unknown>,
 ): DmConversationPage {
-  if (!Array.isArray(result.conversations) || !hasOwn(result, 'next_cursor')) {
+  if (
+    !Array.isArray(result.conversations) ||
+    !hasOwn(result, 'next_cursor') ||
+    result.conversations.length > DM_PAGE_MAX_ITEMS ||
+    (result.conversations.length === 0 && result.next_cursor !== null) ||
+    utf8ByteLength(JSON.stringify(result)) > DM_PAGE_MAX_BYTES
+  ) {
     throw new TypeError('Invalid DM conversations page');
   }
   return {
@@ -644,6 +658,8 @@ export class ConcordApi {
   private clientNow: ClientInfo | null = null;
   private attesting: Promise<void> | null = null;
   private collectionRequestGeneration = 0;
+  private showDmPagePrompt?: (prompt: DmPagePrompt | null) => void;
+  private cancelDmPagePrompt?: () => void;
   private collectionCapabilities: {
     authGeneration: number;
     requestGeneration: number;
@@ -700,12 +716,18 @@ export class ConcordApi {
     return this._authGeneration;
   }
 
+  private advanceAuthGeneration(): void {
+    this._authGeneration += 1;
+    this.invalidateCollectionCapabilities();
+  }
+
   /**
    * Forget in-memory collection negotiation after a reconnect. The capability
    * endpoint is public, so this never changes or clears the current session.
    */
   invalidateCollectionCapabilities(): void {
     this.collectionRequestGeneration += 1;
+    this.cancelDmPagePrompt?.();
     this.collectionCapabilities = null;
     this.collectionCapabilitiesRequest = null;
     this.dmConversationSnapshot = null;
@@ -910,6 +932,8 @@ export class ConcordApi {
           signal: abort.signal,
         },
       );
+      // Old servers can return an empty or HTML 404.
+      if (response.status === 404) return { collectionPagesV1: false };
       const parsed = await parseJson(
         response,
         'Invalid collection capabilities response',
@@ -1073,7 +1097,7 @@ export class ConcordApi {
     const sessionId = text(result.session_id);
     const resolvedUserId = userId ?? text(record(result.user).id);
     if (newGeneration) {
-      this._authGeneration += 1;
+      this.advanceAuthGeneration();
       this.refreshing = null;
       this.attesting = null;
     }
@@ -1159,7 +1183,7 @@ export class ConcordApi {
   async resume(saved: SavedSession): Promise<void> {
     // Picked field by field: a tampered record cannot smuggle in an access token.
     const { refreshToken, sessionId, userId, bindingKeyId } = saved;
-    this._authGeneration += 1;
+    this.advanceAuthGeneration();
     this.session = {
       accessToken: '',
       refreshToken,
@@ -1178,7 +1202,7 @@ export class ConcordApi {
 
   private expireSession(current: Session): void {
     this.wsReconnect.retire();
-    this._authGeneration += 1;
+    this.advanceAuthGeneration();
     this.session = null;
     if (current.bindingKeyId && this.sessionBinder) {
       this.sessionBinder.deleteKey(current.bindingKeyId).catch(() => {});
@@ -1302,7 +1326,7 @@ export class ConcordApi {
         'X-Refresh-Token': session.refreshToken,
       });
     } finally {
-      this._authGeneration += 1;
+      this.advanceAuthGeneration();
       this.session = null;
       this.attestation = null;
       if (session.bindingKeyId && this.sessionBinder) {
@@ -1994,7 +2018,7 @@ export class ConcordApi {
       this._authGeneration !== authGeneration ||
       this.collectionRequestGeneration !== requestGeneration
     ) {
-      throw new Error('DM conversation scope changed');
+      throw new DmScopeChanged('DM conversation scope changed');
     }
   }
 
@@ -2092,22 +2116,44 @@ export class ConcordApi {
     }
   }
 
+  /** The messages tab owns the choice. A background refresh cannot grant it. */
+  setDmPagePrompt(show: (prompt: DmPagePrompt | null) => void): () => void {
+    this.cancelDmPagePrompt?.();
+    this.showDmPagePrompt = show;
+    return () => {
+      if (this.showDmPagePrompt === show) {
+        this.showDmPagePrompt = undefined;
+        this.cancelDmPagePrompt?.();
+      }
+    };
+  }
+
+  private async confirmMoreDmPages(signal?: AbortSignal): Promise<boolean> {
+    const show = this.showDmPagePrompt;
+    if (!show || this.cancelDmPagePrompt || signal?.aborted) return false;
+    const abort = () => this.cancelDmPagePrompt?.();
+    try {
+      return await new Promise<boolean>(answer => {
+        this.cancelDmPagePrompt = () => answer(false);
+        signal?.addEventListener('abort', abort, { once: true });
+        show({ answer });
+      });
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      this.cancelDmPagePrompt = undefined;
+      if (this.showDmPagePrompt === show) show(null);
+    }
+  }
+
   private async traverseDmConversationPages(
-    signal: AbortSignal | undefined,
-    authGeneration: number,
-    requestGeneration: number,
+    readPage: (cursor: string | null) => Promise<DmConversationPage>,
   ): Promise<DmConversationSnapshot> {
     const conversations: DMConversation[] = [];
     const seenIds = new Set<string>();
     const seenCursors = new Set<string>();
     let cursor: string | null = null;
     for (;;) {
-      const page = await this.readDmConversationPage(
-        cursor,
-        signal,
-        authGeneration,
-        requestGeneration,
-      );
+      const page = await readPage(cursor);
       for (const item of page.conversations) {
         const conversation = parseDmConversation(item, this.origin);
         if (seenIds.has(conversation.id)) {
@@ -2132,14 +2178,28 @@ export class ConcordApi {
     authGeneration: number,
     requestGeneration: number,
   ): Promise<DmConversationSnapshot> {
+    // An invalid-page restart spends the same budget as the original walk.
+    let remaining = DM_PAGE_BURST;
+    const readPage = async (cursor: string | null) => {
+      this.assertCollectionScope(authGeneration, requestGeneration);
+      if (remaining === 0) {
+        const proceed = await this.confirmMoreDmPages(signal);
+        this.assertCollectionScope(authGeneration, requestGeneration);
+        if (!proceed || signal?.aborted) throw new DmRefreshCancelled();
+        remaining = DM_PAGE_BURST;
+      }
+      remaining -= 1;
+      return this.readDmConversationPage(
+        cursor,
+        signal,
+        authGeneration,
+        requestGeneration,
+      );
+    };
     let restartedAfterInvalidPage = false;
     for (;;) {
       try {
-        return await this.traverseDmConversationPages(
-          signal,
-          authGeneration,
-          requestGeneration,
-        );
+        return await this.traverseDmConversationPages(readPage);
       } catch (error) {
         if (
           restartedAfterInvalidPage ||

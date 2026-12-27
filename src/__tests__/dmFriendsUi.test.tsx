@@ -3,7 +3,7 @@ import * as ReactNative from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import ReactTestRenderer from 'react-test-renderer';
 import type { KeyHandle } from '../ConcordCrypto';
-import type { ConcordApi } from '../core/ConcordApi';
+import { ConcordApi, type Fetch } from '../core/ConcordApi';
 import { e2eeService } from '../e2ee/e2eeService';
 import { dmPreviewCache } from '../services/dmPreviewCache';
 import * as dmService from '../services/dmService';
@@ -494,6 +494,85 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     });
     await pressByLabel(tree, 'Block alice');
     expect(api.blockUser).toHaveBeenCalledWith(ALICE_ID);
+  });
+
+  async function renderPagedMessages() {
+    const api = makeApi();
+    let page = 0;
+    const fetchImpl = jest.fn(async (url: string) => {
+      if (url.endsWith('/server/capabilities')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ features: { collectionPagesV1: true } }),
+        };
+      }
+      page = url.endsWith('page=v1') ? 1 : page + 1;
+      const row = page;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          conversations: [{ id: String(row), name: 'Loaded ' + row }],
+          next_cursor: row < 5 ? 'p' + (row + 1) : null,
+        }),
+      };
+    });
+    const reader = new ConcordApi(
+      api.apiOrigin,
+      SELF_ID,
+      fetchImpl as unknown as Fetch,
+    );
+    api.listDmConversationSnapshot =
+      reader.listDmConversationSnapshot.bind(reader);
+    api.setDmPagePrompt = reader.setDmPagePrompt.bind(reader);
+    useDMStore.getState().setConversations([makeGroup()]);
+    useSession.setState({ stage: { kind: 'signed_in', userId: SELF_ID }, api });
+    const tree = await renderNode(<MessagesTab onOpenConversation={jest.fn()} />);
+    return { api, tree, reader, fetchImpl, page: () => page };
+  }
+
+  it('discards a superseded prompt without showing a retry after reconnect', async () => {
+    const { api, reader, tree } = await renderPagedMessages();
+    expect(allText(tree)).toContain('Continue loading');
+    await ReactTestRenderer.act(async () => {
+      reader.invalidateCollectionCapabilities();
+      api.listDmConversationSnapshot = jest.fn().mockResolvedValue({
+        conversations: [makeConv()],
+        serverOrdered: true,
+      });
+      await dmService.hydrateConversations(api);
+    });
+    expect(allText(tree)).toContain('Alice');
+    expect(allText(tree)).not.toContain('Continue loading');
+    expect(allText(tree)).not.toContain('Retry loading');
+  });
+
+  it('keeps complete conversations visible through pause, cancel and retry, then continues from the staged cursor', async () => {
+    const { tree, fetchImpl, page } = await renderPagedMessages();
+    expect(allText(tree)).toContain('Core Team');
+    expect(allText(tree)).not.toContain('Loaded 1');
+    expect(page()).toBe(4);
+    await pressByText(tree, 'Cancel');
+    expect(allText(tree)).toContain('Core Team');
+    expect(allText(tree)).toContain('Conversation refresh cancelled.');
+    expect(page()).toBe(4);
+    await pressByText(tree, 'Retry loading');
+    expect(allText(tree)).toContain('Continue loading');
+    expect(allText(tree)).toContain('Core Team');
+    await pressByText(tree, 'Continue loading');
+    expect(page()).toBe(5);
+    expect(fetchImpl.mock.calls.at(-1)?.[0]).toContain('cursor=p5');
+    expect(allText(tree)).not.toContain('Core Team');
+    expect(allText(tree)).not.toContain('Continue loading');
+    expect(useDMStore.getState().conversations.map(row => row.id)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+      '5',
+    ]);
   });
 
   it('keeps deferred conversations in server order and opens them without preloading history', async () => {

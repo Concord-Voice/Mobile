@@ -299,6 +299,44 @@ test('events before history preserve custom metadata, counts and the viewer sele
   ]);
 });
 
+test.each(['added', 'removed'] as const)(
+  'keeps the viewer’s %s state when a peer updates the count before history',
+  async action => {
+    const { api, conv, socket } = setup();
+    const selected = action === 'added';
+    api.dmHistory.mockImplementationOnce(async () => {
+      socket.onReaction?.(reactionEvent({ userId: ME, action }));
+      socket.onReaction?.(
+        reactionEvent({ reaction: { emoji: '👍', count: 5, me: !selected } }),
+      );
+      return [
+        {
+          ...row('m1', '1:hi'),
+          reactions: [{ emoji: '👍', count: 2, me: !selected }],
+        },
+      ];
+    });
+    await conv.start();
+    expect(conv.lines[0].reactions).toEqual([
+      { emoji: '👍', count: 5, me: selected },
+    ]);
+  },
+);
+
+test('a cleared aggregate cannot restore a pending selection when a peer adds it again', async () => {
+  const { api, conv, socket } = setup();
+  api.dmHistory.mockImplementationOnce(async () => {
+    socket.onReaction?.(reactionEvent({ userId: ME }));
+    socket.onReaction?.(reactionEvent({ action: 'removed', reaction: null }));
+    socket.onReaction?.(reactionEvent());
+    return [row('m1', '1:hi')];
+  });
+  await conv.start();
+  expect(conv.lines[0].reactions).toEqual([
+    { emoji: '👍', count: 3, me: false },
+  ]);
+});
+
 test('deduplicates echoes and collapses only the matching symbol on zero or explicit null', async () => {
   const { socket, conv, changes } = setup();
   await conv.start();
@@ -380,11 +418,51 @@ test('coalesces missing socket summaries and restores authoritative viewer state
   expect(conv.lines[1].reactions).toBeUndefined();
 });
 
-test('defers an early missing summary until the corresponding history row appears', async () => {
+test('coalesces a burst of misses during a read into one follow-up without publishing the stale page', async () => {
+  const { api, conv, socket, changes } = setup();
+  let finish!: (p: typeof page) => void;
+  api.getMessageReactionPage
+    .mockReturnValueOnce(
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce(page);
+  await conv.start();
+  changes.mockClear();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(reactionEvent({ reaction: undefined, emoji: '🐶' }));
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  finish({ reactions: [], nextCursor: 'stale' });
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(2);
+  expect(changes).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0]).toMatchObject({
+    reactions: page.reactions,
+    reactionsNextCursor: page.nextCursor,
+  });
+});
+
+test('a failed first read still permits a queued summary refresh', async () => {
+  const { api, conv, socket } = setup();
+  api.getMessageReactionPage
+    .mockRejectedValueOnce(new Error('read failed'))
+    .mockResolvedValueOnce(page);
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(2);
+  expect(conv.lines[0].reactions).toEqual(page.reactions);
+});
+
+test('defers early missing summaries until the corresponding history row appears', async () => {
   const { api, conv, socket } = setup();
   api.getMessageReactionPage.mockResolvedValue(page);
   api.dmHistory.mockImplementationOnce(async () => {
     socket.onReaction?.(reactionEvent({ reaction: undefined }));
+    socket.onReaction?.(reactionEvent({ reaction: undefined, emoji: '🐶' }));
     socket.onReaction?.(
       reactionEvent({ messageId: 'not-on-page', reaction: undefined }),
     );
@@ -397,10 +475,18 @@ test('defers an early missing summary until the corresponding history row appear
   expect(conv.lines[0].reactions).toEqual(page.reactions);
 });
 
-test.each(['new event', 'close', 'delete'])(
-  'a pending reconciliation cannot outlive %s',
-  async reason => {
-    const { api, conv, socket } = setup();
+test.each([
+  ['new event', false],
+  ['close', false],
+  ['delete', false],
+  ['new event', true],
+  ['close', true],
+  ['delete', true],
+  ['session retirement', true],
+])(
+  'a pending reconciliation cannot outlive %s (queued follow-up %s)',
+  async (reason, queued) => {
+    const { api, conv, socket, gate } = setup();
     await conv.start();
     let finish!: (p: typeof page) => void;
     api.getMessageReactionPage.mockReturnValue(
@@ -409,6 +495,8 @@ test.each(['new event', 'close', 'delete'])(
       }),
     );
     socket.onReaction?.(reactionEvent({ reaction: undefined }));
+    if (queued) socket.onReaction?.(reactionEvent({ reaction: undefined }));
+    if (reason === 'session retirement') gate.retire();
     if (reason === 'new event') socket.onReaction?.(reactionEvent());
     if (reason === 'close') conv.close();
     if (reason === 'delete')
@@ -417,6 +505,7 @@ test.each(['new event', 'close', 'delete'])(
     finish(page);
     await flush();
     expect(conv.lines).toBe(previous);
+    expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
     if (reason === 'new event')
       expect(conv.lines[0].reactions?.[0].count).toBe(3);
   },

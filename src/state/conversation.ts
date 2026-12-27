@@ -40,6 +40,8 @@ export type ChatLine = {
   reactionsNextCursor?: string | null;
 };
 
+type ReactionRead = { work: Promise<void>; followUp?: ChatLine };
+
 const UNREADABLE = 'This message could not be decrypted.';
 const NO_KEY =
   'The key for this message could not be loaded. Reopen the conversation to retry.';
@@ -154,12 +156,15 @@ export class Conversation {
   /** Live messages decrypt one at a time, so a slow key lookup cannot reorder them. */
   private live: Promise<void> = Promise.resolve();
   private reactionsEnabled = false;
-  /** Latest socket update per message/symbol, retained until history includes it. */
-  private readonly pendingReactions = new Map<string, DmReactionEvent>();
+  /** A peer may update the count after our selection but before history arrives. */
+  private readonly pendingReactions = new Map<
+    string,
+    DmReactionEvent & { selected?: boolean }
+  >();
   /** A deletion received before history must win over that later history response. */
   private readonly deletedMessageIds = new Set<string>();
   private readonly reactionMutations = new Map<string, Promise<void>>();
-  private readonly reactionReconciliations = new Map<string, Promise<void>>();
+  private readonly reactionReconciliations = new Map<string, ReactionRead>();
 
   private reactionKey(messageId: string, emoji: string): string {
     return `${messageId}\u0000${emoji}`;
@@ -168,6 +173,7 @@ export class Conversation {
   private applyReactionToLine(
     line: ChatLine,
     event: DmReactionEvent,
+    selected: boolean | undefined,
   ): ChatLine {
     if (event.reaction === undefined) return line;
     const reactions = line.reactions ?? [];
@@ -183,10 +189,7 @@ export class Conversation {
     const next: ReactionSummary = {
       emoji: event.reaction.emoji,
       count: event.reaction.count,
-      me:
-        event.userId === this.me
-          ? event.action === 'added'
-          : (existing?.me ?? false),
+      me: selected ?? existing?.me ?? false,
       custom_emoji: event.reaction.customEmoji,
     };
     const index = reactions.findIndex(
@@ -203,7 +206,7 @@ export class Conversation {
     let next = line;
     for (const event of this.pendingReactions.values()) {
       if (event.messageId === line.id)
-        next = this.applyReactionToLine(next, event);
+        next = this.applyReactionToLine(next, event, event.selected);
     }
     return next;
   }
@@ -211,10 +214,17 @@ export class Conversation {
   private receiveReaction(event: DmReactionEvent): void {
     if (!this.isCurrent() || event.conversationId !== this.id) return;
     if (this.deletedMessageIds.has(event.messageId)) return;
-    this.pendingReactions.set(
-      this.reactionKey(event.messageId, event.emoji),
-      event,
-    );
+    const key = this.reactionKey(event.messageId, event.emoji);
+    const selected =
+      event.userId === this.me ? event.action === 'added' : undefined;
+    this.pendingReactions.set(key, {
+      ...event,
+      // An empty aggregate also clears our selection if a peer adds it again.
+      selected:
+        event.reaction === null || event.reaction?.count === 0
+          ? false
+          : (selected ?? this.pendingReactions.get(key)?.selected),
+    });
     if (event.reaction === undefined) {
       this.refreshMissingSummary(event.messageId);
       return;
@@ -222,7 +232,7 @@ export class Conversation {
     let changed = false;
     this.lines = this.lines.map(line => {
       if (line.id !== event.messageId) return line;
-      const next = this.applyReactionToLine(line, event);
+      const next = this.applyReactionToLine(line, event, selected);
       changed ||= next !== line;
       return next;
     });
@@ -247,13 +257,15 @@ export class Conversation {
   }
 
   private refreshPendingSummaries(messageId?: string): void {
+    const messages = new Set<string>();
     for (const event of this.pendingReactions.values()) {
       if (
         event.reaction === undefined &&
         (!messageId || messageId === event.messageId)
       )
-        this.refreshMissingSummary(event.messageId);
+        messages.add(event.messageId);
     }
+    for (const id of messages) this.refreshMissingSummary(id);
   }
 
   private refreshMissingSummary(messageId: string): void {
@@ -263,29 +275,45 @@ export class Conversation {
   }
 
   private reconcileReactions(messageId: string): Promise<void> {
-    const current = this.reactionReconciliations.get(messageId);
-    if (current) return current;
     const expected = this.lines.find(line => line.id === messageId);
     if (!this.isCurrent() || !expected) return Promise.resolve();
-    const work = this.api
-      .getMessageReactionPage(messageId, undefined, this.opening.signal)
-      .then(page => {
-        // Deletion or a newer absolute update replaces the captured line.
-        if (!this.isCurrent() || !this.lines.includes(expected)) return;
-        this.lines = this.lines.map(line =>
-          line === expected
-            ? {
-                ...line,
-                reactions: page.reactions,
-                reactionsNextCursor: page.nextCursor,
-              }
-            : line,
-        );
-        this.onChange?.();
-      })
-      .finally(() => this.reactionReconciliations.delete(messageId));
-    this.reactionReconciliations.set(messageId, work);
-    return work;
+    const current = this.reactionReconciliations.get(messageId);
+    if (current) {
+      // The active snapshot may predate this event. Queue one fresh read for
+      // the latest visible line, regardless of how many more events arrive.
+      current.followUp = expected;
+      return current.work;
+    }
+    const read: ReactionRead = {
+      work: this.api
+        .getMessageReactionPage(messageId, undefined, this.opening.signal)
+        .then(page => {
+          // Deletion or a newer absolute update replaces the captured line.
+          if (
+            read.followUp ||
+            !this.isCurrent() ||
+            !this.lines.includes(expected)
+          )
+            return;
+          this.lines = this.lines.map(line =>
+            line === expected
+              ? {
+                  ...line,
+                  reactions: page.reactions,
+                  reactionsNextCursor: page.nextCursor,
+                }
+              : line,
+          );
+          this.onChange?.();
+        })
+        .finally(() => {
+          this.reactionReconciliations.delete(messageId);
+          if (read.followUp && this.lines.includes(read.followUp))
+            return this.reconcileReactions(messageId);
+        }),
+    };
+    this.reactionReconciliations.set(messageId, read);
+    return read.work;
   }
 
   /** Toggles one existing symbol once; ambiguous writes reconcile with a read. */

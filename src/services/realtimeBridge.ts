@@ -269,6 +269,14 @@ function handleParticipantRemoved(
   });
 }
 
+function clearConversationHistory(conversationId: string): void {
+  useChatStore.getState().clearMessages(conversationId);
+  useDMStore.getState().updateConversation(conversationId, {
+    lastMessage: null,
+    lastMessageDeferred: false,
+  });
+}
+
 function handleDmMessage(event: EventOf<'dm_message'>, api: ConcordApi): void {
   const d = event.data;
   const store = useDMStore.getState();
@@ -473,16 +481,14 @@ export function attachRealtimeBridge(
     ws.on('dm_conversation_cleared', event => {
       const convId = event.data.conversation_id;
       dmPreviewCache.forget(convId);
-      useChatStore.getState().clearMessages(convId);
-      useDMStore.getState().updateConversation(convId, { lastMessage: null });
+      clearConversationHistory(convId);
     }),
     ws.on('dm_purged', event => {
       const d = event.data;
       const convId = d.conversation_id;
       dmPreviewCache.forget(convId);
       if ('range' in d && d.range === 'all') {
-        useChatStore.getState().clearMessages(convId);
-        useDMStore.getState().updateConversation(convId, { lastMessage: null });
+        clearConversationHistory(convId);
         return;
       }
       if ('reason' in d && d.reason === 'expiry') {

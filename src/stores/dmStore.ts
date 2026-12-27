@@ -140,14 +140,22 @@ export const useDMStore = create<DMState>((set, get) => ({
   },
 
   upsertConversation(conversation) {
-    const current = get().conversations;
-    const filtered = current.filter(c => c.id !== conversation.id);
-    set({
-      conversations: get().preserveServerOrder
-        ? [conversation, ...filtered]
-        : sortByActivity([...filtered, conversation]),
-      mutationVersion: get().mutationVersion + 1,
-    });
+    const { conversations, preserveServerOrder, mutationVersion } = get();
+    let next: DMConversation[];
+    if (preserveServerOrder) {
+      // A single-row refresh carries no ordering information. Only insert new IDs.
+      const index = conversations.findIndex(c => c.id === conversation.id);
+      next = conversations.slice();
+      if (index === -1) {
+        next.unshift(conversation);
+      } else {
+        next[index] = conversation;
+      }
+    } else {
+      const others = conversations.filter(c => c.id !== conversation.id);
+      next = sortByActivity([...others, conversation]);
+    }
+    set({ conversations: next, mutationVersion: mutationVersion + 1 });
   },
 
   updateConversation(conversationId, updates) {

@@ -422,6 +422,66 @@ describe('realtimeBridge', () => {
     expect(useDMStore.getState().conversations).toHaveLength(0);
   });
 
+  it.each([
+    ['dm_conversation_cleared', { cleared_at: '2026-01-02T00:00:00.000Z' }],
+    ['dm_purged', { range: 'all', deleted_count: 1, purged_by: 'self' }],
+  ] as const)('removes a deferred preview after %s', async (type, data) => {
+    const api = mockApi();
+    const current = await api.getDmConversation('conv-1');
+    const fake = createFakeWs();
+    const detach = attachRealtimeBridge(fake.ws, api);
+    useDMStore
+      .getState()
+      .setConversations([{ ...current, lastMessageDeferred: true }], {
+        preserveServerOrder: true,
+      });
+
+    fake.emit(type, { ...data, conversation_id: current.id });
+
+    expect(useDMStore.getState().conversations[0]).toMatchObject({
+      lastMessage: null,
+      lastMessageDeferred: false,
+    });
+    detach();
+  });
+
+  it.each([
+    ['dm_message_update', true],
+    ['dm_message_delete', true],
+    ['dm_message_update', false],
+  ] as const)('refreshes %s with server ordering %s', async (type, ordered) => {
+    const api = mockApi();
+    const current = await api.getDmConversation('conv-1');
+    jest.mocked(api.getDmConversation).mockClear();
+    const first = {
+      ...current,
+      id: 'deferred-first',
+      createdAt: '2020-01-01T00:00:00.000Z',
+      lastMessageDeferred: true,
+    };
+    const stale = {
+      ...current,
+      name: 'Before refresh',
+      createdAt: '2019-01-01T00:00:00.000Z',
+    };
+    useDMStore
+      .getState()
+      .setConversations([first, stale], { preserveServerOrder: ordered });
+    const fake = createFakeWs();
+    const detach = attachRealtimeBridge(fake.ws, api);
+    const before = useDMStore.getState().mutationVersion;
+
+    fake.emit(type, { conversation_id: current.id, id: 'm-1' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    expect(api.getDmConversation).toHaveBeenCalledWith(current.id);
+    expect(useDMStore.getState().conversations).toEqual(
+      ordered ? [first, current] : [current, first],
+    );
+    expect(useDMStore.getState().mutationVersion).toBe(before + 1);
+    detach();
+  });
+
   it('retains presence snapshot arriving before friends hydrate and preserves newer messages on expiry purge', async () => {
     const api = mockApi();
     const fake = createFakeWs();
@@ -548,6 +608,10 @@ describe('realtimeBridge', () => {
         created_at: '2026-01-03T00:00:00.000Z',
       },
     });
+    expect(useDMStore.getState().conversations.map(c => c.id)).toEqual([
+      'conv-2',
+      'conv-1',
+    ]);
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(snapshot).toHaveBeenCalledTimes(2);
     expect(useDMStore.getState().conversations.map(c => c.id)).toEqual([

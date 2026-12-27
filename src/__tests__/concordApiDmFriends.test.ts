@@ -1,6 +1,7 @@
 import {
   ApiError,
   ConcordApi,
+  DmRefreshCancelled,
   type Fetch,
   parseDmConversation,
 } from '../core/ConcordApi';
@@ -652,4 +653,153 @@ describe('ConcordApi DM and Friends methods', () => {
       'Invalid reaction mutation response',
     );
   });
+});
+
+describe('bounded DM collection reads', () => {
+  function pages(count: number) {
+    return [
+      { status: 200, body: { features: { collectionPagesV1: true } } },
+      ...Array.from({ length: count }, (_, i) => ({
+        status: 200,
+        body: {
+          conversations: [rawConv({ id: String(i + 1) })],
+          next_cursor: i + 1 < count ? 'page-' + (i + 2) : null,
+        },
+      })),
+    ];
+  }
+
+  it.each(['empty', 'html'])(
+    'uses legacy DMs for an %s capability 404 without parsing it',
+    async kind => {
+      const json = jest.fn().mockRejectedValue(new SyntaxError(kind));
+      const fetchImpl = jest
+        .fn()
+        .mockResolvedValueOnce({ status: 404, ok: false, json })
+        .mockResolvedValueOnce(
+          makeResponse({ status: 200, body: { conversations: [rawConv()] } }),
+        );
+      const api = new ConcordApi(ORIGIN, MACHINE_ID, fetchImpl);
+      const result = await api.listDmConversationSnapshot();
+      expect(result.serverOrdered).toBe(false);
+      expect(result.conversations).toHaveLength(1);
+      expect(fetchImpl.mock.calls[1][0]).toBe(BASE + '/dm/conversations');
+      expect(json).not.toHaveBeenCalled();
+    },
+  );
+
+  it('finishes on the last automatic page without prompting', async () => {
+    const { api } = makeApi(pages(4));
+    const show = jest.fn();
+    api.setDmPagePrompt(show);
+    await expect(api.listDmConversations()).resolves.toHaveLength(4);
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it('requires explicit continuation at each burst, sharing one staged walk and its cursor', async () => {
+    const { api, calls } = makeApi(pages(9));
+    const show = jest.fn();
+    api.setDmPagePrompt(show);
+    const pending = api.listDmConversations();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(calls).toHaveLength(5);
+    const shared = api.listDmConversationSnapshot();
+    show.mock.calls[0][0].answer(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(show.mock.calls[1][0]).toBeNull();
+    expect(calls).toHaveLength(9);
+    expect(calls[5].url).toBe(BASE + '/dm/conversations?page=v1&cursor=page-5');
+    show.mock.calls[0][0].answer(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(calls).toHaveLength(9);
+    show.mock.calls[2][0].answer(true);
+    const rows = await pending;
+    expect(rows.map(row => row.id)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+      '5',
+      '6',
+      '7',
+      '8',
+      '9',
+    ]);
+    expect((await shared).conversations).toBe(rows);
+    expect(calls).toHaveLength(10);
+    expect(show).toHaveBeenLastCalledWith(null);
+  });
+
+  it('does not use an invalid continuation restart to reset the automatic budget', async () => {
+    const [probe, first] = pages(2);
+    const { api, calls } = makeApi([
+      probe,
+      first,
+      { status: 400, body: { code: 'invalid_page' } },
+      ...pages(3).slice(1),
+    ]);
+    const show = jest.fn();
+    api.setDmPagePrompt(show);
+    const pending = api.listDmConversations();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(calls).toHaveLength(5);
+    show.mock.calls[0][0].answer(true);
+    await expect(pending).resolves.toHaveLength(3);
+    expect(calls).toHaveLength(6);
+  });
+
+  it.each(['cancel', 'abort', 'detach', 'reconnect', 'login'])(
+    'settles a paused refresh on %s and ignores a stale answer',
+    async reason => {
+      const { api, calls } = makeApi([...pages(5).slice(0, 5), LOGIN_OK]);
+      const abort = new AbortController();
+      const show = jest.fn();
+      const detach = api.setDmPagePrompt(show);
+      const pending = api.listDmConversations(abort.signal);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const prompt = show.mock.calls[0][0];
+      if (reason === 'cancel') prompt.answer(false);
+      if (reason === 'abort') abort.abort();
+      if (reason === 'detach') detach();
+      if (reason === 'reconnect') api.invalidateCollectionCapabilities();
+      if (reason === 'login')
+        await api.login('alice@example.test', 'password123');
+      await expect(pending).rejects.toThrow(
+        reason === 'reconnect' || reason === 'login'
+          ? /scope changed/
+          : DmRefreshCancelled,
+      );
+      prompt.answer(true);
+      expect(
+        calls.filter(call => call.url.includes('/dm/conversations')),
+      ).toHaveLength(4);
+    },
+  );
+
+  it('fails closed if no messages tab is present to authorize another burst', async () => {
+    const { api, calls } = makeApi(pages(5));
+    await expect(api.listDmConversations()).rejects.toThrow(DmRefreshCancelled);
+    expect(calls).toHaveLength(5);
+  });
+
+  it.each([
+    { conversations: [], next_cursor: 'advancing-without-a-row' },
+    {
+      conversations: Array.from({ length: 101 }, (_, i) => ({ id: String(i) })),
+      next_cursor: null,
+    },
+    {
+      conversations: [{ id: 'one', name: '🍨'.repeat(65536) }],
+      next_cursor: null,
+    },
+  ])(
+    'refuses an oversized or non-progressing page before staging it ($#)',
+    async body => {
+      const { api, calls } = makeApi([pages(1)[0], { status: 200, body }]);
+      await expect(api.listDmConversations()).rejects.toThrow(
+        'Invalid DM conversations page',
+      );
+      expect(calls).toHaveLength(2);
+    },
+  );
 });
