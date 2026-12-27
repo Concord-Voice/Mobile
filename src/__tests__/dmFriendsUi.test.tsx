@@ -2,12 +2,14 @@ import type { ReactElement } from 'react';
 import { AccessibilityInfo, Alert, Modal } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import ReactTestRenderer from 'react-test-renderer';
+import type { KeyHandle } from '../ConcordCrypto';
 import type { ConcordApi } from '../core/ConcordApi';
 import { e2eeService } from '../e2ee/e2eeService';
 import { dmPreviewCache } from '../services/dmPreviewCache';
 import * as dmService from '../services/dmService';
 import * as friendService from '../services/friendService';
 import { useSession } from '../state/session';
+import type { ChatLine } from '../state/conversation';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
 import { useFriendStore } from '../stores/friendStore';
 import { useSecurityStore } from '../stores/securityStore';
@@ -471,6 +473,155 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     await pressByLabel(tree, 'Block alice');
     expect(api.blockUser).toHaveBeenCalledWith(ALICE_ID);
   });
+
+  it('keeps deferred conversations in server order and opens them without preloading history', async () => {
+    const deferred = makeGroup({
+      lastMessageDeferred: true,
+      createdAt: '2024-01-01T00:00:00Z',
+    });
+    const api = makeApi();
+    api.listDmConversationSnapshot = jest.fn().mockResolvedValue({
+      conversations: [deferred, makeConv()],
+      serverOrdered: true,
+    });
+    const preview = jest.spyOn(dmPreviewCache, 'request');
+    useSession.setState({ stage: { kind: 'signed_in', userId: SELF_ID }, api });
+    const onOpen = jest.fn();
+
+    const tree = await renderNode(<MessagesTab onOpenConversation={onOpen} />);
+    const text = allText(tree);
+    expect(text).toMatch(
+      /Core Team.*Open to view latest message.*Alice.*No messages yet/,
+    );
+    expect(preview).not.toHaveBeenCalled();
+    await pressByText(tree, 'Core Team');
+    expect(onOpen).toHaveBeenCalledWith(deferred);
+  });
+
+  async function renderReactionChat(legacy = false) {
+    const api = makeApi();
+    api.getMessageReactionUsers = jest.fn().mockResolvedValue({
+      users: [{ user_id: ALICE_ID, username: 'alice', display_name: 'Alice' }],
+      nextCursor: null,
+    });
+    useSession.setState({
+      stage: { kind: 'signed_in', userId: SELF_ID },
+      identity: 'fixture' as KeyHandle,
+      api,
+    });
+    const lines: ChatLine[] = [
+      {
+        id: 'message-1',
+        userId: SELF_ID,
+        sender: 'Me',
+        text: 'A message',
+        reactions: [
+          { emoji: '👍', count: 2, me: true },
+          {
+            emoji: 'custom:123',
+            custom_emoji: { name: 'wave' },
+            count: 1,
+            me: false,
+          },
+        ],
+      },
+    ];
+    if (legacy) delete lines[0].reactions;
+    const conversation = {
+      lines,
+      dropped: false,
+      onChange: null as (() => void) | null,
+      start: jest.fn().mockResolvedValue(undefined),
+      send: jest.fn(),
+      close: jest.fn(),
+      openAttachment: jest.fn(),
+      toggleReaction: jest.fn().mockResolvedValue(undefined),
+    };
+    const tree = await renderNode(
+      <SafeAreaProvider>
+        <Chat
+          dm={{ id: CONV_ID, title: 'Chat', unreadCount: 0, lastActivity: '' }}
+          onBack={jest.fn()}
+          open={() => conversation}
+        />
+      </SafeAreaProvider>,
+    );
+    return { tree, api, conversation };
+  }
+
+  it('hides controls and never fetches people or toggles for legacy lines', async () => {
+    const { tree, api, conversation } = await renderReactionChat(true);
+    expect(allText(tree)).toContain('A message');
+    expect(allText(tree)).not.toContain('View reactions');
+    expect(allText(tree)).not.toContain(':wave:');
+    expect(api.getMessageReactionUsers).not.toHaveBeenCalled();
+    expect(conversation.toggleReaction).not.toHaveBeenCalled();
+  });
+
+  it('keeps chip toggles separate from opening and selecting in the reaction sheet', async () => {
+    const { tree, api, conversation } = await renderReactionChat();
+    expect(allText(tree)).toContain(':wave: 1');
+    expect(allText(tree)).not.toContain('Alice');
+    await pressByLabel(tree, '👍, 2 reactions, you reacted');
+    expect(conversation.toggleReaction).toHaveBeenCalledWith('message-1', '👍');
+    await pressByLabel(tree, 'View reactions');
+    expect(allText(tree)).toContain('Select an emoji to see who reacted');
+    expect(api.getMessageReactionUsers).not.toHaveBeenCalled();
+    await pressByLabel(tree, ':wave:, 1 reactions');
+    expect(api.getMessageReactionUsers).toHaveBeenCalledWith(
+      'message-1',
+      'custom:123',
+      undefined,
+      expect.objectContaining({ aborted: false }),
+    );
+    expect(allText(tree)).toContain('Alice');
+    expect(conversation.toggleReaction).toHaveBeenCalledTimes(1);
+    await pressByLabel(tree, 'Close reactions');
+    expect(allText(tree)).not.toContain('Alice');
+  });
+
+  it('surfaces a refused toggle once and allows another symbol', async () => {
+    const { tree, conversation } = await renderReactionChat();
+    conversation.toggleReaction.mockRejectedValueOnce(
+      new Error('untrusted detail'),
+    );
+    await pressByLabel(tree, 'wave, 1 reactions');
+    expect(allText(tree)).toContain('Could not reach the server');
+    expect(allText(tree)).not.toContain('untrusted detail');
+    expect(conversation.toggleReaction).toHaveBeenCalledTimes(1);
+    await pressByLabel(tree, '👍, 2 reactions, you reacted');
+    expect(allText(tree)).not.toContain('Could not reach the server');
+    expect(conversation.toggleReaction).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['locking', 'message deletion', 'last reaction removal'])(
+    'dismisses the sheet and cancels a people read on %s',
+    async reason => {
+      const { tree, api, conversation } = await renderReactionChat();
+      const read = jest.mocked(api.getMessageReactionUsers);
+      read.mockImplementation(() => new Promise(() => {}));
+      await pressByLabel(tree, 'View reactions');
+      await pressByLabel(tree, ':wave:, 1 reactions');
+      const signal = read.mock.calls[0][3];
+      expect(signal?.aborted).toBe(false);
+      await ReactTestRenderer.act(async () => {
+        if (reason === 'locking') useSecurityStore.setState({ locked: true });
+        else {
+          conversation.lines =
+            reason === 'message deletion'
+              ? []
+              : [{ ...conversation.lines[0], reactions: [] }];
+          conversation.onChange?.();
+        }
+      });
+      expect(signal?.aborted).toBe(true);
+      expect(tree.root.findAllByType(Modal)).toHaveLength(0);
+      await ReactTestRenderer.act(async () => {
+        useSecurityStore.setState({ locked: false });
+      });
+      expect(tree.root.findAllByType(Modal)).toHaveLength(0);
+    },
+  );
 
   it('Chat renders Group info button only when conversation is a group', async () => {
     const onOpenGroupInfo = jest.fn();

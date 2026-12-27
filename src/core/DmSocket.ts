@@ -145,49 +145,37 @@ function dmMessage(frame: Frame): DmMessage | undefined {
   };
 }
 
-function socketCustomEmoji(value: unknown): CustomEmojiReaction | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value))
-    return undefined;
-  const custom = value as Record<string, unknown>;
-  if (custom.id !== undefined && typeof custom.id !== 'string')
-    return undefined;
-  if (custom.name !== undefined && typeof custom.name !== 'string')
-    return undefined;
-  if (custom.is_animated !== undefined && typeof custom.is_animated !== 'boolean')
-    return undefined;
-  return custom as CustomEmojiReaction;
-}
-
 function dmReaction(frame: Frame): DmReactionEvent | undefined {
-  const parsed =
+  if (
+    frame.type !== 'message_reaction_added' &&
+    frame.type !== 'message_reaction_removed'
+  )
+    return undefined;
+  const schema =
     frame.type === 'message_reaction_added'
-      ? MessageReactionAddedSchema.safeParse(frame)
-      : frame.type === 'message_reaction_removed'
-        ? MessageReactionRemovedSchema.safeParse(frame)
-        : undefined;
-  if (!parsed?.success) return undefined;
+      ? MessageReactionAddedSchema
+      : MessageReactionRemovedSchema;
+  const parsed = schema.safeParse(frame);
+  if (!parsed.success) return undefined;
   const { data } = parsed.data;
   const conversationId = data.conversation_id ?? data.channel_id;
   if (!conversationId) return undefined;
+  const summary = data.reaction_summary;
   return {
     conversationId,
     messageId: data.message_id,
     emoji: data.emoji,
     userId: data.user_id,
     action: parsed.data.type === 'message_reaction_added' ? 'added' : 'removed',
-    reaction:
-      data.reaction_summary === undefined
-        ? undefined
-        : data.reaction_summary === null
-          ? null
-          : {
-              emoji: data.reaction_summary.emoji,
-              count: data.reaction_summary.count,
-              me: data.reaction_summary.me,
-              customEmoji: socketCustomEmoji(
-                data.reaction_summary.custom_emoji,
-              ),
-            },
+    // Omitted means unknown, null explicitly collapses the symbol.
+    reaction: summary
+      ? {
+          emoji: summary.emoji,
+          count: summary.count,
+          me: summary.me,
+          customEmoji: summary.custom_emoji,
+        }
+      : summary,
   };
 }
 
@@ -197,10 +185,9 @@ function dmMessageDeleted(
   if (frame.type !== 'dm_message_delete') return undefined;
   const parsed = DMMessageDeleteSchema.safeParse(frame);
   if (!parsed.success) return undefined;
-  return {
-    conversationId: parsed.data.data.conversation_id,
-    messageId: parsed.data.data.id,
-  };
+  const { conversation_id, channel_id, id } = parsed.data.data;
+  if (channel_id && channel_id !== conversation_id) return undefined;
+  return { conversationId: conversation_id, messageId: id };
 }
 
 export class DmSocket {
@@ -253,12 +240,7 @@ export class DmSocket {
         );
         return;
       }
-      const message = dmMessage(frame);
-      if (message) this.onMessage?.(message);
-      const reaction = dmReaction(frame);
-      if (reaction) this.onReaction?.(reaction);
-      const deleted = dmMessageDeleted(frame);
-      if (deleted) this.onMessageDeleted?.(deleted);
+      this.dispatch(frame);
       if (!this.usable()) return;
       for (const waiter of this.waiters) {
         const value = waiter.accept(frame);
@@ -279,6 +261,15 @@ export class DmSocket {
       this.notifyDrop();
     };
     options.signal?.addEventListener('abort', this.abort);
+  }
+
+  private dispatch(frame: Frame): void {
+    const message = dmMessage(frame);
+    if (message) this.onMessage?.(message);
+    const reaction = dmReaction(frame);
+    if (reaction) this.onReaction?.(reaction);
+    const deleted = dmMessageDeleted(frame);
+    if (deleted) this.onMessageDeleted?.(deleted);
   }
 
   private notifyDrop(): void {

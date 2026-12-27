@@ -455,7 +455,10 @@ function parseCustomEmoji(value: unknown): CustomEmojiReaction | undefined {
     throw new Error('Invalid reaction custom emoji');
   if (custom.name !== undefined && typeof custom.name !== 'string')
     throw new Error('Invalid reaction custom emoji');
-  if (custom.is_animated !== undefined && typeof custom.is_animated !== 'boolean')
+  if (
+    custom.is_animated !== undefined &&
+    typeof custom.is_animated !== 'boolean'
+  )
     throw new Error('Invalid reaction custom emoji');
   return custom as CustomEmojiReaction;
 }
@@ -470,14 +473,13 @@ function parseReactionSummary(value: unknown): ReactionSummary {
   ) {
     throw new Error('Invalid reaction summary');
   }
-  const users =
-    summary.users === undefined
-      ? undefined
-      : Array.isArray(summary.users)
-        ? summary.users.map(parseReactionUser)
-        : (() => {
-            throw new Error('Invalid reaction users');
-          })();
+  let users: ReactionUser[] | undefined;
+  if (summary.users !== undefined) {
+    if (!Array.isArray(summary.users)) {
+      throw new TypeError('Invalid reaction users');
+    }
+    users = summary.users.map(parseReactionUser);
+  }
   return {
     emoji: text(summary.emoji),
     count: summary.count,
@@ -490,8 +492,130 @@ function parseReactionSummary(value: unknown): ReactionSummary {
 function parseReactionCursor(value: unknown): string | null {
   if (value === null) return null;
   const cursor = text(value);
-  if (!cursor || cursor.trim() !== cursor) throw new Error('Invalid reaction cursor');
+  if (cursor.trim() !== cursor) throw new TypeError('Invalid reaction cursor');
   return cursor;
+}
+
+function hasOwn(value: Record<string, unknown>, key: string): boolean {
+  return Reflect.apply(Object.prototype.hasOwnProperty, value, [key]);
+}
+
+function parseJson(
+  response: Response,
+  invalidMessage: string,
+): Promise<unknown> {
+  return response.json().catch((error: unknown) => {
+    if (error instanceof SyntaxError) {
+      throw new TypeError(invalidMessage);
+    }
+    throw error;
+  });
+}
+
+function parseCollectionCapabilities(value: unknown): CollectionCapabilities {
+  const result = record(value);
+  const rawFeatures = result.features;
+  if (
+    rawFeatures !== undefined &&
+    (typeof rawFeatures !== 'object' ||
+      rawFeatures === null ||
+      Array.isArray(rawFeatures))
+  ) {
+    throw new TypeError('Invalid collection capabilities response');
+  }
+  const features =
+    rawFeatures === undefined ? {} : (rawFeatures as Record<string, unknown>);
+  const flag = features.collectionPagesV1;
+  if (flag !== undefined && typeof flag !== 'boolean') {
+    throw new TypeError('Invalid collection capabilities response');
+  }
+  return { collectionPagesV1: flag === true };
+}
+
+function capabilityResponse(
+  response: Response,
+  parsed: unknown,
+): CollectionCapabilities {
+  if (response.status === 404) {
+    return { collectionPagesV1: false };
+  }
+  if (!response.ok) {
+    const body = parsed as { code?: unknown } | null;
+    throw new ApiError(
+      response.status,
+      typeof body?.code === 'string' ? body.code : undefined,
+    );
+  }
+  return parseCollectionCapabilities(parsed);
+}
+
+function attachAbortSignal(
+  signal: AbortSignal | undefined,
+  abort: AbortController,
+): () => void {
+  if (!signal) return () => {};
+  const onAbort = () => abort.abort();
+  if (signal.aborted) {
+    onAbort();
+  } else {
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+  return () => signal.removeEventListener('abort', onAbort);
+}
+
+class InvalidContinuationPageError extends Error {}
+
+type DmConversationPage = {
+  conversations: unknown[];
+  nextCursor: string | null;
+};
+
+function collectionRetryDelayMs(retryAfter: string | null): number {
+  const defaultDelayMs = 1_000;
+  if (retryAfter === null) return defaultDelayMs;
+  const numericDelay = Number(retryAfter);
+  if (Number.isFinite(numericDelay) && numericDelay >= 0) {
+    return Math.ceil(numericDelay * 1_000);
+  }
+  const parsedDate = Date.parse(retryAfter);
+  if (Number.isFinite(parsedDate)) {
+    return Math.max(0, parsedDate - Date.now());
+  }
+  return defaultDelayMs;
+}
+
+function collectionPageQuery(cursor: string | null): string {
+  return cursor === null
+    ? '?page=v1'
+    : `?page=v1&cursor=${encodeURIComponent(cursor)}`;
+}
+
+function parseOpaqueCursor(value: unknown, label: string): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'string' || !value || value.trim() !== value) {
+    throw new TypeError(`Invalid ${label} cursor`);
+  }
+  return value;
+}
+
+function parseDmConversationPage(
+  result: Record<string, unknown>,
+): DmConversationPage {
+  if (!Array.isArray(result.conversations) || !hasOwn(result, 'next_cursor')) {
+    throw new TypeError('Invalid DM conversations page');
+  }
+  return {
+    conversations: result.conversations,
+    nextCursor: parseOpaqueCursor(result.next_cursor, 'DM conversations'),
+  };
+}
+
+function isInvalidPage(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 400 &&
+    error.code === 'invalid_page'
+  );
 }
 
 export class ConcordApi {
@@ -773,12 +897,8 @@ export class ConcordApi {
     signal?: AbortSignal,
   ): Promise<CollectionCapabilities> {
     const abort = new AbortController();
+    const detachAbort = attachAbortSignal(signal, abort);
     const timer = setTimeout(() => abort.abort(), this.requestTimeoutMs);
-    const onCallerAbort = () => abort.abort();
-    if (signal) {
-      if (signal.aborted) abort.abort();
-      else signal.addEventListener('abort', onCallerAbort, { once: true });
-    }
     try {
       const response = await this.fetchImpl(
         `${this.base}/server/capabilities`,
@@ -789,41 +909,11 @@ export class ConcordApi {
           signal: abort.signal,
         },
       );
-      if (response.status === 404) {
-        return { collectionPagesV1: false };
-      }
-      const parsed = await response.json().catch((error: unknown) => {
-        if (error instanceof SyntaxError) {
-          throw new Error('Invalid collection capabilities response');
-        }
-        throw error;
-      });
-      if (!response.ok) {
-        const body = parsed as { code?: unknown } | null;
-        throw new ApiError(
-          response.status,
-          typeof body?.code === 'string' ? body.code : undefined,
-        );
-      }
-      const result = record(parsed);
-      const rawFeatures = result.features;
-      if (
-        rawFeatures !== undefined &&
-        (typeof rawFeatures !== 'object' ||
-          rawFeatures === null ||
-          Array.isArray(rawFeatures))
-      ) {
-        throw new Error('Invalid collection capabilities response');
-      }
-      const features =
-        rawFeatures === undefined
-          ? {}
-          : (rawFeatures as Record<string, unknown>);
-      const flag = features.collectionPagesV1;
-      if (flag !== undefined && typeof flag !== 'boolean') {
-        throw new Error('Invalid collection capabilities response');
-      }
-      return { collectionPagesV1: flag === true };
+      const parsed = await parseJson(
+        response,
+        'Invalid collection capabilities response',
+      );
+      return capabilityResponse(response, parsed);
     } catch (error) {
       if (signal?.aborted) throw error;
       if (abort.signal.aborted) {
@@ -832,7 +922,7 @@ export class ConcordApi {
       throw error;
     } finally {
       clearTimeout(timer);
-      signal?.removeEventListener('abort', onCallerAbort);
+      detachAbort();
     }
   }
 
@@ -1422,13 +1512,22 @@ export class ConcordApi {
     if (typeof result.recovery_wrapped_private_key === 'string' && result.recovery_wrapped_private_key) { // pragma: allowlist secret — type check only
       verified.recoveryWrappedPrivateKey = result.recovery_wrapped_private_key;
     }
-    if (typeof result.recovery_key_salt === 'string' && result.recovery_key_salt) {
+    if (
+      typeof result.recovery_key_salt === 'string' &&
+      result.recovery_key_salt
+    ) {
       verified.recoveryKeySalt = result.recovery_key_salt;
     }
-    if (typeof result.recovery_wrapped_prefs_key === 'string' && result.recovery_wrapped_prefs_key) {
+    if (
+      typeof result.recovery_wrapped_prefs_key === 'string' &&
+      result.recovery_wrapped_prefs_key
+    ) {
       verified.recoveryWrappedPrefsKey = result.recovery_wrapped_prefs_key;
     }
-    if (typeof result.recovery_prefs_key_salt === 'string' && result.recovery_prefs_key_salt) {
+    if (
+      typeof result.recovery_prefs_key_salt === 'string' &&
+      result.recovery_prefs_key_salt
+    ) {
       verified.recoveryPrefsKeySalt = result.recovery_prefs_key_salt;
     }
     return verified;
@@ -1693,10 +1792,7 @@ export class ConcordApi {
       this._authGeneration,
       this.collectionRequestGeneration,
     );
-    if (
-      !Array.isArray(result.reactions) ||
-      !Object.prototype.hasOwnProperty.call(result, 'next_cursor')
-    ) {
+    if (!Array.isArray(result.reactions) || !hasOwn(result, 'next_cursor')) {
       throw new Error('Invalid reaction page');
     }
     return {
@@ -1722,10 +1818,7 @@ export class ConcordApi {
       this._authGeneration,
       this.collectionRequestGeneration,
     );
-    if (
-      !Array.isArray(result.users) ||
-      !Object.prototype.hasOwnProperty.call(result, 'next_cursor')
-    ) {
+    if (!Array.isArray(result.users) || !hasOwn(result, 'next_cursor')) {
       throw new Error('Invalid reaction users page');
     }
     return {
@@ -1902,18 +1995,8 @@ export class ConcordApi {
     retryAfter: string | null,
     signal: AbortSignal | undefined,
   ): Promise<void> {
-    const defaultDelayMs = 1_000;
-    const maxDelayMs = 60_000;
-    const numericDelay = retryAfter === null ? Number.NaN : Number(retryAfter);
-    const parsedDate =
-      retryAfter === null ? Number.NaN : Date.parse(retryAfter);
-    const delayMs =
-      Number.isFinite(numericDelay) && numericDelay >= 0
-        ? Math.ceil(numericDelay * 1_000)
-        : Number.isFinite(parsedDate)
-          ? Math.max(0, parsedDate - Date.now())
-          : defaultDelayMs;
-    if (delayMs > maxDelayMs) throw new Error('Please retry later.');
+    const delayMs = collectionRetryDelayMs(retryAfter);
+    if (delayMs > 60_000) throw new Error('Please retry later.');
     if (signal?.aborted) throw new Error('Collection request cancelled');
     if (delayMs === 0) return;
     await new Promise<void>((resolve, reject) => {
@@ -1926,10 +2009,6 @@ export class ConcordApi {
         signal?.removeEventListener('abort', onAbort);
         resolve();
       }, delayMs);
-      if (signal?.aborted) {
-        onAbort();
-        return;
-      }
       signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
@@ -1940,24 +2019,128 @@ export class ConcordApi {
     authGeneration: number,
     requestGeneration: number,
   ): Promise<Record<string, unknown>> {
-    const maxRetries = 1;
-    for (let attempt = 0; ; attempt += 1) {
+    for (let attempt = 0; attempt <= 1; attempt += 1) {
       try {
         const result = await this.call('GET', path, undefined, true, signal);
         this.assertCollectionScope(authGeneration, requestGeneration);
         return result;
       } catch (error) {
-        const retryable =
+        const canRetry =
           !(error instanceof ApiError) ||
           error.status === 429 ||
           error.status >= 500;
         this.assertCollectionScope(authGeneration, requestGeneration);
-        if (signal?.aborted || !retryable || attempt >= maxRetries) throw error;
+        if (signal?.aborted || !canRetry || attempt === 1) throw error;
         await this.waitForCollectionRetry(
           error instanceof ApiError ? error.retryAfter : null,
           signal,
         );
         this.assertCollectionScope(authGeneration, requestGeneration);
+      }
+    }
+    throw new Error('Collection page retry exhausted');
+  }
+
+  private async readLegacyDmConversationSnapshot(
+    signal: AbortSignal | undefined,
+    authGeneration: number,
+    requestGeneration: number,
+  ): Promise<DmConversationSnapshot> {
+    const result = await this.readCollectionPage(
+      '/dm/conversations',
+      signal,
+      authGeneration,
+      requestGeneration,
+    );
+    if (!Array.isArray(result.conversations)) {
+      throw new TypeError('Invalid DM conversations response');
+    }
+    return {
+      conversations: result.conversations.map(item =>
+        parseDmConversation(item, this.origin),
+      ),
+      serverOrdered: false,
+    };
+  }
+
+  private async readDmConversationPage(
+    cursor: string | null,
+    signal: AbortSignal | undefined,
+    authGeneration: number,
+    requestGeneration: number,
+  ): Promise<DmConversationPage> {
+    try {
+      const result = await this.readCollectionPage(
+        `/dm/conversations${collectionPageQuery(cursor)}`,
+        signal,
+        authGeneration,
+        requestGeneration,
+      );
+      return parseDmConversationPage(result);
+    } catch (error) {
+      if (cursor !== null && isInvalidPage(error)) {
+        throw new InvalidContinuationPageError();
+      }
+      throw error;
+    }
+  }
+
+  private async traverseDmConversationPages(
+    signal: AbortSignal | undefined,
+    authGeneration: number,
+    requestGeneration: number,
+  ): Promise<DmConversationSnapshot> {
+    const conversations: DMConversation[] = [];
+    const seenIds = new Set<string>();
+    const seenCursors = new Set<string>();
+    let cursor: string | null = null;
+    for (;;) {
+      const page = await this.readDmConversationPage(
+        cursor,
+        signal,
+        authGeneration,
+        requestGeneration,
+      );
+      for (const item of page.conversations) {
+        const conversation = parseDmConversation(item, this.origin);
+        if (seenIds.has(conversation.id)) {
+          throw new TypeError('Duplicate DM conversation in paged response');
+        }
+        seenIds.add(conversation.id);
+        conversations.push(conversation);
+      }
+      if (page.nextCursor === null) {
+        return { conversations, serverOrdered: true };
+      }
+      if (seenCursors.has(page.nextCursor)) {
+        throw new TypeError('Repeated DM conversations cursor');
+      }
+      seenCursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    }
+  }
+
+  private async readPagedDmConversationSnapshot(
+    signal: AbortSignal | undefined,
+    authGeneration: number,
+    requestGeneration: number,
+  ): Promise<DmConversationSnapshot> {
+    let restartedAfterInvalidPage = false;
+    for (;;) {
+      try {
+        return await this.traverseDmConversationPages(
+          signal,
+          authGeneration,
+          requestGeneration,
+        );
+      } catch (error) {
+        if (
+          restartedAfterInvalidPage ||
+          !(error instanceof InvalidContinuationPageError)
+        ) {
+          throw error;
+        }
+        restartedAfterInvalidPage = true;
       }
     }
   }
@@ -1969,96 +2152,18 @@ export class ConcordApi {
     const requestGeneration = this.collectionRequestGeneration;
     const capabilities = await this.getCollectionCapabilities(signal);
     this.assertCollectionScope(authGeneration, requestGeneration);
-    if (!capabilities.collectionPagesV1) {
-      const result = await this.readCollectionPage(
-        '/dm/conversations',
+    if (capabilities.collectionPagesV1) {
+      return this.readPagedDmConversationSnapshot(
         signal,
         authGeneration,
         requestGeneration,
       );
-      if (!Array.isArray(result.conversations)) {
-        throw new Error('Invalid DM conversations response');
-      }
-      return {
-        conversations: result.conversations.map(item =>
-          parseDmConversation(item, this.origin),
-        ),
-        serverOrdered: false,
-      };
     }
-
-    let restartedAfterInvalidPage = false;
-    for (;;) {
-      const conversations: DMConversation[] = [];
-      const seenIds = new Set<string>();
-      const seenCursors = new Set<string>();
-      let cursor: string | null = null;
-      let restartFromFirstPage = false;
-      for (;;) {
-        const query =
-          cursor === null
-            ? '?page=v1'
-            : `?page=v1&cursor=${encodeURIComponent(cursor)}`;
-        let result: Record<string, unknown>;
-        try {
-          result = await this.readCollectionPage(
-            `/dm/conversations${query}`,
-            signal,
-            authGeneration,
-            requestGeneration,
-          );
-        } catch (error) {
-          if (
-            cursor !== null &&
-            !restartedAfterInvalidPage &&
-            error instanceof ApiError &&
-            error.status === 400 &&
-            error.code === 'invalid_page'
-          ) {
-            restartedAfterInvalidPage = true;
-            restartFromFirstPage = true;
-            break;
-          }
-          throw error;
-        }
-        if (
-          !Array.isArray(result.conversations) ||
-          !Object.prototype.hasOwnProperty.call(result, 'next_cursor')
-        ) {
-          throw new Error('Invalid DM conversations page');
-        }
-        const nextCursor = result.next_cursor;
-        if (
-          nextCursor !== null &&
-          (typeof nextCursor !== 'string' ||
-            nextCursor.length === 0 ||
-            nextCursor.trim() !== nextCursor)
-        ) {
-          throw new Error('Invalid DM conversations cursor');
-        }
-        for (const item of result.conversations) {
-          const conversation = parseDmConversation(item, this.origin);
-          if (seenIds.has(conversation.id)) {
-            throw new Error('Duplicate DM conversation in paged response');
-          }
-          seenIds.add(conversation.id);
-          conversations.push(conversation);
-        }
-        if (nextCursor === null) {
-          return { conversations, serverOrdered: true };
-        }
-        if (seenCursors.has(nextCursor)) {
-          throw new Error('Repeated DM conversations cursor');
-        }
-        seenCursors.add(nextCursor);
-        cursor = nextCursor;
-      }
-      if (!restartFromFirstPage) {
-        throw new Error(
-          'DM conversation traversal stopped without a terminal page',
-        );
-      }
-    }
+    return this.readLegacyDmConversationSnapshot(
+      signal,
+      authGeneration,
+      requestGeneration,
+    );
   }
 
   /**

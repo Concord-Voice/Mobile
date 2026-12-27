@@ -197,7 +197,12 @@ export const useDMStore = create<DMState>((set, get) => ({
         preservedKeyVersion !== undefined
           ? { ...lastMessage, keyVersion: preservedKeyVersion }
           : { ...lastMessage };
-      return { ...conv, lastMessage: merged };
+      return {
+        ...conv,
+        lastMessage: merged,
+        lastActivity: merged.createdAt,
+        lastMessageDeferred: false,
+      };
     });
     if (changed) {
       set({

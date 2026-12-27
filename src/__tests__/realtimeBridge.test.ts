@@ -488,6 +488,75 @@ describe('realtimeBridge', () => {
     expect(api.getDmConversation).toHaveBeenCalledWith('conv-1');
   });
 
+  it('rechecks capabilities once before reconnect reads, but not on initial connection', async () => {
+    const api = mockApi();
+    const invalidate = jest.fn();
+    api.invalidateCollectionCapabilities = invalidate;
+    const fake = createFakeWs();
+    const detach = attachRealtimeBridge(fake.ws, api);
+    fake.emit('connection_ready', { client_id: 'c1', user_id: 'self' });
+    expect(invalidate).not.toHaveBeenCalled();
+    fake.emitState('disconnected');
+    fake.emit('connection_ready', { client_id: 'c2', user_id: 'self' });
+    fake.emit('connection_ready', { client_id: 'c2', user_id: 'self' });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(api.listDmConversations).mock.invocationCallOrder[0],
+    );
+    await new Promise<void>(resolve => setImmediate(resolve));
+    detach();
+  });
+
+  it('coalesces negotiated live activity and recovers after a failed refresh', async () => {
+    const api = mockApi();
+    const current = await api.getDmConversation('conv-1');
+    const snapshot = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValue({
+        conversations: [{ ...current, unreadCount: 4 }],
+        serverOrdered: true,
+      });
+    api.listDmConversationSnapshot = snapshot;
+    const fake = createFakeWs();
+    const detach = attachRealtimeBridge(fake.ws, api);
+    useDMStore
+      .getState()
+      .setConversations(
+        [{ ...current, lastMessageDeferred: true, lastActivity: current.createdAt }],
+        { preserveServerOrder: true },
+      );
+    fake.emit('dm_message', {
+      conversation_id: 'conv-1',
+      user_id: 'u-2',
+      content: 'fixture',
+      created_at: '2026-01-02T00:00:00.000Z',
+    });
+    fake.emit('dm_unread_notify', { conversation_id: 'conv-1' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(useDMStore.getState().conversations[0]).toMatchObject({
+      lastMessageDeferred: false,
+      lastActivity: '2026-01-02T00:00:00.000Z',
+      unreadCount: 2,
+    });
+    fake.emit('dm_conversation_created', {
+      conversation: {
+        id: 'conv-2',
+        is_group: true,
+        participants: [],
+        created_at: '2026-01-03T00:00:00.000Z',
+      },
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    expect(useDMStore.getState().conversations.map(c => c.id)).toEqual([
+      'conv-1',
+    ]);
+    expect(useDMStore.getState().conversations[0].unreadCount).toBe(4);
+    detach();
+  });
+
   it('reconciles conversations and friends on connection_ready after disconnect', () => {
     const api = mockApi();
     const fake = createFakeWs();

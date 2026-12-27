@@ -7,7 +7,12 @@ import {
   releaseKey,
   unwrapChannelKey,
 } from '../ConcordCrypto';
-import type { Attachment, ConcordApi, DmEncrypted } from '../core/ConcordApi';
+import {
+  ApiError,
+  type Attachment,
+  type ConcordApi,
+  type DmEncrypted,
+} from '../core/ConcordApi';
 import {
   DmSocket,
   type DmMessage,
@@ -148,6 +153,7 @@ export class Conversation {
   private readonly opening = new AbortController();
   /** Live messages decrypt one at a time, so a slow key lookup cannot reorder them. */
   private live: Promise<void> = Promise.resolve();
+  private reactionsEnabled = false;
   /** Latest socket update per message/symbol, retained until history includes it. */
   private readonly pendingReactions = new Map<string, DmReactionEvent>();
   /** A deletion received before history must win over that later history response. */
@@ -181,7 +187,6 @@ export class Conversation {
         event.userId === this.me
           ? event.action === 'added'
           : (existing?.me ?? false),
-      users: existing?.users ?? [],
       custom_emoji: event.reaction.customEmoji,
     };
     const index = reactions.findIndex(
@@ -210,6 +215,10 @@ export class Conversation {
       this.reactionKey(event.messageId, event.emoji),
       event,
     );
+    if (event.reaction === undefined) {
+      this.refreshMissingSummary(event.messageId);
+      return;
+    }
     let changed = false;
     this.lines = this.lines.map(line => {
       if (line.id !== event.messageId) return line;
@@ -237,20 +246,34 @@ export class Conversation {
     }
   }
 
+  private refreshPendingSummaries(messageId?: string): void {
+    for (const event of this.pendingReactions.values()) {
+      if (
+        event.reaction === undefined &&
+        (!messageId || messageId === event.messageId)
+      )
+        this.refreshMissingSummary(event.messageId);
+    }
+  }
+
+  private refreshMissingSummary(messageId: string): void {
+    // An event may precede the initial history page or a live decryption.
+    // Only issue a read for a visible message, coalescing concurrent misses.
+    this.reconcileReactions(messageId).catch(() => {});
+  }
+
   private reconcileReactions(messageId: string): Promise<void> {
     const current = this.reactionReconciliations.get(messageId);
     if (current) return current;
+    const expected = this.lines.find(line => line.id === messageId);
+    if (!this.isCurrent() || !expected) return Promise.resolve();
     const work = this.api
-      .getMessageReactionPage(messageId)
+      .getMessageReactionPage(messageId, undefined, this.opening.signal)
       .then(page => {
-        if (
-          !this.isCurrent() ||
-          this.deletedMessageIds.has(messageId) ||
-          !this.lines.some(line => line.id === messageId)
-        )
-          return;
+        // Deletion or a newer absolute update replaces the captured line.
+        if (!this.isCurrent() || !this.lines.includes(expected)) return;
         this.lines = this.lines.map(line =>
-          line.id === messageId
+          line === expected
             ? {
                 ...line,
                 reactions: page.reactions,
@@ -260,26 +283,34 @@ export class Conversation {
         );
         this.onChange?.();
       })
-      .finally(() => {
-        if (this.reactionReconciliations.get(messageId) === work)
-          this.reactionReconciliations.delete(messageId);
-      });
+      .finally(() => this.reactionReconciliations.delete(messageId));
     this.reactionReconciliations.set(messageId, work);
     return work;
   }
 
   /** Toggles one existing symbol once; ambiguous writes reconcile with a read. */
   async toggleReaction(messageId: string, emoji: string): Promise<void> {
-    if (!this.isCurrent() || this.deletedMessageIds.has(messageId))
+    if (
+      !this.isCurrent() ||
+      !this.reactionsEnabled ||
+      this.deletedMessageIds.has(messageId)
+    )
       throw new Error('Conversation closed');
     const key = this.reactionKey(messageId, emoji);
     const pending = this.reactionMutations.get(key);
     if (pending) return pending;
+    const before = this.pendingReactions.get(key);
     const work = this.api
       .toggleMessageReaction(messageId, emoji)
-      .then(result => {
-        if (!this.isCurrent() || this.deletedMessageIds.has(messageId)) return;
-        if (result.reaction) {
+      .then(
+        result => {
+          if (!this.isCurrent() || this.deletedMessageIds.has(messageId))
+            return;
+          if (
+            result.reaction?.emoji !== emoji ||
+            this.pendingReactions.get(key) !== before
+          )
+            return this.reconcileReactions(messageId);
           this.receiveReaction({
             conversationId: this.id,
             messageId,
@@ -287,26 +318,26 @@ export class Conversation {
             userId: this.me,
             action: result.action,
             reaction: {
-              emoji: result.reaction.emoji,
+              emoji,
               count: result.reaction.count,
               me: result.reaction.me,
               customEmoji: result.reaction.custom_emoji,
             },
           });
-          return;
-        }
-        return this.reconcileReactions(messageId);
-      })
-      .catch(async error => {
-        // A response lost after the server applied the write is ambiguous. Read
-        // once before a later intentional tap, never retry the mutation itself.
-        await this.reconcileReactions(messageId).catch(() => {});
-        throw error;
-      })
-      .finally(() => {
-        if (this.reactionMutations.get(key) === work)
-          this.reactionMutations.delete(key);
-      });
+        },
+        async error => {
+          // Only ambiguous writes require a read. A failed read must not itself
+          // enter this error handler or cause a second attempt.
+          if (!(
+            error instanceof ApiError &&
+            error.status >= 400 &&
+            error.status < 500
+          ))
+            await this.reconcileReactions(messageId).catch(() => {});
+          throw error;
+        },
+      )
+      .finally(() => this.reactionMutations.delete(key));
     this.reactionMutations.set(key, work);
     return work;
   }
@@ -407,9 +438,10 @@ export class Conversation {
       text: '',
     };
     if (m.attachments?.length) base.attachments = m.attachments;
-    if (m.reactions?.length) base.reactions = m.reactions;
-    if (m.reactionsNextCursor !== undefined)
+    if (this.reactionsEnabled) {
+      base.reactions = m.reactions;
       base.reactionsNextCursor = m.reactionsNextCursor;
+    }
     const open = async (version: number) =>
       unwrap(await decryptMessage(m.content, await this.keyFor(version)));
     try {
@@ -482,6 +514,7 @@ export class Conversation {
       return;
     this.lines = [...this.lines, this.applyPendingReactions(line)];
     this.onChange?.();
+    this.refreshPendingSummaries(line.id);
   }
 
   /**
@@ -508,7 +541,13 @@ export class Conversation {
       this.dropped = true;
       this.onChange?.();
     };
-    socket.onReaction = event => this.receiveReaction(event);
+    // Discovery is shared with dmHistory. Legacy servers may include an
+    // unnegotiated users array, which must never activate the chips or sheet.
+    const caps = await this.api.getCollectionCapabilities(this.opening.signal);
+    if (!this.isCurrent() || this.dropped) return;
+    this.reactionsEnabled = caps.collectionPagesV1;
+    if (this.reactionsEnabled)
+      socket.onReaction = event => this.receiveReaction(event);
     socket.onMessageDeleted = event => this.receiveDeletion(event);
     socket.onMessage = (m: DmMessage) => {
       if (!this.isCurrent() || m.conversationId !== this.id) return;
@@ -551,6 +590,7 @@ export class Conversation {
     const newer = this.lines.slice(split);
     this.lines = [...older, ...lines, ...newer];
     this.onChange?.();
+    this.refreshPendingSummaries();
     // Live messages still decrypting are newer than the page: decide after them.
     await this.live;
     if (!this.isCurrent()) return;

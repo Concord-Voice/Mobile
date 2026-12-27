@@ -47,6 +47,16 @@ function appendUnique<T>(
   return rows;
 }
 
+function recordContinuation(
+  seen: Set<string>,
+  cursor: string | null,
+  list: string,
+): void {
+  if (!cursor) return;
+  if (seen.has(cursor)) throw new Error(`${list} list did not advance.`);
+  seen.add(cursor);
+}
+
 function displayName(user: ReactionUser): string {
   return user.display_name || user.username;
 }
@@ -73,6 +83,8 @@ export function ReactionSheet({
   const symbolPages = useRef(new Set<string>());
   const messageId = message?.id ?? null;
 
+  // The initial set is replaced only on scope or live message changes.
+  // Reset the selection and any visible people together with that snapshot.
   useEffect(() => {
     userPages.current.clear();
     symbolPages.current.clear();
@@ -90,15 +102,6 @@ export function ReactionSheet({
       requestGeneration.current += 1;
     };
   }, [api, visible, message, messageId]);
-
-  // A live removal of the selected reaction leaves no stale people visible.
-  useEffect(() => {
-    if (!selectedEmoji || symbols.some(s => s.emoji === selectedEmoji)) return;
-    requestGeneration.current += 1;
-    setSelectedEmoji(null);
-    setUsers([]);
-    setUserCursor(null);
-  }, [selectedEmoji, symbols]);
 
   const loadUsers = useCallback(
     async (emoji: string, cursor?: string): Promise<void> => {
@@ -126,10 +129,7 @@ export function ReactionSheet({
           controller.signal,
         );
         if (generation !== requestGeneration.current) return;
-        if (page.nextCursor && userPages.current.has(page.nextCursor)) {
-          throw new Error('Reaction list did not advance.');
-        }
-        if (page.nextCursor) userPages.current.add(page.nextCursor);
+        recordContinuation(userPages.current, page.nextCursor, 'Reaction');
         setUsers(current =>
           cursor === undefined
             ? page.users
@@ -165,9 +165,7 @@ export function ReactionSheet({
       );
       if (generation !== requestGeneration.current) return;
       symbolPages.current.add(symbolCursor);
-      if (page.nextCursor && symbolPages.current.has(page.nextCursor)) {
-        throw new Error('Emoji list did not advance.');
-      }
+      recordContinuation(symbolPages.current, page.nextCursor, 'Emoji');
       setSymbols(current =>
         appendUnique(current, page.reactions, summary => summary.emoji),
       );

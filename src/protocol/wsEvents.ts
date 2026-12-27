@@ -119,16 +119,32 @@ const ReactionSummarySchema = z.object({
   // servers may still include the users array, which is intentionally optional.
   users: z.array(ReactionUserSchema).optional(),
   me: z.boolean(),
-  custom_emoji: z.unknown().optional(),
+  custom_emoji: z.object({
+    id: z.string().optional(),
+    name: z.string().optional(),
+    server_id: z.string().optional(),
+    url: z.string().optional(),
+    is_animated: z.boolean().optional(),
+  }).optional(),
 });
 
 /** DM-compatible reaction scope; channel_id is retained for old emitters. */
-const ReactionScopeSchema = z
+const ReactionEventDataSchema = z
   .object({
     channel_id: UUID.optional(),
     conversation_id: UUID.optional(),
+    message_id: UUID,
+    emoji: z.string().min(1),
+    user_id: UUID,
+    reaction_summary: ReactionSummarySchema.nullable().optional(),
   })
   .superRefine((value, ctx) => {
+    if (value.reaction_summary && value.reaction_summary.emoji !== value.emoji) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'reaction summary does not match its symbol',
+      });
+    }
     if (!value.channel_id && !value.conversation_id) {
       ctx.addIssue({
         code: 'custom',
@@ -632,14 +648,7 @@ export const MessageDeleteSchema = z.object({
  */
 export const MessageReactionAddedSchema = z.object({
   type: z.literal('message_reaction_added'),
-  data: ReactionScopeSchema.and(
-    z.object({
-      message_id: UUID,
-      emoji: z.string(),
-      user_id: UUID,
-      reaction_summary: ReactionSummarySchema.nullable().optional(),
-    }),
-  ),
+  data: ReactionEventDataSchema,
 });
 
 /**
@@ -649,14 +658,7 @@ export const MessageReactionAddedSchema = z.object({
  */
 export const MessageReactionRemovedSchema = z.object({
   type: z.literal('message_reaction_removed'),
-  data: ReactionScopeSchema.and(
-    z.object({
-      message_id: UUID,
-      emoji: z.string(),
-      user_id: UUID,
-      reaction_summary: ReactionSummarySchema.nullable().optional(),
-    }),
-  ),
+  data: ReactionEventDataSchema,
 });
 
 /**

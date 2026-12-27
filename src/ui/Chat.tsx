@@ -911,8 +911,15 @@ export function Chat({
   );
 
   const lines = conversation?.lines ?? [];
+  // Native modals sit above the app lock. Drop the selection and its pending
+  // reads on lock, just as when the message disappears.
+  const locked = useSecurityStore(s => s.locked);
   const reactionMessage =
-    lines.find(line => line.id === reactionMessageId) ?? null;
+    !reactionMessageId || locked
+      ? null
+      : (lines.find(
+          line => line.id === reactionMessageId && line.reactions?.length,
+        ) ?? null);
   // Animated attachments follow the GIF setting too.
   const hasGifs = lines.some(
     l => l.gifSlug || l.attachments?.some(a => a.fileType === 'animated'),
@@ -970,8 +977,7 @@ export function Chat({
     emoji: string,
   ): Promise<void> => {
     if (
-      !conversation ||
-      !conversation.toggleReaction ||
+      !conversation?.toggleReaction ||
       liveConversation.current !== conversation
     )
       return;

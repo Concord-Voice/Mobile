@@ -19,6 +19,7 @@ import {
   removeGroupMember,
   renameGroup,
   resetDmServiceState,
+  scheduleConversationHydration,
   updateMemberRole,
 } from '../services/dmService';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
@@ -101,6 +102,64 @@ describe('dmService', () => {
     resetDmServiceState();
     dmPreviewCache.clear();
     useDMStore.getState().reset();
+  });
+
+  it('coalesces activity per client and releases failed reads for retry', async () => {
+    const snapshot = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue({ conversations: [makeConv()], serverOrdered: true });
+    const api = mockApi({ listDmConversationSnapshot: snapshot });
+    const first = scheduleConversationHydration(api);
+    expect(scheduleConversationHydration(api)).toBe(first);
+    await expect(first).rejects.toThrow('offline');
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    await expect(scheduleConversationHydration(api)).resolves.toEqual([
+      makeConv(),
+    ]);
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    expect(useDMStore.getState().preserveServerOrder).toBe(true);
+  });
+
+  it('drops work queued before reset without clearing the next session queue', async () => {
+    const api = mockApi();
+    const old = scheduleConversationHydration(api);
+    resetDmServiceState();
+    const next = scheduleConversationHydration(api);
+    expect(next).not.toBe(old);
+    await expect(old).resolves.toEqual([]);
+    await expect(next).resolves.toEqual([makeConv()]);
+    expect(api.listDmConversations).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish a snapshot that arrives after logout', async () => {
+    let resolve!: (v: DMConversation[]) => void;
+    const api = mockApi({
+      listDmConversations: () =>
+        new Promise<DMConversation[]>(done => {
+          resolve = done;
+        }),
+    });
+    const pending = hydrateConversations(api);
+    resetDmServiceState();
+    resolve([makeConv()]);
+    await expect(pending).resolves.toEqual([]);
+    expect(useDMStore.getState().conversations).toEqual([]);
+  });
+
+  it('keeps newer live state after both attempts conflict with activity', async () => {
+    const store = useDMStore.getState();
+    store.setConversations([makeConv()]);
+    const snapshot = jest.fn(async () => {
+      store.incrementUnread('conv-1');
+      return { conversations: [makeConv()], serverOrdered: true };
+    });
+    const result = await hydrateConversations(
+      mockApi({ listDmConversationSnapshot: snapshot }),
+    );
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    expect(result[0].unreadCount).toBe(2);
+    expect(useDMStore.getState().preserveServerOrder).toBe(false);
   });
 
   it('preserves negotiated server order while retaining the legacy list fallback', async () => {

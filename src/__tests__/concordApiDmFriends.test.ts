@@ -484,4 +484,172 @@ describe('ConcordApi DM and Friends methods', () => {
     await expect(api.removeFriend('bad')).rejects.toThrow('Invalid user id');
     await expect(api.blockUser('bad')).rejects.toThrow('Invalid user id');
   });
+
+  it('keeps capability discovery credential-free after login and handles absence or malformed data', async () => {
+    const { api, calls } = makeApi([
+      LOGIN_OK,
+      { status: 404, body: { code: 'not_found' } },
+    ]);
+    await api.login('alice@example.test', 'password123');
+    await expect(api.getCollectionCapabilities()).resolves.toEqual({
+      collectionPagesV1: false,
+    });
+    expect(calls[1].headers.Authorization).toBeUndefined();
+    expect(calls[1].headers['X-Session-ID']).toBeUndefined();
+    expect(calls[1].headers['X-Machine-Id']).toBeUndefined();
+
+    const malformed = makeApi([{ status: 200, body: { features: [] } }]);
+    await expect(malformed.api.getCollectionCapabilities()).rejects.toThrow(
+      TypeError,
+    );
+
+    const throttled = makeApi([
+      { status: 429, body: { code: 'rate_limited' } },
+    ]);
+    await expect(
+      throttled.api.getCollectionCapabilities(),
+    ).rejects.toMatchObject({
+      status: 429,
+      code: 'rate_limited',
+    });
+  });
+
+  it('rejects stale collection results after a capability reset', async () => {
+    let resolvePage: ((response: Response) => void) | undefined;
+    let requestCount = 0;
+    const fetchImpl: Fetch = jest.fn(async () => {
+      requestCount += 1;
+      if (requestCount === 1) {
+        return makeResponse({
+          status: 200,
+          body: { features: { collectionPagesV1: false } },
+        });
+      }
+      return new Promise<Response>(resolve => {
+        resolvePage = resolve;
+      });
+    }) as unknown as Fetch;
+    const api = new ConcordApi(ORIGIN, MACHINE_ID, fetchImpl);
+    const pending = api.listDmConversationSnapshot();
+    await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
+    if (!resolvePage) throw new Error('DM request did not start');
+    api.invalidateCollectionCapabilities();
+    resolvePage(
+      makeResponse({ status: 200, body: { conversations: [rawConv()] } }),
+    );
+    await expect(pending).rejects.toThrow('DM conversation scope changed');
+  });
+
+  it('returns bounded reaction pages and validates reaction response shapes', async () => {
+    const { api, calls } = makeApi([
+      {
+        status: 200,
+        body: {
+          reactions: [
+            {
+              emoji: 'custom:one',
+              count: 2,
+              me: true,
+              custom_emoji: { id: 'one', name: 'one', is_animated: false },
+            },
+          ],
+          next_cursor: 'symbols+1',
+        },
+      },
+      {
+        status: 200,
+        body: {
+          action: 'added',
+          reaction: { emoji: '👍', count: 1, me: true },
+        },
+      },
+      { status: 200, body: { reactions: [], next_cursor: ' ' } },
+    ]);
+
+    await expect(api.getMessageReactionPage(REQ_ID)).resolves.toEqual({
+      reactions: [
+        {
+          emoji: 'custom:one',
+          count: 2,
+          me: true,
+          users: undefined,
+          custom_emoji: { id: 'one', name: 'one', is_animated: false },
+        },
+      ],
+      nextCursor: 'symbols+1',
+    });
+    await expect(api.toggleMessageReaction(REQ_ID, '👍')).resolves.toEqual({
+      action: 'added',
+      reaction: {
+        emoji: '👍',
+        count: 1,
+        me: true,
+        users: undefined,
+        custom_emoji: undefined,
+      },
+    });
+    await expect(api.getMessageReactionPage(REQ_ID)).rejects.toThrow(TypeError);
+    expect(calls.map(call => call.method)).toEqual(['GET', 'PUT', 'GET']);
+  });
+
+  it('uses Retry-After as a bounded collection cooldown', async () => {
+    const { api } = makeApi([
+      { status: 200, body: { features: { collectionPagesV1: false } } },
+      {
+        status: 429,
+        body: { code: 'rate_limited' },
+        headers: { 'retry-after': '61' },
+      },
+    ]);
+    await expect(api.listDmConversationSnapshot()).rejects.toThrow(
+      'Please retry later.',
+    );
+  });
+
+  it('propagates discovery cancellation and rejects malformed capability JSON', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const abortedFetch: Fetch = jest.fn(async () => {
+      throw new Error('aborted');
+    }) as unknown as Fetch;
+    const aborted = new ConcordApi(ORIGIN, MACHINE_ID, abortedFetch);
+    await expect(
+      aborted.getCollectionCapabilities(controller.signal),
+    ).rejects.toThrow('aborted');
+
+    const malformedFetch: Fetch = jest.fn(async () => {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => {
+          throw new SyntaxError('invalid JSON');
+        },
+      } as unknown as Response;
+    }) as unknown as Fetch;
+    const malformed = new ConcordApi(ORIGIN, MACHINE_ID, malformedFetch);
+    await expect(malformed.getCollectionCapabilities()).rejects.toThrow(
+      TypeError,
+    );
+  });
+
+  it('parses selected reaction people and rejects ambiguous mutations', async () => {
+    const { api } = makeApi([
+      {
+        status: 200,
+        body: {
+          users: [{ user_id: PEER_ID, username: 'bob', display_name: 'Bob' }],
+          next_cursor: null,
+        },
+      },
+      { status: 200, body: { action: 'unknown' } },
+    ]);
+    await expect(api.getMessageReactionUsers(REQ_ID, '👍')).resolves.toEqual({
+      users: [{ user_id: PEER_ID, username: 'bob', display_name: 'Bob' }],
+      nextCursor: null,
+    });
+    await expect(api.toggleMessageReaction(REQ_ID, '👍')).rejects.toThrow(
+      'Invalid reaction mutation response',
+    );
+  });
 });
