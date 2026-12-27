@@ -53,6 +53,7 @@ encrypted direct messages.
 
 ### Changed
 
+- **Encryption Keys:** If your account uses the older key format, sign in with your password. Mobile explains why it cannot upgrade the format and no longer offers an upgrade that the server refuses.
 - **App:** The app now runs on React Native 0.89.
 - **Legal:** The app is now licensed under the Concord Voice Source License 1.1, effective November 30, 2026, and the add-on permission ships beside `LICENSE`.
 
