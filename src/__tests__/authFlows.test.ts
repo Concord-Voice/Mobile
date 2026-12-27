@@ -394,22 +394,26 @@ describe('session store registration and recovery flows', () => {
         'https://chat.example.test/',
         ' alice@example.test ',
         ' alice ',
-        'super-secret-pw',
+        'Super-secret-pw1',
+        { ageConfirmed: true, termsAccepted: true, privacyAccepted: true },
       );
 
-    expect(cryptoMock.createIdentity).toHaveBeenCalledWith('super-secret-pw');
+    expect(cryptoMock.createIdentity).toHaveBeenCalledWith('Super-secret-pw1');
     expect(fakeApi.register).toHaveBeenCalledWith({
       email: 'alice@example.test',
       username: 'alice',
-      password: 'super-secret-pw',
+      password: 'Super-secret-pw1',
       publicKey: 'PUBKEY==',
       wrappedPrivateKey: 'WRAP==',
       keyDerivationSalt: 'SALT==',
+      ageConfirmed: true,
+      termsAccepted: true,
+      privacyAccepted: true,
     });
 
     const serializedDuringVerify = JSON.stringify(useSession.getState());
     expect(serializedDuringVerify).not.toContain(REG_HANDLE);
-    expect(serializedDuringVerify).not.toContain('super-secret-pw');
+    expect(serializedDuringVerify).not.toContain('Super-secret-pw1');
     expect(useSession.getState().stage).toEqual({
       kind: 'register_verify',
       pendingId: 'pend-1',
@@ -433,6 +437,26 @@ describe('session store registration and recovery flows', () => {
     expect(cryptoMock.saveSession).toHaveBeenCalled();
   });
 
+  it('refuses missing legal consent before generating native key material', async () => {
+    const fakeApi = makeFakeApi();
+    const useSession = createSessionStore(
+      () => fakeApi as unknown as ConcordApi,
+    );
+    useSession.setState({ stage: { kind: 'signed_out' } });
+
+    await useSession.getState().beginRegister(
+      'https://chat.example.test',
+      'a@b.c',
+      'alice',
+      'Ab1!abcdefgh',
+      { ageConfirmed: true, termsAccepted: false, privacyAccepted: false },
+    );
+
+    expect(cryptoMock.createIdentityWithPreferences).not.toHaveBeenCalled();
+    expect(fakeApi.register).not.toHaveBeenCalled();
+    expect(useSession.getState().stage).toEqual({ kind: 'signed_out' });
+  });
+
   it('releases pendingRegistrationHandle on register failure, cancel, pending_expired, signOut, and onExpired', async () => {
     const failRegApi = makeFakeApi({
       register: jest.fn(async () => {
@@ -446,7 +470,11 @@ describe('session store registration and recovery flows', () => {
 
     await useSession
       .getState()
-      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'password123');
+      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'Ab1!abcdefgh', {
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+      });
     expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);
     expect(useSession.getState().error).toBe(
       'An account with this email already exists.',
@@ -459,7 +487,11 @@ describe('session store registration and recovery flows', () => {
     store2.setState({ stage: { kind: 'signed_out' } });
     await store2
       .getState()
-      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'password123');
+      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'Ab1!abcdefgh', {
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+      });
     await store2.getState().cancelRegistration();
     expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);
     expect(store2.getState().stage).toEqual({ kind: 'signed_out' });
@@ -475,7 +507,11 @@ describe('session store registration and recovery flows', () => {
     store3.setState({ stage: { kind: 'signed_out' } });
     await store3
       .getState()
-      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'password123');
+      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'Ab1!abcdefgh', {
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+      });
     await store3.getState().verifyRegistration('123456');
     expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);
     expect(store3.getState().stage).toEqual({ kind: 'signed_out' });
@@ -487,7 +523,11 @@ describe('session store registration and recovery flows', () => {
     store4.setState({ stage: { kind: 'signed_out' } });
     await store4
       .getState()
-      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'password123');
+      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'Ab1!abcdefgh', {
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+      });
     await store4.getState().signOut();
     expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);
     expect(store4.getState().stage).toEqual({ kind: 'signed_out' });
@@ -499,7 +539,11 @@ describe('session store registration and recovery flows', () => {
     store5.setState({ stage: { kind: 'signed_out' } });
     await store5
       .getState()
-      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'password123');
+      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'Ab1!abcdefgh', {
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+      });
     api5.onExpired?.();
     await Promise.resolve();
     expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);

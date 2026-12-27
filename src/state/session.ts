@@ -1,5 +1,10 @@
 import { create } from 'zustand';
 import {
+  confirmed,
+  isRegistrationPasswordValid,
+  type RegistrationConsent,
+} from '../core/registration';
+import {
   clearAttachments,
   createIdentityWithPreferences,
   createSessionBindingKey,
@@ -86,6 +91,7 @@ export type SessionState = {
     email: string,
     username: string,
     password: string,
+    consent: RegistrationConsent,
   ): Promise<void>;
   verifyRegistration(code: string): Promise<void>;
   resendRegistrationCode(): Promise<void>;
@@ -693,8 +699,13 @@ export function createSessionStore(
           await finish(api, result.keys, password);
         }),
 
-      beginRegister: (server, email, username, password) => {
+      beginRegister: (server, email, username, password, consent) => {
         if (registeringInFlight) return Promise.resolve();
+        if (!confirmed(consent) || !isRegistrationPasswordValid(password)) {
+          return run(async () => {
+            throw new Error('Check the password and registration choices.');
+          });
+        }
         registeringInFlight = true;
         return run(async () => {
           try {
@@ -724,6 +735,7 @@ export function createSessionStore(
             let pendingId: string;
             try {
               pendingId = await api.register({
+                ...consent,
                 email: email.trim(),
                 username: username.trim(),
                 password,
