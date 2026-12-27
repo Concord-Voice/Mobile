@@ -206,6 +206,7 @@ export function persistNotice(code: string | null): string {
 const API_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   email_already_registered: 'An account with this email already exists.',
   username_taken: 'That username is already taken.',
+  registration_disabled: 'This server is not accepting new accounts.',
   registration_pending:
     'A verification code was already sent to this email. Check your inbox or try again shortly.',
   invalid_code: 'That code is not valid. Check it and try again.',

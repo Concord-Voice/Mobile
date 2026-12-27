@@ -709,6 +709,9 @@ describe('describeError', () => {
     expect(describeError(new ApiError(403, 'CLIENT_VERSION_TOO_OLD'))).toBe(
       'This version of the app is no longer supported. Update it to continue.',
     );
+    expect(describeError(new ApiError(403, 'registration_disabled'))).toBe(
+      'This server is not accepting new accounts.',
+    );
     expect(describeError(new ApiError(403, 'OTHER'))).toBe(
       'This server does not accept this app yet.',
     );
