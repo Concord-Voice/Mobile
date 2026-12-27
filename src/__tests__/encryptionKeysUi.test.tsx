@@ -241,6 +241,33 @@ describe('E2EE UI screens', () => {
     });
   });
 
+  it('keeps the recovery key visible until an in-flight save returns its result', async () => {
+    const pending = deferred<{ ok: boolean; status: number; stepUpRequired: boolean }>();
+    const putRecoveryKey = jest.fn(() => pending.promise);
+    useSession.setState({ api: recoveryApi(putRecoveryKey) as never });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
+    });
+    await generateAndConfirmRecoveryKey(renderer);
+    const cancel = findButtonByText(renderer.root, 'Cancel');
+    await act(async () => {
+      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
+      cancel.props.onPress();
+    });
+    expect(JSON.stringify(renderer.toJSON())).toContain('ABCDE-FGHIJ');
+    expect(findButtonByText(renderer.root, 'Cancel').props.disabled).toBe(true);
+    await act(async () => {
+      pending.resolve({ ok: true, status: 200, stepUpRequired: false });
+      await pending.promise;
+    });
+    expect(JSON.stringify(renderer.toJSON())).toContain('Recovery key saved to your account.');
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('ABCDE-FGHIJ');
+    await act(async () => {
+      renderer.unmount();
+    });
+  });
+
   it('discards a pending recovery key when Cancel is pressed', async () => {
     const putRecoveryKey = jest.fn();
     useSession.setState({ api: recoveryApi(putRecoveryKey) as never });

@@ -231,8 +231,16 @@ function RecoveryKeyForm({ api, identity, preferencesKeyHandle, cancel }: Recove
           <View style={styles.actionRow}>
             <Pressable
               accessibilityRole="button"
-              style={[styles.secondaryBtn, styles.flexOne, { borderColor: theme.border }]}
-              onPress={cancel}
+              disabled={working}
+              style={[
+                styles.secondaryBtn,
+                styles.flexOne,
+                { borderColor: theme.border },
+                working && styles.disabled,
+              ]}
+              onPress={() => {
+                if (!busy.current) cancel();
+              }}
             >
               <Text style={[bodyFontStyle(14, true), { color: theme.text }]}>
                 Cancel
