@@ -229,14 +229,15 @@ export class Conversation {
     const key = this.reactionKey(event.messageId, event.emoji);
     const selected =
       event.userId === this.me ? event.action === 'added' : undefined;
-    this.pendingReactions.set(key, {
+    const pending = {
       ...event,
       // An empty aggregate also clears our selection if a peer adds it again.
       selected:
         event.reaction === null || event.reaction?.count === 0
           ? false
           : (selected ?? this.pendingReactions.get(key)?.selected),
-    });
+    };
+    this.pendingReactions.set(key, pending);
     if (event.reaction === undefined) {
       this.refreshMissingSummary(event.messageId, [event.emoji]);
       return;
@@ -244,8 +245,13 @@ export class Conversation {
     let changed = false;
     this.lines = this.lines.map(line => {
       if (line.id !== event.messageId) return line;
-      const next = this.applyReactionToLine(line, event, selected);
       const read = this.reactionReconciliations.get(line.id);
+      // A peer can settle a pending count without changing our selection.
+      // Once the read settles, prefer the viewer state on the refreshed line.
+      const viewer = read?.targets.has(event.emoji)
+        ? pending.selected
+        : selected;
+      const next = this.applyReactionToLine(line, event, viewer);
       if (read?.line === line) {
         // Keep the newer count, but wait for the page to supply viewer state.
         if (next === line && event.reaction?.count) {

@@ -278,6 +278,43 @@ test('off-page peer counts stay behind the cursor until our selection is known',
   expect(conv.lines[0].reactionsNextCursor).toBe(page.nextCursor);
 });
 
+test.each(['added', 'removed'] as const)(
+  'preserves a pending self %s on a visible chip when a newer peer count arrives',
+  async action => {
+    const me = action === 'added';
+    const stale = { emoji: '👍', count: 2, me: !me };
+    const { api, conv, socket } = setup([
+      { ...row('m1', '1:hi'), reactions: [stale] },
+    ]);
+    api.getMessageReactionPage.mockResolvedValue({
+      reactions: [stale],
+      nextCursor: null,
+    });
+    await conv.start();
+    socket.onReaction?.(
+      reactionEvent({ userId: ME, action, reaction: undefined }),
+    );
+    socket.onReaction?.(
+      reactionEvent({ reaction: { emoji: '👍', count: 5, me: !me } }),
+    );
+    await flush();
+    expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+    expect(conv.lines[0].reactions).toEqual([{ emoji: '👍', count: 5, me }]);
+  },
+);
+
+test('a peer count after reconciliation keeps the refreshed viewer state', async () => {
+  const { api, conv, socket } = setup();
+  api.getMessageReactionPage.mockResolvedValue(page);
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ userId: ME, reaction: undefined }));
+  await flush();
+  socket.onReaction?.(reactionEvent());
+  expect(conv.lines[0].reactions).toEqual([
+    { emoji: '👍', count: 3, me: false },
+  ]);
+});
+
 test('an off-page peer count does not discard a pending viewer-specific summary', async () => {
   const { api, conv, socket } = setup([
     {
