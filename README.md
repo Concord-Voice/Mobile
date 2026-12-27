@@ -85,6 +85,10 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   `X-Concord-Client-Platform`; `client_version`, `client_platform` on the socket), for the
   server's minimum-version check. A refusal (`CLIENT_VERSION_TOO_OLD`) asks the user to
   update. A failed version lookup is retried on the next request.
+- Recovery Key (`src/ui/EncryptionKeysScreen.tsx`, `src/e2ee/recoveryKeyCeremony.ts`):
+  keep your original key if the server confirms that one already exists. If
+  Mobile cannot confirm a save, retry with the same key before you leave the
+  screen. Canceling or signing out clears the pending key from the screen.
 - DM conversations (`src/state/conversation.ts`, `src/ui/Chat.tsx`): opening a
   conversation subscribes to the DM socket before requesting the newest page. It fetches
   and unwraps each key epoch it uses (`GET /e2ee/keys/:id?version=N`) and decrypts each
@@ -143,10 +147,6 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   or a running share or save, holds. A file is reused only in the chat that opened it.
   Not yet: older pages, starting a new DM, starting a key rotation, edits, reactions and
   automatic reconnect.
-- Recovery Key (`src/ui/EncryptionKeysScreen.tsx`, `src/e2ee/recoveryKeyCeremony.ts`):
-  keep your original key if the server confirms that one already exists. If
-  Mobile cannot confirm a save, retry with the same key before you leave the
-  screen. Canceling or signing out clears the pending key from the screen.
 - Persisted sessions (`src/state/session.ts`): after sign-in, the unlocked identity key
   is stored behind Face ID / Touch ID, and the session record (server, machine id,
   refresh token, session id, user id) in a device-only Keychain item readable after
