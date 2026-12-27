@@ -33,6 +33,8 @@ The client bundles `Droidiga.otf` (display) and `SourceSans.otf` (body) in `andr
 
 ## Sign-in, registration, recovery, and local storage
 
+Registration checks the unchanged password against the server’s 12–128 UTF-8 byte limit and requires three of four ASCII character categories. The form collects the age confirmation and both policy choices separately. Changing the server clears the choices. The client uses the service’s published HTTPS policy links when available and identifies Concord Voice documents when it falls back to them. Existing accounts can still sign in with their original passwords.
+
 The user enters a server address, email address, and password. The client accepts HTTPS and permits HTTP only for local development hosts. It sends its machine identifier with requests. When available, it includes the app version and platform for the server's minimum-version check.
 
 The server can request an authenticator code, backup code, or emailed code. The app offers the methods the account supports. An account that requires a passkey cannot complete this screen.
