@@ -418,6 +418,45 @@ test('coalesces missing socket summaries and restores authoritative viewer state
   expect(conv.lines[1].reactions).toBeUndefined();
 });
 
+test('a newer absolute event preserves its own symbol while another missing summary reconciles', async () => {
+  const { api, conv, socket } = setup();
+  api.getMessageReactionPage.mockResolvedValue({
+    ...page,
+    reactions: [...page.reactions, { emoji: '🐶', count: 1, me: false }],
+  });
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(
+    reactionEvent({
+      emoji: '🐶',
+      userId: ME,
+      reaction: { emoji: '🐶', count: 5, me: false },
+    }),
+  );
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0]).toMatchObject({
+    reactions: [...page.reactions, { emoji: '🐶', count: 5, me: true }],
+    reactionsNextCursor: page.nextCursor,
+  });
+});
+
+test('a newer removal of an unseen symbol prevents the outstanding page from resurrecting it', async () => {
+  const { api, conv, socket } = setup();
+  api.getMessageReactionPage.mockResolvedValue({
+    ...page,
+    reactions: [...page.reactions, { emoji: '🐶', count: 1, me: false }],
+  });
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(
+    reactionEvent({ emoji: '🐶', action: 'removed', reaction: null }),
+  );
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0].reactions).toEqual(page.reactions);
+});
+
 test('coalesces a burst of misses during a read into one follow-up without publishing the stale page', async () => {
   const { api, conv, socket, changes } = setup();
   let finish!: (p: typeof page) => void;

@@ -12,6 +12,7 @@ import {
   type Attachment,
   type ConcordApi,
   type DmEncrypted,
+  type ReactionPage,
 } from '../core/ConcordApi';
 import {
   DmSocket,
@@ -40,7 +41,13 @@ export type ChatLine = {
   reactionsNextCursor?: string | null;
 };
 
-type ReactionRead = { work: Promise<void>; followUp?: ChatLine };
+type ReactionRead = {
+  work: Promise<void>;
+  line: ChatLine;
+  targets: Set<string>;
+  changed: Set<string>;
+  followUp?: boolean;
+};
 
 const UNREADABLE = 'This message could not be decrypted.';
 const NO_KEY =
@@ -226,13 +233,21 @@ export class Conversation {
           : (selected ?? this.pendingReactions.get(key)?.selected),
     });
     if (event.reaction === undefined) {
-      this.refreshMissingSummary(event.messageId);
+      this.refreshMissingSummary(event.messageId, [event.emoji]);
       return;
     }
     let changed = false;
     this.lines = this.lines.map(line => {
       if (line.id !== event.messageId) return line;
       const next = this.applyReactionToLine(line, event, selected);
+      const read = this.reactionReconciliations.get(line.id);
+      if (read?.line === line) {
+        // This absolute update supersedes only its own symbol. Track removals
+        // even when the symbol was absent locally and the line did not change.
+        read.line = next;
+        read.targets.delete(event.emoji);
+        read.changed.add(event.emoji);
+      }
       changed ||= next !== line;
       return next;
     });
@@ -257,59 +272,80 @@ export class Conversation {
   }
 
   private refreshPendingSummaries(messageId?: string): void {
-    const messages = new Set<string>();
+    const messages = new Map<string, string[]>();
     for (const event of this.pendingReactions.values()) {
       if (
-        event.reaction === undefined &&
-        (!messageId || messageId === event.messageId)
+        event.reaction !== undefined ||
+        (messageId && messageId !== event.messageId)
       )
-        messages.add(event.messageId);
+        continue;
+      const symbols = messages.get(event.messageId) ?? [];
+      symbols.push(event.emoji);
+      messages.set(event.messageId, symbols);
     }
-    for (const id of messages) this.refreshMissingSummary(id);
+    for (const [id, symbols] of messages)
+      this.refreshMissingSummary(id, symbols);
   }
 
-  private refreshMissingSummary(messageId: string): void {
+  private refreshMissingSummary(messageId: string, symbols: string[]): void {
     // An event may precede the initial history page or a live decryption.
     // Only issue a read for a visible message, coalescing concurrent misses.
-    this.reconcileReactions(messageId).catch(() => {});
+    this.reconcileReactions(messageId, symbols).catch(() => {});
   }
 
-  private reconcileReactions(messageId: string): Promise<void> {
+  private publishReactionPage(read: ReactionRead, page: ReactionPage): void {
+    const { line, changed } = read;
+    if (
+      read.followUp ||
+      !read.targets.size ||
+      !this.isCurrent() ||
+      !this.lines.includes(line)
+    )
+      return;
+    // Preserve newer absolute counts, viewer selections and removals while
+    // reconciling the rest of the page from the viewer-specific snapshot.
+    const reactions = page.reactions.filter(r => !changed.has(r.emoji));
+    for (const reaction of line.reactions ?? []) {
+      if (changed.has(reaction.emoji)) reactions.push(reaction);
+    }
+    this.lines = this.lines.map(item =>
+      item === line
+        ? { ...line, reactions, reactionsNextCursor: page.nextCursor }
+        : item,
+    );
+    this.onChange?.();
+  }
+
+  private reconcileReactions(
+    messageId: string,
+    symbols: Iterable<string>,
+  ): Promise<void> {
     const expected = this.lines.find(line => line.id === messageId);
     if (!this.isCurrent() || !expected) return Promise.resolve();
     const current = this.reactionReconciliations.get(messageId);
     if (current) {
       // The active snapshot may predate this event. Queue one fresh read for
       // the latest visible line, regardless of how many more events arrive.
-      current.followUp = expected;
+      current.followUp = true;
+      current.line = expected;
+      for (const symbol of symbols) current.targets.add(symbol);
       return current.work;
     }
     const read: ReactionRead = {
+      line: expected,
+      targets: new Set(symbols),
+      changed: new Set(),
       work: this.api
         .getMessageReactionPage(messageId, undefined, this.opening.signal)
-        .then(page => {
-          // Deletion or a newer absolute update replaces the captured line.
-          if (
-            read.followUp ||
-            !this.isCurrent() ||
-            !this.lines.includes(expected)
-          )
-            return;
-          this.lines = this.lines.map(line =>
-            line === expected
-              ? {
-                  ...line,
-                  reactions: page.reactions,
-                  reactionsNextCursor: page.nextCursor,
-                }
-              : line,
-          );
-          this.onChange?.();
-        })
+        .then(page => this.publishReactionPage(read, page))
         .finally(() => {
           this.reactionReconciliations.delete(messageId);
-          if (read.followUp && this.lines.includes(read.followUp))
-            return this.reconcileReactions(messageId);
+          if (
+            read.followUp &&
+            read.targets.size &&
+            this.lines.includes(read.line)
+          )
+            return this.reconcileReactions(messageId, read.targets);
         }),
     };
     this.reactionReconciliations.set(messageId, read);
@@ -338,7 +374,7 @@ export class Conversation {
             result.reaction?.emoji !== emoji ||
             this.pendingReactions.get(key) !== before
           )
-            return this.reconcileReactions(messageId);
+            return this.reconcileReactions(messageId, [emoji]);
           this.receiveReaction({
             conversationId: this.id,
             messageId,
@@ -361,7 +397,7 @@ export class Conversation {
             error.status >= 400 &&
             error.status < 500
           ))
-            await this.reconcileReactions(messageId).catch(() => {});
+            await this.reconcileReactions(messageId, [emoji]).catch(() => {});
           throw error;
         },
       )
