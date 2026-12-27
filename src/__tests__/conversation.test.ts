@@ -293,11 +293,13 @@ test('an off-page peer count does not discard a pending viewer-specific summary'
   });
   await conv.start();
   socket.onReaction?.(reactionEvent({ reaction: undefined }));
-  socket.onReaction?.(reactionEvent());
+  socket.onReaction?.(
+    reactionEvent({ reaction: { emoji: '👍', count: 5, me: false } }),
+  );
   await flush();
   expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
   expect(conv.lines[0]).toMatchObject({
-    reactions: [selected],
+    reactions: [{ ...selected, count: 5 }],
     reactionsNextCursor: null,
   });
 });

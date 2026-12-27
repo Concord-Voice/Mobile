@@ -286,6 +286,7 @@ async function loadConversations(
   api: ConcordApi,
   collectionGeneration: number,
   signal: AbortSignal,
+  defer: boolean,
 ): Promise<DMConversation[]> {
   const current = () =>
     !signal.aborted && api.collectionGeneration === collectionGeneration;
@@ -293,6 +294,11 @@ async function loadConversations(
   for (let attempt = 0; attempt < MAX_HYDRATE_ATTEMPTS; attempt += 1) {
     if (!current()) return [];
     const startMutationVersion = useDMStore.getState().mutationVersion;
+    // Capture removals before yielding to a scheduled activity batch.
+    if (defer && attempt === 0) {
+      await Promise.resolve();
+      if (!current()) return [];
+    }
     const snapshot = await readConversationSnapshot(api, signal);
     if (!current()) return [];
     const surviving = snapshot.conversations.filter(
@@ -321,8 +327,7 @@ function startConversationHydration(
     return pending.task;
   }
   const signal = hydrationScope.signal;
-  const load = () => loadConversations(api, collectionGeneration, signal);
-  const read = defer ? Promise.resolve().then(load) : load();
+  const read = loadConversations(api, collectionGeneration, signal, defer);
   const task = read.finally(() => {
     if (conversationHydrations.get(api)?.task === task) {
       conversationHydrations.delete(api);

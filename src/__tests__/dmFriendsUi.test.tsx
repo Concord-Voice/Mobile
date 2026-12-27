@@ -684,6 +684,33 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     expect(allText(tree)).not.toContain('Alice');
   });
 
+  it('keeps the sheet and trigger when only older symbols remain', async () => {
+    const { tree, api, conversation } = await renderReactionChat();
+    api.getMessageReactionPage = jest.fn().mockResolvedValue({
+      reactions: [{ emoji: '👀', count: 3, me: false }],
+      nextCursor: null,
+    });
+    await pressByLabel(tree, 'View reactions');
+    await ReactTestRenderer.act(async () => {
+      conversation.lines = [
+        {
+          ...conversation.lines[0],
+          reactions: [],
+          reactionsNextCursor: 'older',
+        },
+      ];
+      conversation.onChange?.();
+    });
+    expect(tree.root.findAllByType(Modal)).toHaveLength(1);
+    await pressByLabel(tree, 'More emoji');
+    expect(allText(tree)).toContain('👀 3');
+    await pressByLabel(tree, 'Close reactions');
+    await pressByLabel(tree, 'View reactions');
+    expect(allText(tree)).toContain('More emoji');
+    expect(api.getMessageReactionUsers).not.toHaveBeenCalled();
+    expect(conversation.toggleReaction).not.toHaveBeenCalled();
+  });
+
   it('surfaces a refused toggle once and allows another symbol', async () => {
     const { tree, conversation } = await renderReactionChat();
     conversation.toggleReaction.mockRejectedValueOnce(

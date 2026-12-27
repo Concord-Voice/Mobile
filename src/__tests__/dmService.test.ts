@@ -121,22 +121,25 @@ describe('dmService', () => {
     expect(useDMStore.getState().preserveServerOrder).toBe(true);
   });
 
-  it('shares the original removal baseline with a caller joining after a kick', async () => {
-    const kept = makeConv({ id: 'kept' });
-    const snapshot = jest.fn().mockResolvedValue({
-      conversations: [makeConv(), kept],
-      serverOrdered: true,
-    });
-    const api = mockApi({ listDmConversationSnapshot: snapshot });
-    const first = hydrateConversations(api);
-    markConversationRemoved('conv-1');
-    const late = hydrateConversations(api);
-    expect(late).toBe(first);
-    expect(scheduleConversationHydration(api)).toBe(first);
-    await expect(late).resolves.toEqual([kept]);
-    expect(snapshot).toHaveBeenCalledTimes(1);
-    expect(useDMStore.getState().conversations).toEqual([kept]);
-  });
+  it.each([hydrateConversations, scheduleConversationHydration])(
+    'shares the original removal baseline with a caller joining after a kick via %p',
+    async start => {
+      const kept = makeConv({ id: 'kept' });
+      const snapshot = jest.fn().mockResolvedValue({
+        conversations: [makeConv(), kept],
+        serverOrdered: true,
+      });
+      const api = mockApi({ listDmConversationSnapshot: snapshot });
+      const first = start(api);
+      markConversationRemoved('conv-1');
+      const late = hydrateConversations(api);
+      expect(late).toBe(first);
+      expect(scheduleConversationHydration(api)).toBe(first);
+      await expect(late).resolves.toEqual([kept]);
+      expect(snapshot).toHaveBeenCalledTimes(1);
+      expect(useDMStore.getState().conversations).toEqual([kept]);
+    },
+  );
 
   it('keeps a purged row out when a shared traversal needs a retry and that retry fails', async () => {
     const kept = makeConv({ id: 'kept' });

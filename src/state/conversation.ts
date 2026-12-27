@@ -46,6 +46,7 @@ type ReactionRead = {
   line: ChatLine;
   targets: Set<string>;
   changed: Set<string>;
+  offPageCounts: Map<string, number>;
   followUp?: boolean;
 };
 
@@ -244,10 +245,13 @@ export class Conversation {
     this.lines = this.lines.map(line => {
       if (line.id !== event.messageId) return line;
       const next = this.applyReactionToLine(line, event, selected);
-      // Ignoring an off-page count must not suppress a viewer-specific read.
-      if (next === line && event.reaction?.count) return line;
       const read = this.reactionReconciliations.get(line.id);
       if (read?.line === line) {
+        // Keep the newer count, but wait for the page to supply viewer state.
+        if (next === line && event.reaction?.count) {
+          read.offPageCounts.set(event.emoji, event.reaction.count);
+          return line;
+        }
         // This absolute update supersedes only its own symbol. Track removals
         // even when the symbol was absent locally and the line did not change.
         read.line = next;
@@ -310,7 +314,12 @@ export class Conversation {
       return;
     // Preserve newer absolute counts, viewer selections and removals while
     // reconciling the rest of the page from the viewer-specific snapshot.
-    const reactions = page.reactions.filter(r => !changed.has(r.emoji));
+    const reactions = page.reactions
+      .filter(r => !changed.has(r.emoji))
+      .map(row => {
+        const count = read.offPageCounts.get(row.emoji);
+        return count === undefined ? row : { ...row, count };
+      });
     for (const reaction of line.reactions ?? []) {
       if (changed.has(reaction.emoji)) reactions.push(reaction);
     }
@@ -341,6 +350,7 @@ export class Conversation {
       line: expected,
       targets: new Set(symbols),
       changed: new Set(),
+      offPageCounts: new Map(),
       work: this.api
         .getMessageReactionPage(messageId, undefined, this.opening.signal)
         .then(page => this.publishReactionPage(read, page))

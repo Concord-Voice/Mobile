@@ -41,7 +41,7 @@ import type {
 } from '../core/ConcordApi';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { recordUserActivity } from '../security/appLockController';
-import { Conversation, extension } from '../state/conversation';
+import { type ChatLine, Conversation, extension } from '../state/conversation';
 import { describeError, useSession } from '../state/session';
 import { useSecurityStore } from '../stores/securityStore';
 import type { DMConversation } from '../stores/dmStore';
@@ -57,6 +57,10 @@ type Lookup = {
 };
 const gifLookups = new WeakMap<ConcordApi, Map<string, Lookup>>();
 const GIF_RETRY_MS = 60_000;
+
+function hasReactions(line: ChatLine): boolean {
+  return Boolean(line.reactions?.length || line.reactionsNextCursor);
+}
 
 function lookupGif(api: ConcordApi, slug: string): Lookup {
   let lookups = gifLookups.get(api);
@@ -918,7 +922,7 @@ export function Chat({
     !reactionMessageId || locked
       ? null
       : (lines.find(
-          line => line.id === reactionMessageId && line.reactions?.length,
+          line => line.id === reactionMessageId && hasReactions(line),
         ) ?? null);
   // Animated attachments follow the GIF setting too.
   const hasGifs = lines.some(
@@ -1087,10 +1091,10 @@ export function Chat({
             {item.text || item.gifSlug || item.attachments?.length ? null : (
               <Text style={styles.unreadable}>Empty message</Text>
             )}
-            {item.reactions?.length ? (
+            {hasReactions(item) ? (
               <View style={styles.reactions}>
                 <View style={styles.reactionChips}>
-                  {item.reactions.map(reaction => (
+                  {item.reactions?.map(reaction => (
                     <Pressable
                       key={reaction.emoji}
                       accessibilityRole="button"
