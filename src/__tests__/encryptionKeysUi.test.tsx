@@ -108,7 +108,7 @@ describe('E2EE UI screens', () => {
     });
   });
 
-  it('renders EncryptionKeysScreen with upgrade banner and opens from YouTab', async () => {
+  it('renders the legacy key notice without an upgrade action and opens from YouTab', async () => {
     let renderer!: ReactTestRenderer.ReactTestRenderer;
     await act(async () => {
       renderer = ReactTestRenderer.create(<YouTab />);
@@ -122,9 +122,26 @@ describe('E2EE UI screens', () => {
       keysRow.props.onPress();
     });
     const json = JSON.stringify(renderer.toJSON());
-    expect(json).toContain('Upgrade key format to Argon2id');
+    expect(json).toContain('Legacy key format');
+    expect(json).not.toContain('(Upgrade)');
+    expect(json).not.toContain('Upgrade to Argon2id');
+    expect(json).not.toContain('Current password');
     expect(json).toContain('Account Recovery Key');
     expect(json).toContain('Trusted Device Recovery');
+    await act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('does not render the legacy key notice for a modern account', async () => {
+    useSession.setState({ needsKeyUpgrade: false });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
+    });
+    const json = JSON.stringify(renderer.toJSON());
+    expect(json).not.toContain('Legacy key format');
+    expect(json).not.toContain('Upgrade to Argon2id');
     await act(async () => {
       renderer.unmount();
     });
@@ -194,15 +211,13 @@ describe('E2EE UI screens', () => {
     });
     expect(JSON.stringify(renderer.toJSON())).toContain('Encrypted history will be reset');
 
-    useSession.setState({ completeRecoveryWithKey: origRecoverWithKey });
     await act(async () => {
+      useSession.setState({ completeRecoveryWithKey: origRecoverWithKey });
       renderer.unmount();
     });
   });
 
-  it('exercises UpgradeCard, RecoveryKeyCard, and TrustedDeviceResponderCard interactions', async () => {
-    const origUpgrade = useSession.getState().upgradeLegacyKeys;
-    const upgradeLegacyKeys = jest.fn(async () => {});
+  it('exercises RecoveryKeyCard and TrustedDeviceResponderCard interactions', async () => {
     const userId = '22222222-2222-4222-8222-222222222222';
     const fakeApi = {
       apiOrigin: 'https://chat.example.test',
@@ -217,26 +232,13 @@ describe('E2EE UI screens', () => {
     useSession.setState({
       api: fakeApi as never,
       stage: { kind: 'signed_in', userId },
-      upgradeLegacyKeys,
-      needsKeyUpgrade: true,
+      needsKeyUpgrade: false,
     } as never);
 
     let renderer!: ReactTestRenderer.ReactTestRenderer;
     await act(async () => {
       renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
     });
-
-    // Upgrade card submit.
-    const pwInput = renderer.root.findByProps({ accessibilityLabel: 'Current password' });
-    const mfaInput = renderer.root.findByProps({ accessibilityLabel: 'MFA code (optional)' });
-    await act(async () => {
-      pwInput.props.onChangeText('my-current-pw');
-      mfaInput.props.onChangeText('123456');
-    });
-    await act(async () => {
-      findButtonByText(renderer.root, 'Upgrade to Argon2id').props.onPress();
-    });
-    expect(upgradeLegacyKeys).toHaveBeenCalledWith('my-current-pw', '123456');
 
     // Recovery key generate -> confirm -> save (created).
     await act(async () => {
@@ -331,31 +333,18 @@ describe('E2EE UI screens', () => {
     });
     expect(JSON.stringify(renderer.toJSON())).toContain('Recovery request rejected.');
 
-    useSession.setState({ upgradeLegacyKeys: origUpgrade });
     await act(async () => {
       renderer.unmount();
     });
   });
 
-  it('exercises session upgradeLegacyKeys, completeRecoveryWithKey, and completeRecoveryWithDeviceHandle', async () => {
+  it('exercises completeRecoveryWithKey and completeRecoveryWithDeviceHandle', async () => {
     const fakeApi = {
       userId: '22222222-2222-4222-8222-222222222222',
-      upgradeIdentityKeys: jest.fn(async () => {}),
       recoveryResetPassword: jest.fn(async () => {}),
       onRotated: null,
       saved: () => null,
     };
-    useSession.setState({
-      api: fakeApi as never,
-      identity: '11111111-1111-4111-8111-111111111111' as never,
-      preferencesKeyHandle: '22222222-2222-4222-8222-222222222222' as never,
-      needsKeyUpgrade: true,
-      stage: { kind: 'signed_in', userId: fakeApi.userId },
-    });
-    await useSession.getState().upgradeLegacyKeys('pw-now', '123456');
-    expect(fakeApi.upgradeIdentityKeys).toHaveBeenCalledTimes(1);
-    expect(useSession.getState().needsKeyUpgrade).toBe(false);
-
     useSession.setState({
       api: fakeApi as never,
       stage: {

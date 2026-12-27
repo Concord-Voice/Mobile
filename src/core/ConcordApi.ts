@@ -1236,25 +1236,6 @@ export class ConcordApi {
     return { ok: res.ok, status: res.status, code };
   }
 
-  /** Upgrades a legacy PBKDF2-wrapped identity to Argon2id without resetting keys. */
-  async upgradeIdentityKeys(input: {
-    publicKey: string;
-    wrappedPrivateKey: string;
-    keyDerivationSalt: string;
-    currentPassword: string;
-    mfaCode?: string;
-  }): Promise<void> {
-    const body: Record<string, unknown> = {
-      public_key: input.publicKey,
-      wrapped_private_key: input.wrappedPrivateKey,
-      key_derivation_salt: input.keyDerivationSalt,
-      key_derivation_alg: 'argon2id',
-      current_password: input.currentPassword,
-    };
-    if (input.mfaCode) body.mfa_code = input.mfaCode;
-    await this.call('PUT', '/users/me/keys', body);
-  }
-
   private async buildAuthDPoPHeader(
     path: string,
     bindingKeyId: KeyHandle | undefined,

@@ -1,6 +1,6 @@
 /**
  * Encryption Keys settings screen:
- * - Legacy PBKDF2 -> Argon2id key-format upgrade
+ * - Legacy key format notice
  * - Recovery Key ceremony (generate Base58 key, confirm saved, store via PUT /mfa/recovery-key)
  * - Trusted Device Recovery v2 responder (list requests, P-384 offer, fingerprint match, approve/reject)
  */
@@ -10,7 +10,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import {
@@ -24,86 +23,29 @@ import {
   type DeviceRecoveryView,
   type ReviewableDeviceRecoveryRequest,
 } from '../e2ee/trustedDeviceRecovery';
-import { recordUserActivity } from '../security/appLockController';
 import { useSession } from '../state/session';
 import { useSecurityStore } from '../stores/securityStore';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
 
-function UpgradeCard() {
+function LegacyKeyFormatCard() {
   const theme = useTheme();
   const needsKeyUpgrade = useSession(s => s.needsKeyUpgrade);
-  const busy = useSession(s => s.busy);
-  const upgradeLegacyKeys = useSession(s => s.upgradeLegacyKeys);
-  const [password, setPassword] = useState('');
-  const [mfaCode, setMfaCode] = useState('');
-
   if (!needsKeyUpgrade) return null;
-
-  const submit = () => {
-    const pw = password;
-    const code = mfaCode;
-    setPassword('');
-    setMfaCode('');
-    upgradeLegacyKeys(pw, code).catch(() => {});
-  };
 
   return (
     <View
       style={[
         styles.card,
-        { backgroundColor: theme.bgSecondary, borderColor: theme.accent },
+        { backgroundColor: theme.bgSecondary, borderColor: theme.border },
       ]}
     >
-      <Text style={[bodyFontStyle(15, true), { color: theme.accent }]}>
-        Upgrade key format to Argon2id
+      <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
+        Legacy key format
       </Text>
       <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
-        This account uses legacy PBKDF2 key derivation. Enter your current
-        password to upgrade without changing your encryption keys.
+        Use your password to sign in. Mobile cannot upgrade this key format
+        while preserving access to your older messages.
       </Text>
-      <TextInput
-        accessibilityLabel="Current password"
-        secureTextEntry
-        value={password}
-        onChangeText={text => {
-          recordUserActivity();
-          setPassword(text);
-        }}
-        placeholder="Current password"
-        placeholderTextColor={theme.textMuted}
-        style={[
-          styles.input,
-          { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgTertiary },
-        ]}
-      />
-      <TextInput
-        accessibilityLabel="MFA code (optional)"
-        value={mfaCode}
-        onChangeText={text => {
-          recordUserActivity();
-          setMfaCode(text);
-        }}
-        placeholder="MFA code (if prompted)"
-        placeholderTextColor={theme.textMuted}
-        style={[
-          styles.input,
-          { color: theme.text, borderColor: theme.border, backgroundColor: theme.bgTertiary },
-        ]}
-      />
-      <Pressable
-        accessibilityRole="button"
-        disabled={busy || password.length === 0}
-        style={[
-          styles.primaryBtn,
-          { backgroundColor: theme.accent },
-          (busy || !password) && styles.disabled,
-        ]}
-        onPress={submit}
-      >
-        <Text style={[bodyFontStyle(14, true), { color: theme.onAccent }]}>
-          Upgrade to Argon2id
-        </Text>
-      </Pressable>
     </View>
   );
 }
@@ -507,7 +449,7 @@ export function EncryptionKeysScreen({
       {error ? (
         <Text style={[bodyFontStyle(13), { color: theme.danger }]}>{error}</Text>
       ) : null}
-      <UpgradeCard />
+      <LegacyKeyFormatCard />
       <RecoveryKeyCard />
       <TrustedDeviceResponderCard />
     </ScrollView>
@@ -522,13 +464,6 @@ const styles = StyleSheet.create({
     borderRadius: radii.lg,
     padding: 14,
     gap: 10,
-  },
-  input: {
-    borderWidth: 1,
-    borderRadius: radii.md,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
   },
   codeBox: {
     borderWidth: 1,

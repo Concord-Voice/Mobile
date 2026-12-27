@@ -136,7 +136,6 @@ export function YouTab() {
   const api = useSession(s => s.api);
   const signOut = useSession(s => s.signOut);
   const lockSessionKeys = useSession(s => s.lockSessionKeys);
-  const needsKeyUpgrade = useSession(s => s.needsKeyUpgrade);
   const profile = useProfileStore(s => s.profile);
   const setProfile = useProfileStore(s => s.setProfile);
   const presenceStatus = useUIStore(s => s.presenceStatus);
@@ -266,7 +265,6 @@ export function YouTab() {
               <>
                 <Text style={[bodyFontStyle(15), { color: theme.text }]}>
                   {label}
-                  {isKeys && needsKeyUpgrade ? ' (Upgrade)' : ''}
                 </Text>
                 <Text style={[bodyFontStyle(16), { color: theme.textMuted }]}>
                   ›

@@ -327,43 +327,4 @@ describe('ConcordApi E2EE & recovery methods', () => {
     });
     expect(await api.putRecoveryKey(payload)).toEqual({ ok: false, status: 500, code: undefined });
   });
-
-  it('upgradeIdentityKeys posts with and without mfaCode', async () => {
-    const { api, calls } = makeApi([
-      LOGIN_OK,
-      { status: 200, body: {} },
-      { status: 200, body: {} },
-    ]);
-    await signInApi(api);
-
-    await api.upgradeIdentityKeys({
-      publicKey: 'PUB',
-      wrappedPrivateKey: 'WPK', // pragma: allowlist secret
-      keyDerivationSalt: 'SALT',
-      currentPassword: 'old-pw',
-    });
-    expect(calls[1].body).toEqual({
-      public_key: 'PUB',
-      wrapped_private_key: 'WPK', // pragma: allowlist secret
-      key_derivation_salt: 'SALT',
-      key_derivation_alg: 'argon2id',
-      current_password: 'old-pw',
-    });
-
-    await api.upgradeIdentityKeys({
-      publicKey: 'PUB',
-      wrappedPrivateKey: 'WPK', // pragma: allowlist secret
-      keyDerivationSalt: 'SALT',
-      currentPassword: 'old-pw',
-      mfaCode: '654321',
-    });
-    expect(calls[2].body).toEqual({
-      public_key: 'PUB',
-      wrapped_private_key: 'WPK', // pragma: allowlist secret
-      key_derivation_salt: 'SALT',
-      key_derivation_alg: 'argon2id',
-      current_password: 'old-pw',
-      mfa_code: '654321',
-    });
-  });
 });

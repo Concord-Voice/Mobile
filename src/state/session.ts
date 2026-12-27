@@ -16,7 +16,6 @@ import {
   randomId,
   releaseAll,
   releaseKey,
-  rewrapIdentityWithPassword,
   saveSession,
   signSessionRefreshProof,
   unlockIdentityWithPreferences,
@@ -104,7 +103,6 @@ export type SessionState = {
     privateKeyHandle: KeyHandle,
     newPassword: string,
   ): Promise<void>;
-  upgradeLegacyKeys(currentPassword: string, mfaCode?: string): Promise<void>;
   cancelRecovery(): void;
   sendMfaEmail(): Promise<void>;
   verifyMfa(method: MfaCodeMethod, code: string): Promise<void>;
@@ -345,7 +343,7 @@ export function createSessionStore(
   let activeLoginKeys: LoginKeys | null = null;
   // Where the current api points, for persisting and forgetting its session.
   let origin: Origin | null = null;
-  // Per-account KDF floor: once an account unlocks with or upgrades to argon2id,
+  // Per-account KDF floor: once an account unlocks with argon2id,
   // refuse any subsequent server response claiming pbkdf2.
   const kdfFloorByAccount = new Map<string, 'argon2id'>();
 
@@ -540,11 +538,10 @@ export function createSessionStore(
         stage: { kind: 'signed_in', userId: api.userId },
       });
       if (needsKeyUpgrade) {
-        // Do not persist a legacy PBKDF2 identity; keep needsKeyUpgrade visible
-        // until upgraded to Argon2id.
+        // A legacy identity stays in memory only. Sign-in must never trigger a reset.
         set({
           notice:
-            'Upgrade your account encryption keys to Argon2id in Encryption Keys to enable biometric unlock.',
+            'Use your password to sign in. Biometric unlock is unavailable for this key format.',
         });
         return;
       }
@@ -991,64 +988,6 @@ export function createSessionStore(
             canUnlockWithPassword: false,
             notice: 'Account recovered. Log in with your new password.',
           });
-        }),
-
-      upgradeLegacyKeys: (currentPassword, mfaCode) =>
-        run(async () => {
-          const { api, identity, preferencesKeyHandle } = get();
-          if (!api || !identity) throw new Error('Not signed in');
-          const rewrapped = await rewrapIdentityWithPassword(
-            identity,
-            currentPassword,
-          );
-          if (get().api !== api || get().identity !== identity) {
-            await releaseKey(rewrapped.preferencesKeyHandle).catch(
-              ignoreCleanupError,
-            );
-            return;
-          }
-          try {
-            await api.upgradeIdentityKeys({
-              publicKey: rewrapped.publicKeySpkiBase64,
-              wrappedPrivateKey: rewrapped.wrappedPrivateKeyBase64,
-              keyDerivationSalt: rewrapped.keyDerivationSalt,
-              currentPassword,
-              mfaCode: mfaCode?.trim() || undefined,
-            });
-          } catch (error) {
-            await releaseKey(rewrapped.preferencesKeyHandle).catch(
-              ignoreCleanupError,
-            );
-            throw error;
-          }
-          if (get().api !== api || get().identity !== identity) {
-            await releaseKey(rewrapped.preferencesKeyHandle).catch(
-              ignoreCleanupError,
-            );
-            return;
-          }
-          if (origin) {
-            kdfFloorByAccount.set(
-              account({ ...origin, userId: api.userId }),
-              'argon2id',
-            );
-          }
-          activeLoginKeys = {
-            wrappedPrivateKey: rewrapped.wrappedPrivateKeyBase64,
-            keyDerivationSalt: rewrapped.keyDerivationSalt,
-            keyDerivationAlg: 'argon2id',
-          };
-          e2eeService.updateHandles(identity, rewrapped.preferencesKeyHandle);
-          if (preferencesKeyHandle) {
-            await releaseKey(preferencesKeyHandle).catch(ignoreCleanupError);
-          }
-          set({
-            preferencesKeyHandle: rewrapped.preferencesKeyHandle,
-            needsKeyUpgrade: false,
-            canUnlockWithPassword: true,
-            notice: 'Encryption key format upgraded to Argon2id.',
-          });
-          await remember(api, identity, rewrapped.preferencesKeyHandle);
         }),
 
       cancelRecovery: () => {

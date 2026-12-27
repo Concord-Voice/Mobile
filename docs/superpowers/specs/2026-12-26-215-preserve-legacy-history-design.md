@@ -1,6 +1,6 @@
 # Preserve history on legacy Mobile sign-in
 
-[Mobile #215](https://github.com/Concord-Voice/Mobile/issues/215) concerns the upgrade action in You → Encryption Keys. It rewraps the same identity and submits it to the identity replacement endpoint. Self-Hosted v0.6.0 treats that request as a reset and removes the user's saved channel and DM key copies. Cached keys can hide that loss.
+[Mobile #215](https://github.com/Concord-Voice/Mobile/issues/215) concerns the upgrade action in You → Encryption Keys. It rewraps the same identity and submits it to the identity replacement endpoint. Self-Hosted v0.6.0 and current server source require an explicit data-loss acknowledgment for that route. Mobile omits it, so the request fails before any keys change. Adding it would authorize a reset that removes saved channel and DM key copies.
 
 ## Decision
 

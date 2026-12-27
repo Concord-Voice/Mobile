@@ -143,7 +143,7 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   or a running share or save, holds. A file is reused only in the chat that opened it.
   Not yet: older pages, starting a new DM, starting a key rotation, edits, reactions and
   automatic reconnect.
-- Persisted sessions (`src/state/session.ts`): after sign-in, the unlocked identity key
+- Persisted sessions (`src/state/session.ts`): after an Argon2id sign-in, the unlocked identity key
   is stored behind Face ID / Touch ID, and the session record (server, machine id,
   refresh token, session id, user id) in a device-only Keychain item readable after
   first unlock. The record is rewritten in place, best effort, on every token rotation. On
@@ -154,8 +154,10 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   refresh or a sign-out ends the session (server revocation is best effort) and deletes
   both items; a changed Face ID set that cannot reach the server keeps the record so
   the next launch retries the revocation, and a sign-out whose delete fails is retried
-  once and then reported. Devices with no biometrics enrolled save nothing and sign in
-  on every launch. The machine id is a native random UUID.
+  once and then reported. Legacy PBKDF2 identities support password unlock for the
+  current session only: they are never persisted for biometric unlock and the app does
+  not offer a key-upgrade prompt. Devices with no biometrics enrolled also save nothing
+  and sign in on every launch. The machine id is a native random UUID.
 
 The crypto and core code come from the #663 framework probe.
 
@@ -195,10 +197,11 @@ has runtime evidence only for the exact OS recorded in its own artifact. Android
 minSdk is 26; the automated runtime guest is API 36, and other API levels are not
 covered by that run.
 
-Release builds are unsigned on purpose until a release key exists. New accounts
-and key upgrades use Argon2id exclusively; legacy PBKDF2 (600,000 iterations)
-accounts can unlock and upgrade to Argon2id under **You › Encryption Keys**
-(biometric persistence is deferred until upgraded).
+Release builds are unsigned on purpose until a release key exists. New accounts use
+Argon2id exclusively. Legacy PBKDF2 (600,000 iterations) accounts can unlock with
+their password for the current session only; they are not persisted for biometric
+unlock and Mobile does not offer a key upgrade. Deliberate account reset and recovery
+remain available.
 
 ### Native validation
 

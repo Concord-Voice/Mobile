@@ -2,16 +2,12 @@ import {
   deleteSession,
   persistIdentityWithPreferences,
   releaseKey,
-  rewrapIdentityWithPassword,
+  unlockIdentityWithPreferences,
   type KeyHandle,
 } from '../ConcordCrypto';
-import type { ConcordApi } from '../core/ConcordApi';
-import { e2eeService } from '../e2ee/e2eeService';
+import { ConcordApi, type Fetch } from '../core/ConcordApi';
 import { createSessionStore } from '../state/session';
 
-const ID_HANDLE = 'id-handle-1' as KeyHandle;
-const PREFS_HANDLE = 'prefs-handle-1' as KeyHandle;
-const NEW_PREFS_HANDLE = 'prefs-handle-2' as KeyHandle;
 const RECOVERED_HANDLE = 'recovered-handle-1' as KeyHandle;
 
 jest.mock('../ConcordCrypto', () => ({
@@ -69,7 +65,6 @@ jest.mock('../e2ee/e2eeService', () => ({
   e2eeService: {
     initialize: jest.fn(),
     clearKeys: jest.fn(),
-    updateHandles: jest.fn(),
   },
 }));
 
@@ -109,12 +104,11 @@ function makeFakeApi(overrides: Partial<ConcordApi> = {}) {
       recoveryPrefsKeySalt: 'SALT_PREFS',
     })),
     recoveryResetPassword: jest.fn(async () => {}),
-    upgradeIdentityKeys: jest.fn(async () => {}),
     ...overrides,
   } as unknown as ConcordApi;
 }
 
-describe('session E2EE recovery & legacy key upgrade', () => {
+describe('session E2EE recovery and legacy key sign-in', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -209,52 +203,87 @@ describe('session E2EE recovery & legacy key upgrade', () => {
     expect(useSession.getState().notice).toBe('Account recovered. Log in with your new password.');
   });
 
-  it('handles legacy PBKDF2 sign-in, upgradeLegacyKeys happy/error paths, and KDF downgrade floor', async () => {
-    const pbkdf2Api = makeFakeApi({
-      login: jest.fn(async () => ({
-        kind: 'signed_in' as const,
-        keys: {
-          wrappedPrivateKey: 'WRAP==', // pragma: allowlist secret
-          keyDerivationSalt: 'SALT==',
-          keyDerivationAlg: 'pbkdf2' as const,
-        },
-      })),
-    });
-    const useSession = createSessionStore(() => pbkdf2Api);
+  it('keeps a legacy PBKDF2 identity in memory after password unlock without a replacement request', async () => {
+    const calls: { url: string; method: string }[] = [];
+    const fetchImpl: Fetch = jest.fn(async (input, init) => {
+      calls.push({
+        url: typeof input === 'string' ? input : String(input),
+        method: init?.method ?? 'GET',
+      });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          user: { id: 'user-1', email: 'alice@example.test' },
+          access_token: 'tok-1',
+          refresh_token: 'ref-1',
+          session_id: 'sess-1',
+          expires_in: 3600,
+          e2ee_keys: {
+            wrapped_private_key: 'WRAP==', // pragma: allowlist secret
+            key_derivation_salt: 'SALT==',
+            key_derivation_alg: 'pbkdf2',
+          },
+        }),
+      } as unknown as Response;
+    }) as unknown as Fetch;
+    const api = new ConcordApi(
+      'https://chat.example.test',
+      '00000000-0000-4000-8000-000000000002',
+      fetchImpl,
+    );
+    const useSession = createSessionStore(() => api);
     useSession.setState({ stage: { kind: 'signed_out' } });
 
     await useSession.getState().signIn('https://chat.example.test', 'alice@example.test', 'pw-12345');
     expect(useSession.getState().stage).toEqual({ kind: 'signed_in', userId: 'user-1' });
     expect(useSession.getState().needsKeyUpgrade).toBe(true);
+    expect(useSession.getState().canUnlockWithPassword).toBe(true);
+    expect(unlockIdentityWithPreferences).toHaveBeenCalledWith(
+      'pw-12345',
+      'SALT==',
+      'WRAP==',
+      'pbkdf2',
+    );
     expect(persistIdentityWithPreferences).not.toHaveBeenCalled();
-
-    // Error path during upgrade releases newly created prefs handle
-    (pbkdf2Api.upgradeIdentityKeys as jest.Mock).mockRejectedValueOnce(new Error('network fail'));
-    await useSession.getState().upgradeLegacyKeys('pw-12345', ' 123456 ');
-    expect(releaseKey).toHaveBeenCalledWith(NEW_PREFS_HANDLE);
-    expect(useSession.getState().needsKeyUpgrade).toBe(true);
-    expect(useSession.getState().error).toBeTruthy();
-
-    // Happy path upgrades to Argon2id, updates handles, releases old prefs handle, and persists
-    jest.clearAllMocks();
-    await useSession.getState().upgradeLegacyKeys('pw-12345', ' 654321 ');
-    expect(rewrapIdentityWithPassword).toHaveBeenCalledWith(ID_HANDLE, 'pw-12345');
-    expect(pbkdf2Api.upgradeIdentityKeys).toHaveBeenCalledWith({
-      publicKey: 'PUB==',
-      wrappedPrivateKey: 'REWRAP==', // pragma: allowlist secret
-      keyDerivationSalt: 'RESALT==',
-      currentPassword: 'pw-12345',
-      mfaCode: '654321',
+    expect(calls).toEqual([
+      { url: 'https://chat.example.test/api/v1/auth/login', method: 'POST' },
+    ]);
+    expect(calls).not.toContainEqual({
+      url: 'https://chat.example.test/api/v1/users/me/keys',
+      method: 'PUT',
     });
-    expect(e2eeService.updateHandles).toHaveBeenCalledWith(ID_HANDLE, NEW_PREFS_HANDLE);
-    expect(releaseKey).toHaveBeenCalledWith(PREFS_HANDLE);
-    expect(useSession.getState().needsKeyUpgrade).toBe(false);
-    expect(useSession.getState().preferencesKeyHandle).toBe(NEW_PREFS_HANDLE);
-    expect(useSession.getState().notice).toBe('Encryption key format upgraded to Argon2id.');
+    expect(useSession.getState().notice).toBe(
+      'Use your password to sign in. Biometric unlock is unavailable for this key format.',
+    );
+  });
 
-    // Subsequent sign-in claiming pbkdf2 for the same account is rejected by KDF floor
+  it('rejects a legacy downgrade after observing an Argon2id identity for the account', async () => {
+    const api = makeFakeApi({
+      login: jest.fn()
+        .mockResolvedValueOnce({
+          kind: 'signed_in' as const,
+          keys: {
+            wrappedPrivateKey: 'WRAP==', // pragma: allowlist secret
+            keyDerivationSalt: 'SALT==',
+            keyDerivationAlg: 'argon2id' as const,
+          },
+        })
+        .mockResolvedValueOnce({
+          kind: 'signed_in' as const,
+          keys: {
+            wrappedPrivateKey: 'WRAP==', // pragma: allowlist secret
+            keyDerivationSalt: 'SALT==',
+            keyDerivationAlg: 'pbkdf2' as const,
+          },
+        }),
+    });
+    const useSession = createSessionStore(() => api);
+    useSession.setState({ stage: { kind: 'signed_out' } });
+
+    await useSession.getState().signIn('https://chat.example.test', 'alice@example.test', 'pw-12345');
     await useSession.getState().signOut();
-    jest.clearAllMocks();
     await useSession.getState().signIn('https://chat.example.test', 'alice@example.test', 'pw-12345');
     expect(useSession.getState().stage).toEqual({ kind: 'signed_out' });
     expect(useSession.getState().error).toBeTruthy();
