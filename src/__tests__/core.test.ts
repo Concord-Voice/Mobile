@@ -144,6 +144,21 @@ describe('ConcordApi', () => {
       publicKey: 'UEs=',
       wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
       keyDerivationSalt: 'U0FMVA==',
+      ageConfirmed: true,
+      termsAccepted: true,
+      privacyAccepted: true,
+    });
+    expect(calls.find(c => c.key === 'POST /auth/register')?.body).toEqual({
+      email: 'm@example.test',
+      username: 'mobile',
+      password: 'synthetic-pass', // pragma: allowlist secret
+      age_confirmation: true,
+      terms_accepted: true,
+      privacy_accepted: true,
+      public_key: 'UEs=',
+      wrapped_private_key: 'V1JBUA==', // pragma: allowlist secret
+      key_derivation_salt: 'U0FMVA==',
+      key_derivation_alg: 'argon2id',
     });
     await api.confirm(pending, '123456');
     expect(api.userId).toBe(ME);
@@ -177,6 +192,26 @@ describe('ConcordApi', () => {
     expect(
       calls.find(c => c.key === 'POST /auth/ws-ticket')?.headers.Authorization,
     ).toBe('Bearer a2');
+  });
+
+  it('does not send a registration request without all explicit acknowledgments', async () => {
+    const fetchMock = jest.fn();
+    const api = new ConcordApi('https://api.example.test', MACHINE, fetchMock);
+
+    await expect(
+      api.register({
+        email: 'm@example.test',
+        username: 'mobile',
+        password: 'Ab1!abcdefgh',
+        publicKey: 'UEs=',
+        wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
+        keyDerivationSalt: 'U0FMVA==',
+        ageConfirmed: true,
+        termsAccepted: false,
+        privacyAccepted: true,
+      }),
+    ).rejects.toThrow('Registration requires age and policy confirmation.');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('completes an MFA login with an emailed code', async () => {

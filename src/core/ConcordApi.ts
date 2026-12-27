@@ -17,6 +17,7 @@ import {
   sanitizeProfileImageUrl,
 } from '../stores/profileStore';
 import type { ServerTag, ServerWithRole } from '../types/server';
+import { confirmed, type RegistrationConsent } from './registration';
 import { WsReconnectGate } from './wsEventBudget';
 
 export type UserSearchHit = {
@@ -1062,19 +1063,25 @@ export class ConcordApi {
     };
   }
 
-  async register(input: {
-    email: string;
-    username: string;
-    password: string;
-    publicKey: string;
-    wrappedPrivateKey: string;
-    keyDerivationSalt: string;
-  }): Promise<string> {
+  async register(
+    input: RegistrationConsent & {
+      email: string;
+      username: string;
+      password: string;
+      publicKey: string;
+      wrappedPrivateKey: string;
+      keyDerivationSalt: string;
+    },
+  ): Promise<string> {
+    if (!confirmed(input))
+      throw new Error('Registration requires age and policy confirmation.');
     const result = await this.call('POST', '/auth/register', {
       email: input.email,
       username: input.username,
       password: input.password,
-      age_confirmation: true,
+      age_confirmation: input.ageConfirmed,
+      terms_accepted: input.termsAccepted,
+      privacy_accepted: input.privacyAccepted,
       public_key: input.publicKey,
       wrapped_private_key: input.wrappedPrivateKey,
       key_derivation_salt: input.keyDerivationSalt,

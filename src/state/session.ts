@@ -1,5 +1,10 @@
 import { create } from 'zustand';
 import {
+  confirmed,
+  isRegistrationPasswordValid,
+  type RegistrationConsent,
+} from '../core/registration';
+import {
   clearAttachments,
   createIdentityWithPreferences,
   createSessionBindingKey,
@@ -86,6 +91,7 @@ export type SessionState = {
     email: string,
     username: string,
     password: string,
+    consent: RegistrationConsent,
   ): Promise<void>;
   verifyRegistration(code: string): Promise<void>;
   resendRegistrationCode(): Promise<void>;
@@ -200,6 +206,7 @@ export function persistNotice(code: string | null): string {
 const API_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   email_already_registered: 'An account with this email already exists.',
   username_taken: 'That username is already taken.',
+  registration_disabled: 'This server is not accepting new accounts.',
   registration_pending:
     'A verification code was already sent to this email. Check your inbox or try again shortly.',
   invalid_code: 'That code is not valid. Check it and try again.',
@@ -693,8 +700,13 @@ export function createSessionStore(
           await finish(api, result.keys, password);
         }),
 
-      beginRegister: (server, email, username, password) => {
+      beginRegister: (server, email, username, password, consent) => {
         if (registeringInFlight) return Promise.resolve();
+        if (!confirmed(consent) || !isRegistrationPasswordValid(password)) {
+          return run(async () => {
+            throw new Error('Check the password and registration choices.');
+          });
+        }
         registeringInFlight = true;
         return run(async () => {
           try {
@@ -724,6 +736,7 @@ export function createSessionStore(
             let pendingId: string;
             try {
               pendingId = await api.register({
+                ...consent,
                 email: email.trim(),
                 username: username.trim(),
                 password,
