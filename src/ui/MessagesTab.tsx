@@ -56,6 +56,9 @@ export function resolveConversationTitle(
 
 function previewText(conv: DMConversation): string {
   const lm = conv.lastMessage;
+  if (conv.lastMessageDeferred) {
+    return 'Open to view latest message';
+  }
   if (!lm) {
     return conv.isPersonal ? 'Your private notes' : 'No messages yet';
   }

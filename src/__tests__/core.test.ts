@@ -54,6 +54,7 @@ function fakeFetch(routes: Record<string, Route>) {
       return {
         ok: status >= 200 && status < 300,
         status,
+        headers: new Headers(),
         json: async () => json,
       } as Response;
     },
@@ -172,7 +173,15 @@ describe('ConcordApi', () => {
       wrapped_keys: { [PEER]: 'd3JhcA==' },
       wrapped_key_versions: { [PEER]: 3 },
     });
-    expect(calls.every(c => c.headers['X-Machine-Id'] === MACHINE)).toBe(true);
+    const discovery = calls.filter(c => c.key === 'GET /server/capabilities');
+    expect(discovery).toHaveLength(1);
+    expect(discovery[0].headers.Authorization).toBeUndefined();
+    expect(discovery[0].headers['X-Machine-Id']).toBeUndefined();
+    for (const call of calls.filter(
+      c => c.key !== 'GET /server/capabilities',
+    )) {
+      expect(call.headers['X-Machine-Id']).toBe(MACHINE);
+    }
     expect(calls.every(c => c.credentials === 'omit')).toBe(true);
     expect(
       calls.find(c => c.key === 'POST /auth/ws-ticket')?.headers.Authorization,

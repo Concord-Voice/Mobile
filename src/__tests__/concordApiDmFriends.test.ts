@@ -34,8 +34,24 @@ function makeResponse(item: QueuedResponse): Response {
   } as unknown as Response;
 }
 
+function requestHeaders(
+  headers: RequestInit['headers'],
+): Record<string, string> {
+  if (!headers) return {};
+  if (headers instanceof Headers) return Object.fromEntries(headers.entries());
+  if (Array.isArray(headers)) return Object.fromEntries(headers);
+  return Object.fromEntries(
+    Object.entries(headers).map(([key, value]) => [key, String(value)]),
+  );
+}
+
 function makeApi(queue: QueuedResponse[]) {
-  const calls: { url: string; method: string; body: unknown }[] = [];
+  const calls: {
+    url: string;
+    method: string;
+    body: unknown;
+    headers: Record<string, string>;
+  }[] = [];
   let idx = 0;
   const fetchImpl: Fetch = jest.fn(async (input, init) => {
     const url = typeof input === 'string' ? input : String(input);
@@ -44,6 +60,7 @@ function makeApi(queue: QueuedResponse[]) {
       url,
       method: init?.method ?? 'GET',
       body: rawBody ? JSON.parse(rawBody) : undefined,
+      headers: requestHeaders(init?.headers),
     });
     const next = queue[idx++];
     if (!next) throw new Error(`Unexpected fetch #${idx}: ${url}`);
@@ -143,9 +160,175 @@ describe('ConcordApi DM and Friends methods', () => {
     expect(noLast.lastMessage).toBeNull();
   });
 
+  it('coalesces the credential-free collection capability probe', async () => {
+    const { api, calls } = makeApi([
+      { status: 200, body: { features: { collectionPagesV1: true } } },
+    ]);
+
+    await expect(
+      Promise.all([
+        api.getCollectionCapabilities(),
+        api.getCollectionCapabilities(),
+      ]),
+    ).resolves.toEqual([
+      { collectionPagesV1: true },
+      { collectionPagesV1: true },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(`${BASE}/server/capabilities`);
+    expect(calls[0].headers.authorization).toBeUndefined();
+  });
+
+  it.each([
+    [{ features: { collectionPagesV1: false } }, false],
+    [{ features: {} }, false],
+  ])(
+    'treats a valid missing or false capability flag as legacy support',
+    async (body, expected) => {
+      const { api } = makeApi([{ status: 200, body }]);
+      await expect(api.getCollectionCapabilities()).resolves.toEqual({
+        collectionPagesV1: expected,
+      });
+    },
+  );
+
+  it('collects negotiated pages once, keeps server order, and marks deferred previews', async () => {
+    const secondId = '66666666-6666-4666-8666-666666666666';
+    const { api, calls } = makeApi([
+      { status: 200, body: { features: { collectionPagesV1: true } } },
+      {
+        status: 200,
+        body: {
+          conversations: [
+            rawConv({ id: CONV_ID, last_message_deferred: true }),
+          ],
+          next_cursor: 'cursor /+?=',
+        },
+      },
+      {
+        status: 200,
+        body: {
+          conversations: [rawConv({ id: secondId })],
+          next_cursor: null,
+        },
+      },
+    ]);
+
+    const snapshot = await api.listDmConversationSnapshot();
+    expect(snapshot.serverOrdered).toBe(true);
+    expect(snapshot.conversations.map(conversation => conversation.id)).toEqual(
+      [CONV_ID, secondId],
+    );
+    expect(snapshot.conversations[0].lastMessageDeferred).toBe(true);
+    expect(calls.slice(1).map(call => call.url)).toEqual([
+      `${BASE}/dm/conversations?page=v1`,
+      `${BASE}/dm/conversations?page=v1&cursor=cursor%20%2F%2B%3F%3D`,
+    ]);
+  });
+
+  it('rejects a repeated negotiated cursor without publishing a partial DM snapshot', async () => {
+    const { api } = makeApi([
+      { status: 200, body: { features: { collectionPagesV1: true } } },
+      {
+        status: 200,
+        body: { conversations: [rawConv()], next_cursor: 'again' },
+      },
+      {
+        status: 200,
+        body: {
+          conversations: [
+            rawConv({ id: '66666666-6666-4666-8666-666666666666' }),
+          ],
+          next_cursor: 'again',
+        },
+      },
+    ]);
+
+    await expect(api.listDmConversationSnapshot()).rejects.toThrow(
+      /cursor|continuation|progress/i,
+    );
+  });
+  it('retries one transient negotiated page and restarts only an invalid continuation', async () => {
+    const { api, calls } = makeApi([
+      { status: 200, body: { features: { collectionPagesV1: true } } },
+      {
+        status: 429,
+        body: { code: 'RATE_LIMITED' },
+        headers: { 'retry-after': '0' },
+      },
+      {
+        status: 200,
+        body: { conversations: [rawConv()], next_cursor: 'next' },
+      },
+      { status: 400, body: { code: 'invalid_page' } },
+      { status: 200, body: { conversations: [rawConv()], next_cursor: null } },
+    ]);
+
+    const snapshot = await api.listDmConversationSnapshot();
+    expect(snapshot.conversations).toHaveLength(1);
+    expect(calls.slice(1).map(call => call.url)).toEqual([
+      `${BASE}/dm/conversations?page=v1`,
+      `${BASE}/dm/conversations?page=v1`,
+      `${BASE}/dm/conversations?page=v1&cursor=next`,
+      `${BASE}/dm/conversations?page=v1`,
+    ]);
+  });
+
+  it('does not restart after invalid_page on the first page', async () => {
+    const { api, calls } = makeApi([
+      { status: 200, body: { features: { collectionPagesV1: true } } },
+      { status: 400, body: { code: 'invalid_page' } },
+    ]);
+    await expect(api.listDmConversationSnapshot()).rejects.toMatchObject({
+      status: 400,
+      code: 'invalid_page',
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('keeps selected people separate from a one-shot reaction write', async () => {
+    const emoji = '❤️';
+    const { api, calls } = makeApi([
+      { status: 200, body: { users: [], next_cursor: null } },
+      { status: 409, body: { code: 'collection_limit', limit: 20 } },
+    ]);
+    await expect(
+      api.getMessageReactionUsers(REQ_ID, emoji, 'a+b'),
+    ).resolves.toEqual({
+      users: [],
+      nextCursor: null,
+    });
+    await expect(
+      api.toggleMessageReaction(REQ_ID, emoji),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'collection_limit',
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({
+      url: `${BASE}/messages/${REQ_ID}/reactions?page=v1&view=users&emoji=${encodeURIComponent(emoji)}&cursor=a%2Bb`,
+      method: 'GET',
+    });
+    expect(calls[1]).toMatchObject({
+      url: `${BASE}/messages/${REQ_ID}/reactions?reaction_summary=v1`,
+      method: 'PUT',
+      body: { emoji },
+    });
+  });
+
+  it('rejects a whitespace continuation cursor before requesting another page', async () => {
+    const { api, calls } = makeApi([
+      { status: 200, body: { features: { collectionPagesV1: true } } },
+      { status: 200, body: { conversations: [rawConv()], next_cursor: '  ' } },
+    ]);
+
+    await expect(api.listDmConversationSnapshot()).rejects.toThrow(/cursor/i);
+    expect(calls).toHaveLength(2);
+  });
   it('lists, gets, opens, creates, renames, hides, unhides, and deletes conversations', async () => {
     const { api, calls } = makeApi([
       LOGIN_OK,
+      { status: 200, body: { features: { collectionPagesV1: false } } },
       { status: 200, body: { conversations: [rawConv()] } },
       { status: 200, body: { conversation: rawConv() } },
       { status: 200, body: { conversation: rawConv({ is_group: false }) } },
@@ -172,11 +355,11 @@ describe('ConcordApi DM and Friends methods', () => {
     await api.unhideDmConversation(CONV_ID);
     await api.deleteGroupDm(CONV_ID);
 
-    expect(calls[5].body).toEqual({
+    expect(calls[6].body).toEqual({
       user_ids: [PEER_ID],
       name: 'a'.repeat(100),
     });
-    expect(calls[6].body).toEqual({ name: 'New Name' });
+    expect(calls[7].body).toEqual({ name: 'New Name' });
 
     await expect(api.createGroupDm([])).rejects.toThrow('1 to 9');
     await expect(api.getDmConversation('../bad')).rejects.toThrow(
@@ -267,7 +450,10 @@ describe('ConcordApi DM and Friends methods', () => {
         },
       },
       { status: 200, body: { id: REQ_ID, status: 'pending', created_at: 't' } },
-      { status: 200, body: { id: REQ_ID, status: 'accepted', created_at: 't' } },
+      {
+        status: 200,
+        body: { id: REQ_ID, status: 'accepted', created_at: 't' },
+      },
       { status: 200, body: {} },
       { status: 200, body: {} },
       { status: 200, body: {} },

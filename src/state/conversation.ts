@@ -11,9 +11,11 @@ import type { Attachment, ConcordApi, DmEncrypted } from '../core/ConcordApi';
 import {
   DmSocket,
   type DmMessage,
+  type DmReactionEvent,
   type DmSocketOpenOptions,
 } from '../core/DmSocket';
 import { createSocket } from '../core/socket';
+import type { ReactionSummary } from '../types/chat';
 
 /** One decrypted line of a conversation. */
 export type ChatLine = {
@@ -28,6 +30,9 @@ export type ChatLine = {
   gifSlug?: string;
   /** Details of the attached files, which stay encrypted on the server. */
   attachments?: Attachment[];
+  /** Negotiated count-only reaction summaries; absent on legacy servers. */
+  reactions?: ReactionSummary[];
+  reactionsNextCursor?: string | null;
 };
 
 const UNREADABLE = 'This message could not be decrypted.';
@@ -143,6 +148,168 @@ export class Conversation {
   private readonly opening = new AbortController();
   /** Live messages decrypt one at a time, so a slow key lookup cannot reorder them. */
   private live: Promise<void> = Promise.resolve();
+  /** Latest socket update per message/symbol, retained until history includes it. */
+  private readonly pendingReactions = new Map<string, DmReactionEvent>();
+  /** A deletion received before history must win over that later history response. */
+  private readonly deletedMessageIds = new Set<string>();
+  private readonly reactionMutations = new Map<string, Promise<void>>();
+  private readonly reactionReconciliations = new Map<string, Promise<void>>();
+
+  private reactionKey(messageId: string, emoji: string): string {
+    return `${messageId}\u0000${emoji}`;
+  }
+
+  private applyReactionToLine(
+    line: ChatLine,
+    event: DmReactionEvent,
+  ): ChatLine {
+    if (event.reaction === undefined) return line;
+    const reactions = line.reactions ?? [];
+    const existing = reactions.find(reaction => reaction.emoji === event.emoji);
+    if (event.reaction === null || event.reaction.count === 0) {
+      const next = reactions.filter(reaction => reaction.emoji !== event.emoji);
+      return next.length === reactions.length
+        ? line
+        : { ...line, reactions: next };
+    }
+    // The shared socket aggregate has no viewer identity. Only the actor may
+    // alter the local selected state; everybody else preserves what we know.
+    const next: ReactionSummary = {
+      emoji: event.reaction.emoji,
+      count: event.reaction.count,
+      me:
+        event.userId === this.me
+          ? event.action === 'added'
+          : (existing?.me ?? false),
+      users: existing?.users ?? [],
+      custom_emoji: event.reaction.customEmoji,
+    };
+    const index = reactions.findIndex(
+      reaction => reaction.emoji === event.emoji,
+    );
+    const updated =
+      index < 0
+        ? [...reactions, next]
+        : reactions.map((reaction, i) => (i === index ? next : reaction));
+    return { ...line, reactions: updated };
+  }
+
+  private applyPendingReactions(line: ChatLine): ChatLine {
+    let next = line;
+    for (const event of this.pendingReactions.values()) {
+      if (event.messageId === line.id)
+        next = this.applyReactionToLine(next, event);
+    }
+    return next;
+  }
+
+  private receiveReaction(event: DmReactionEvent): void {
+    if (!this.isCurrent() || event.conversationId !== this.id) return;
+    if (this.deletedMessageIds.has(event.messageId)) return;
+    this.pendingReactions.set(
+      this.reactionKey(event.messageId, event.emoji),
+      event,
+    );
+    let changed = false;
+    this.lines = this.lines.map(line => {
+      if (line.id !== event.messageId) return line;
+      const next = this.applyReactionToLine(line, event);
+      changed ||= next !== line;
+      return next;
+    });
+    if (changed) this.onChange?.();
+  }
+
+  private receiveDeletion(event: {
+    conversationId: string;
+    messageId: string;
+  }): void {
+    if (!this.isCurrent() || event.conversationId !== this.id) return;
+    this.deletedMessageIds.add(event.messageId);
+    for (const [key, reaction] of this.pendingReactions) {
+      if (reaction.messageId === event.messageId)
+        this.pendingReactions.delete(key);
+    }
+    const remaining = this.lines.filter(line => line.id !== event.messageId);
+    if (remaining.length !== this.lines.length) {
+      this.lines = remaining;
+      this.onChange?.();
+    }
+  }
+
+  private reconcileReactions(messageId: string): Promise<void> {
+    const current = this.reactionReconciliations.get(messageId);
+    if (current) return current;
+    const work = this.api
+      .getMessageReactionPage(messageId)
+      .then(page => {
+        if (
+          !this.isCurrent() ||
+          this.deletedMessageIds.has(messageId) ||
+          !this.lines.some(line => line.id === messageId)
+        )
+          return;
+        this.lines = this.lines.map(line =>
+          line.id === messageId
+            ? {
+                ...line,
+                reactions: page.reactions,
+                reactionsNextCursor: page.nextCursor,
+              }
+            : line,
+        );
+        this.onChange?.();
+      })
+      .finally(() => {
+        if (this.reactionReconciliations.get(messageId) === work)
+          this.reactionReconciliations.delete(messageId);
+      });
+    this.reactionReconciliations.set(messageId, work);
+    return work;
+  }
+
+  /** Toggles one existing symbol once; ambiguous writes reconcile with a read. */
+  async toggleReaction(messageId: string, emoji: string): Promise<void> {
+    if (!this.isCurrent() || this.deletedMessageIds.has(messageId))
+      throw new Error('Conversation closed');
+    const key = this.reactionKey(messageId, emoji);
+    const pending = this.reactionMutations.get(key);
+    if (pending) return pending;
+    const work = this.api
+      .toggleMessageReaction(messageId, emoji)
+      .then(result => {
+        if (!this.isCurrent() || this.deletedMessageIds.has(messageId)) return;
+        if (result.reaction) {
+          this.receiveReaction({
+            conversationId: this.id,
+            messageId,
+            emoji,
+            userId: this.me,
+            action: result.action,
+            reaction: {
+              emoji: result.reaction.emoji,
+              count: result.reaction.count,
+              me: result.reaction.me,
+              customEmoji: result.reaction.custom_emoji,
+            },
+          });
+          return;
+        }
+        return this.reconcileReactions(messageId);
+      })
+      .catch(async error => {
+        // A response lost after the server applied the write is ambiguous. Read
+        // once before a later intentional tap, never retry the mutation itself.
+        await this.reconcileReactions(messageId).catch(() => {});
+        throw error;
+      })
+      .finally(() => {
+        if (this.reactionMutations.get(key) === work)
+          this.reactionMutations.delete(key);
+      });
+    this.reactionMutations.set(key, work);
+    return work;
+  }
 
   constructor(
     private readonly api: ConcordApi,
@@ -229,6 +396,8 @@ export class Conversation {
     m: Pick<DmEncrypted, 'id' | 'userId' | 'content' | 'keyVersion'> & {
       sender?: string;
       attachments?: Attachment[];
+      reactions?: ReactionSummary[];
+      reactionsNextCursor?: string | null;
     },
   ): Promise<ChatLine> {
     const base: ChatLine = {
@@ -238,6 +407,9 @@ export class Conversation {
       text: '',
     };
     if (m.attachments?.length) base.attachments = m.attachments;
+    if (m.reactions?.length) base.reactions = m.reactions;
+    if (m.reactionsNextCursor !== undefined)
+      base.reactionsNextCursor = m.reactionsNextCursor;
     const open = async (version: number) =>
       unwrap(await decryptMessage(m.content, await this.keyFor(version)));
     try {
@@ -302,8 +474,13 @@ export class Conversation {
   }
 
   private add(line: ChatLine): void {
-    if (!this.isCurrent() || this.lines.some(l => l.id === line.id)) return;
-    this.lines = [...this.lines, line];
+    if (
+      !this.isCurrent() ||
+      this.deletedMessageIds.has(line.id) ||
+      this.lines.some(l => l.id === line.id)
+    )
+      return;
+    this.lines = [...this.lines, this.applyPendingReactions(line)];
     this.onChange?.();
   }
 
@@ -331,6 +508,8 @@ export class Conversation {
       this.dropped = true;
       this.onChange?.();
     };
+    socket.onReaction = event => this.receiveReaction(event);
+    socket.onMessageDeleted = event => this.receiveDeletion(event);
     socket.onMessage = (m: DmMessage) => {
       if (!this.isCurrent() || m.conversationId !== this.id) return;
       const next: Promise<void> = this.live
@@ -359,7 +538,9 @@ export class Conversation {
 
     const history = await this.api.dmHistory(this.id);
     if (!this.isCurrent()) return;
-    const lines = await Promise.all(history.map(m => this.decrypt(m)));
+    const lines = (await Promise.all(history.map(m => this.decrypt(m))))
+      .filter(line => !this.deletedMessageIds.has(line.id))
+      .map(line => this.applyPendingReactions(line));
     if (!this.isCurrent()) return;
     // Live messages may have arrived meanwhile. Those that arrived before the last one the
     // page also holds are older than the page's end and go before it; the rest after it.

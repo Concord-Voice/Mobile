@@ -49,7 +49,7 @@ The JavaScript bundle is part of the trust boundary. It handles passwords and di
 
 ## Open a conversation
 
-1. The Messages tab requests the user's conversations over HTTPS.
+1. The Messages tab checks the active server's public capabilities and requests conversations over HTTPS. With `collectionPagesV1`, it follows opaque continuations until an explicit null, preserving server order even for a deferred preview. A failed refresh keeps the last authorized list. A legacy server uses its existing conversation response.
 2. The selected conversation requests a ticket and opens the control-plane WebSocket.
 3. The socket sends the origin `app://concord-mobile`. The server must allow this origin.
 4. The client subscribes before it requests the newest history page. Live events can arrive during that request.
@@ -57,6 +57,8 @@ The JavaScript bundle is part of the trust boundary. It handles passwords and di
 6. Native code uses the RSA identity key to unwrap each conversation key with RSA-OAEP. It decrypts message text with AES-256-GCM.
 7. The client merges the history and live messages by message identifier. An unreadable message stays visible with an explanation.
 8. For a reply, native code encrypts the text under the current conversation key. The socket waits for the server acknowledgment.
+
+On compatible servers the newest history page includes reaction counts and the current user's selection. These sit outside the encrypted message body. The active conversation socket reconciles reaction events. Tapping a chip changes your reaction. **View reactions** opens a sheet without requesting people. Selecting an emoji requests one authorized page of people. The sheet keeps the people cursor separate from the symbol cursor and discards the list on dismissal or loss of access.
 
 The conversation keeps handles for open epochs. After another client starts a rotation, a readable peer message under the newer epoch confirms that key for sending. If the socket drops, the user reopens the conversation. A server overload response can delay that attempt across all conversations in the same session.
 

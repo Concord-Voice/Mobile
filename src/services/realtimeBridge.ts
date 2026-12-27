@@ -22,6 +22,7 @@ import {
   handleKeyRevocationRotation,
   hydrateConversations,
   markConversationRemoved,
+  scheduleConversationHydration,
   refreshConversation,
 } from './dmService';
 import { hydrateFriends } from './friendService';
@@ -268,10 +269,7 @@ function handleParticipantRemoved(
   });
 }
 
-function handleDmMessage(
-  event: EventOf<'dm_message'>,
-  api: ConcordApi,
-): void {
+function handleDmMessage(event: EventOf<'dm_message'>, api: ConcordApi): void {
   const d = event.data;
   const store = useDMStore.getState();
   if (d.content !== undefined && d.created_at) {
@@ -290,12 +288,21 @@ function handleDmMessage(
     });
   }
   const selfId = safeSelfUserId(api);
-  if (d.user_id !== selfId && store.activeConversationId !== d.conversation_id) {
+  if (
+    d.user_id !== selfId &&
+    store.activeConversationId !== d.conversation_id
+  ) {
     store.incrementUnread(d.conversation_id);
+  }
+  if (store.preserveServerOrder) {
+    scheduleConversationHydration(api).catch(() => {});
   }
 }
 
-function handleDmUnreadNotify(event: EventOf<'dm_unread_notify'>): void {
+function handleDmUnreadNotify(
+  event: EventOf<'dm_unread_notify'>,
+  api: ConcordApi,
+): void {
   const d = event.data;
   const store = useDMStore.getState();
   const lm = d.last_message;
@@ -312,6 +319,9 @@ function handleDmUnreadNotify(event: EventOf<'dm_unread_notify'>): void {
   }
   if (store.activeConversationId !== d.conversation_id) {
     store.incrementUnread(d.conversation_id);
+  }
+  if (store.preserveServerOrder) {
+    scheduleConversationHydration(api).catch(() => {});
   }
 }
 
@@ -365,6 +375,9 @@ export function attachRealtimeBridge(
         return;
       }
       sawDisconnect = false;
+      if (typeof api.invalidateCollectionCapabilities === 'function') {
+        api.invalidateCollectionCapabilities();
+      }
       if (!isActive()) {
         return;
       }
@@ -411,8 +424,12 @@ export function attachRealtimeBridge(
     }),
     ws.on('profile_updated', event => handleProfileUpdated(event, origin)),
     ws.on('dm_conversation_created', event => {
+      const store = useDMStore.getState();
       const parsed = parseDmConversation(event.data.conversation, origin);
-      useDMStore.getState().upsertConversation(parsed);
+      store.upsertConversation(parsed);
+      if (store.preserveServerOrder) {
+        scheduleConversationHydration(api).catch(() => {});
+      }
     }),
     ws.on('dm_participant_added', event =>
       handleParticipantAdded(event, api, isActive),
@@ -473,12 +490,10 @@ export function attachRealtimeBridge(
         if (Number.isFinite(cutoff)) {
           const existing = useChatStore.getState().messagesByScope.get(convId);
           if (existing) {
-            useChatStore
-              .getState()
-              .setMessages(
-                convId,
-                existing.filter(m => Date.parse(m.created_at) >= cutoff),
-              );
+            useChatStore.getState().setMessages(
+              convId,
+              existing.filter(m => Date.parse(m.created_at) >= cutoff),
+            );
           }
         }
       } else {
@@ -504,7 +519,7 @@ export function attachRealtimeBridge(
         refreshConversation(api, convId).catch(() => {});
       }
     }),
-    ws.on('dm_unread_notify', handleDmUnreadNotify),
+    ws.on('dm_unread_notify', event => handleDmUnreadNotify(event, api)),
     ws.on('key_needed', () => {
       // Fail closed until a RecipientKeyGate authenticates pending recipients.
       if (!e2eeService.hasRecipientKeyGate()) {

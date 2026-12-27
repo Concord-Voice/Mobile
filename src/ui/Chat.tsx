@@ -46,6 +46,7 @@ import { describeError, useSession } from '../state/session';
 import { useSecurityStore } from '../stores/securityStore';
 import type { DMConversation } from '../stores/dmStore';
 import { colors } from './theme';
+import { ReactionSheet } from './ReactionSheet';
 
 // ponytail: GIF lookups are kept for the app run, because the proxy allows 30 a
 // minute per user. Persist them if GIF-heavy conversations still hit that limit.
@@ -836,9 +837,7 @@ export function Chat({
   onBack: () => void;
   conversation?: DMConversation;
   onOpenGroupInfo?: () => void;
-  open?: (
-    ...args: ConstructorParameters<typeof Conversation>
-  ) => Pick<
+  open?: (...args: ConstructorParameters<typeof Conversation>) => Pick<
     Conversation,
     | 'lines'
     | 'dropped'
@@ -847,7 +846,9 @@ export function Chat({
     | 'send'
     | 'close'
     | 'openAttachment'
-  >;
+  > & {
+    toggleReaction?: Conversation['toggleReaction'];
+  };
 }>) {
   const { api, identity, stage } = useSession();
   const insets = useSafeAreaInsets();
@@ -878,6 +879,9 @@ export function Chat({
   const [, refresh] = useReducer((n: number) => n + 1, 0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reactionMessageId, setReactionMessageId] = useState<string | null>(
+    null,
+  );
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const liveConversation = useRef<typeof conversation>(null);
@@ -907,6 +911,8 @@ export function Chat({
   );
 
   const lines = conversation?.lines ?? [];
+  const reactionMessage =
+    lines.find(line => line.id === reactionMessageId) ?? null;
   // Animated attachments follow the GIF setting too.
   const hasGifs = lines.some(
     l => l.gifSlug || l.attachments?.some(a => a.fileType === 'animated'),
@@ -954,6 +960,29 @@ export function Chat({
       conversation.close();
     };
   }, [conversation]);
+
+  useEffect(() => {
+    if (reactionMessageId && !reactionMessage) setReactionMessageId(null);
+  }, [reactionMessage, reactionMessageId]);
+
+  const toggleReaction = async (
+    messageId: string,
+    emoji: string,
+  ): Promise<void> => {
+    if (
+      !conversation ||
+      !conversation.toggleReaction ||
+      liveConversation.current !== conversation
+    )
+      return;
+    setError(null);
+    try {
+      await conversation.toggleReaction(messageId, emoji);
+    } catch (reason) {
+      if (liveConversation.current === conversation)
+        setError(describeError(reason));
+    }
+  };
 
   const send = async () => {
     const text = draft.trim();
@@ -1052,8 +1081,46 @@ export function Chat({
             {item.text || item.gifSlug || item.attachments?.length ? null : (
               <Text style={styles.unreadable}>Empty message</Text>
             )}
+            {item.reactions?.length ? (
+              <View style={styles.reactions}>
+                <View style={styles.reactionChips}>
+                  {item.reactions.map(reaction => (
+                    <Pressable
+                      key={reaction.emoji}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${reaction.custom_emoji?.name ?? reaction.emoji}, ${reaction.count} reactions${reaction.me ? ', you reacted' : ''}`}
+                      onPress={() => {
+                        toggleReaction(item.id, reaction.emoji).catch(() => {});
+                      }}
+                      style={[
+                        styles.reactionChip,
+                        reaction.me ? styles.reactionMine : null,
+                      ]}
+                    >
+                      <Text style={styles.reactionText}>
+                        {reaction.custom_emoji?.name ? `:${reaction.custom_emoji.name}:` : reaction.emoji} {reaction.count}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="View reactions"
+                  onPress={() => setReactionMessageId(item.id)}
+                  style={styles.viewReactions}
+                >
+                  <Text style={styles.viewReactionsText}>View reactions</Text>
+                </Pressable>
+              </View>
+            ) : null}
           </View>
         )}
+      />
+      <ReactionSheet
+        visible={reactionMessageId !== null}
+        api={api}
+        message={reactionMessage}
+        onClose={() => setReactionMessageId(null)}
       />
       <View
         style={[
@@ -1118,6 +1185,23 @@ const styles = StyleSheet.create({
   attachment: { color: colors.textMuted, fontSize: 15 },
   hint: { color: colors.accent, fontSize: 13, marginTop: 2 },
   gif: { borderRadius: 8, marginTop: 2 },
+  reactions: { marginTop: 6, gap: 4 },
+  reactionChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+  reactionChip: {
+    borderRadius: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    backgroundColor: colors.bgPrimary,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  reactionMine: {
+    borderColor: colors.accent,
+    backgroundColor: colors.bgActive,
+  },
+  reactionText: { color: colors.text, fontSize: 13 },
+  viewReactions: { alignSelf: 'flex-start', paddingVertical: 2 },
+  viewReactionsText: { color: colors.accent, fontSize: 13 },
   composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',

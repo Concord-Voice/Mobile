@@ -1,4 +1,8 @@
-import { ConcordApi, type Attachment } from '../core/ConcordApi';
+import {
+  ConcordApi,
+  type Attachment,
+  type DmEncrypted,
+} from '../core/ConcordApi';
 import {
   DmSocket,
   type DmMessage,
@@ -38,7 +42,12 @@ const crypto = jest.requireMock('../ConcordCrypto') as Record<
 
 const ME = 'me';
 const PEER = 'peer';
-const row = (id: string, content: string, keyVersion = 1, userId = PEER) => ({
+const row = (
+  id: string,
+  content: string,
+  keyVersion = 1,
+  userId = PEER,
+): DmEncrypted => ({
   id,
   userId,
   sender: 'Peer',
@@ -90,6 +99,8 @@ function setup(history = [row('m1', '1:hi'), row('m2', '2:rotated', 2)]) {
   };
   const socket = {
     onMessage: null as ((m: DmMessage) => void) | null,
+    onReaction: null as DmSocket['onReaction'],
+    onMessageDeleted: null as DmSocket['onMessageDeleted'],
     onDropped: null as (() => void) | null,
     subscribe: jest.fn(async () => {}),
     send: jest.fn(async () => 'sent-1'),
@@ -153,6 +164,62 @@ test('decrypts history under each message epoch and follows live', async () => {
   expect(changes).toHaveBeenCalled();
 });
 
+test('applies same-conversation reaction summaries without adopting another actor as me', async () => {
+  const { conv, socket } = setup([
+    {
+      ...row('m1', '1:hi'),
+      reactions: [{ emoji: '👍', count: 2, me: true }],
+      reactionsNextCursor: null,
+    },
+  ]);
+  await conv.start();
+
+  socket.onReaction?.({
+    conversationId: 'c1',
+    messageId: 'm1',
+    emoji: '👍',
+    userId: PEER,
+    action: 'added',
+    reaction: { emoji: '👍', count: 3, me: false },
+  });
+  socket.onReaction?.({
+    conversationId: 'other',
+    messageId: 'm1',
+    emoji: '👍',
+    userId: ME,
+    action: 'removed',
+    reaction: { emoji: '👍', count: 2, me: false },
+  });
+
+  expect(conv.lines[0].reactions).toEqual([
+    expect.objectContaining({ emoji: '👍', count: 3, me: true }),
+  ]);
+});
+
+test('serializes repeated reaction taps and adopts the viewer-specific mutation summary', async () => {
+  const { api, conv } = setup([
+    { ...row('m1', '1:hi'), reactions: [{ emoji: '👍', count: 1, me: false }] },
+  ]);
+  const toggle = jest.fn().mockResolvedValue({
+    action: 'added',
+    reaction: { emoji: '👍', count: 2, me: true },
+  });
+  (
+    api as unknown as { toggleMessageReaction: jest.Mock }
+  ).toggleMessageReaction = toggle;
+  await conv.start();
+
+  await Promise.all([
+    conv.toggleReaction('m1', '👍'),
+    conv.toggleReaction('m1', '👍'),
+  ]);
+
+  expect(toggle).toHaveBeenCalledTimes(1);
+  expect(toggle).toHaveBeenCalledWith('m1', '👍');
+  expect(conv.lines[0].reactions).toEqual([
+    expect.objectContaining({ emoji: '👍', count: 2, me: true }),
+  ]);
+});
 test('marks what it cannot decrypt and unwraps GIF envelopes', async () => {
   const { conv } = setup([
     row('m0', '2:legacy', 1),
@@ -779,8 +846,7 @@ test('an actual native 1013 close in DmSocket blocks a different DM on the same 
     onmessage: null as ((event: { data: unknown }) => void) | null,
     onerror: null as (() => void) | null,
     onclose: null as
-      | ((event: { code?: unknown; reason?: unknown }) => void)
-      | null,
+      ((event: { code?: unknown; reason?: unknown }) => void) | null,
   };
   const openSocket = jest.fn(
     (url: string, options?: unknown) =>
@@ -871,6 +937,13 @@ test('native 1013 uses the real API-owned gate across DMs until an exact manual 
   try {
     const fetchImpl = jest.fn(async (url: string, _init: RequestInit) => {
       let body: Record<string, unknown>;
+      if (url.endsWith('/server/capabilities')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ features: { collectionPagesV1: false } }),
+        } as Response;
+      }
       if (url.endsWith('/auth/ws-ticket')) body = { ticket: 'ticket' };
       else if (url.endsWith('/messages')) body = { messages: [] };
       else if (url.endsWith('/read')) body = {};

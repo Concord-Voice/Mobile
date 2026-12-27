@@ -44,8 +44,12 @@ function mockApi(overrides: Partial<Record<keyof ConcordApi, unknown>> = {}) {
   return {
     userId: 'self',
     listDmConversations: jest.fn().mockResolvedValue([makeConv()]),
-    getDmConversation: jest.fn().mockResolvedValue(makeConv({ name: 'Refreshed' })),
-    openDmConversation: jest.fn().mockResolvedValue(makeConv({ isGroup: false })),
+    getDmConversation: jest
+      .fn()
+      .mockResolvedValue(makeConv({ name: 'Refreshed' })),
+    openDmConversation: jest
+      .fn()
+      .mockResolvedValue(makeConv({ isGroup: false })),
     openPersonalThread: jest.fn().mockResolvedValue(
       makeConv({
         id: 'personal-1',
@@ -69,22 +73,24 @@ function mockApi(overrides: Partial<Record<keyof ConcordApi, unknown>> = {}) {
     updateGroupMemberRole: jest.fn().mockResolvedValue(undefined),
     deleteGroupDm: jest.fn().mockResolvedValue(undefined),
     hideDmConversation: jest.fn().mockResolvedValue(undefined),
-    e2eeRawRequest: jest.fn().mockImplementation((method: string, path: string) => {
-      if (method === 'GET' && path.endsWith('/public-key')) {
+    e2eeRawRequest: jest
+      .fn()
+      .mockImplementation((method: string, path: string) => {
+        if (method === 'GET' && path.endsWith('/public-key')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            retryAfter: null,
+            data: { public_key: 'pk-b64', key_version: 2 },
+          });
+        }
         return Promise.resolve({
           ok: true,
           status: 200,
           retryAfter: null,
-          data: { public_key: 'pk-b64', key_version: 2 },
+          data: {},
         });
-      }
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        retryAfter: null,
-        data: {},
-      });
-    }),
+      }),
     ...overrides,
   } as unknown as ConcordApi;
 }
@@ -97,6 +103,40 @@ describe('dmService', () => {
     useDMStore.getState().reset();
   });
 
+  it('preserves negotiated server order while retaining the legacy list fallback', async () => {
+    const first = makeConv({
+      id: 'deferred-first',
+      createdAt: '2020-01-01T00:00:00.000Z',
+      lastMessageDeferred: true,
+    });
+    const second = makeConv({
+      id: 'newer-created-second',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    const snapshot = jest.fn().mockResolvedValue({
+      conversations: [first, second],
+      serverOrdered: true,
+    });
+    const api = mockApi({ listDmConversationSnapshot: snapshot });
+
+    await hydrateConversations(api);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(useDMStore.getState().conversations.map(c => c.id)).toEqual([
+      'deferred-first',
+      'newer-created-second',
+    ]);
+    expect(useDMStore.getState().preserveServerOrder).toBe(true);
+
+    const legacyApi = mockApi({
+      listDmConversations: jest.fn().mockResolvedValue([first, second]),
+    });
+    await hydrateConversations(legacyApi);
+    expect(useDMStore.getState().conversations.map(c => c.id)).toEqual([
+      'newer-created-second',
+      'deferred-first',
+    ]);
+    expect(useDMStore.getState().preserveServerOrder).toBe(false);
+  });
   it('hydrates conversations into dmStore and excludes terminally removed ones', async () => {
     const api = mockApi();
     const list = await hydrateConversations(api);
@@ -150,14 +190,12 @@ describe('dmService', () => {
     jest
       .spyOn(e2eeService, 'getChannelKeyMaterial')
       .mockRejectedValueOnce(new E2EEKeyUnavailableError('NO_KEY_YET', true));
-    jest
-      .spyOn(e2eeService, 'createChannelKeys')
-      .mockResolvedValueOnce(
-        new Map([
-          ['self', 'wrap-self'],
-          ['peer-1', 'wrap-peer'],
-        ]),
-      );
+    jest.spyOn(e2eeService, 'createChannelKeys').mockResolvedValueOnce(
+      new Map([
+        ['self', 'wrap-self'],
+        ['peer-1', 'wrap-peer'],
+      ]),
+    );
     const invSpy = jest
       .spyOn(e2eeService, 'invalidateChannelKey')
       .mockImplementation(() => {});
@@ -521,11 +559,11 @@ describe('dmService', () => {
     jest
       .spyOn(e2eeService, 'getChannelKeyMaterial')
       .mockRejectedValue(new E2EEKeyUnavailableError('NO_KEY_YET', true));
-    await expect(ensureDmKey(failApi, 'conv-pk-fail', ['self'])).rejects.toThrow(
-      ApiError,
-    );
-    await expect(ensureDmKey(failApi, 'conv-pk-fail', ['self'])).rejects.toThrow(
-      'Concord API 429 PUBLIC_KEY_RATE_LIMITED',
-    );
+    await expect(
+      ensureDmKey(failApi, 'conv-pk-fail', ['self']),
+    ).rejects.toThrow(ApiError);
+    await expect(
+      ensureDmKey(failApi, 'conv-pk-fail', ['self']),
+    ).rejects.toThrow('Concord API 429 PUBLIC_KEY_RATE_LIMITED');
   });
 });

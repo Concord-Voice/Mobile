@@ -29,12 +29,17 @@ let lifecycleGeneration = 0;
 const conversationQueues = new Map<string, Promise<unknown>>();
 const conversationGenerations = new Map<string, number>();
 const retryAfterUntil = new Map<string, number>();
+let scheduledConversationHydrations = new WeakMap<
+  ConcordApi,
+  Promise<DMConversation[]>
+>();
 
 export function resetDmServiceState(): void {
   lifecycleGeneration += 1;
   conversationQueues.clear();
   conversationGenerations.clear();
   retryAfterUntil.clear();
+  scheduledConversationHydrations = new WeakMap();
 }
 
 function getConversationGeneration(conversationId: string): number {
@@ -250,27 +255,76 @@ async function uploadInitialKeys(
 
 const MAX_HYDRATE_ATTEMPTS = 2;
 
+type ConversationSnapshotReader = {
+  listDmConversationSnapshot?: () => Promise<{
+    conversations: DMConversation[];
+    serverOrdered: boolean;
+  }>;
+  listDmConversations: () => Promise<DMConversation[]>;
+};
+
+async function readConversationSnapshot(
+  api: ConcordApi,
+): Promise<{ conversations: DMConversation[]; serverOrdered: boolean }> {
+  const reader = api as unknown as ConversationSnapshotReader;
+  if (typeof reader.listDmConversationSnapshot === 'function') {
+    return reader.listDmConversationSnapshot();
+  }
+  return {
+    conversations: await reader.listDmConversations(),
+    serverOrdered: false,
+  };
+}
+
 export async function hydrateConversations(
   api: ConcordApi,
 ): Promise<DMConversation[]> {
   const gen = lifecycleGeneration;
-  for (let attempt = 0; attempt < MAX_HYDRATE_ATTEMPTS; attempt += 1) {
+  let attempt = 0;
+  while (attempt < MAX_HYDRATE_ATTEMPTS) {
     const startConvGens = new Map(conversationGenerations);
     const startMutationVersion = useDMStore.getState().mutationVersion;
-    const conversations = await api.listDmConversations();
+    const snapshot = await readConversationSnapshot(api);
     if (!isLifecycleCurrent(gen)) {
       return [];
     }
-    const surviving = conversations.filter(
+    const surviving = snapshot.conversations.filter(
       conv =>
-        getConversationGeneration(conv.id) === (startConvGens.get(conv.id) ?? 0),
+        getConversationGeneration(conv.id) ===
+        (startConvGens.get(conv.id) ?? 0),
     );
     if (useDMStore.getState().mutationVersion === startMutationVersion) {
-      useDMStore.getState().setConversations(surviving);
+      useDMStore.getState().setConversations(surviving, {
+        preserveServerOrder: snapshot.serverOrdered,
+      });
       return surviving;
     }
+    attempt += 1;
   }
   return useDMStore.getState().conversations;
+}
+
+/**
+ * Coalesces activity-driven refreshes into one microtask and lets the snapshot
+ * reader share any currently active tab or reconnect traversal.
+ */
+export function scheduleConversationHydration(
+  api: ConcordApi,
+): Promise<DMConversation[]> {
+  const pending = scheduledConversationHydrations.get(api);
+  if (pending) {
+    return pending;
+  }
+  const gen = lifecycleGeneration;
+  const task = Promise.resolve()
+    .then(() => (isLifecycleCurrent(gen) ? hydrateConversations(api) : []))
+    .finally(() => {
+      if (scheduledConversationHydrations.get(api) === task) {
+        scheduledConversationHydrations.delete(api);
+      }
+    });
+  scheduledConversationHydrations.set(api, task);
+  return task;
 }
 
 /**
@@ -521,8 +575,7 @@ export async function renameGroup(
       return;
     }
     // Control-plane emits no WS event on rename, so update locally on 200.
-    const normalized =
-      name === null ? null : name.trim().slice(0, 100) || null;
+    const normalized = name === null ? null : name.trim().slice(0, 100) || null;
     useDMStore.getState().updateConversation(conversationId, {
       name: normalized,
     });
