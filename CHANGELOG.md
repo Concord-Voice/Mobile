@@ -35,6 +35,7 @@ encrypted direct messages.
 
 ### Added
 
+- **Messages** — On compatible servers, browse long conversation lists and see who reacted to a message. Tap an existing emoji to add or remove your reaction.
 - **Messages:** Added end-to-end encrypted 1:1 DM creation, Notes to Self, group DM creation and administration (rename, add or remove members, roles, leave, and delete), friends management (Online, All, Pending requests, and Add Friend), live decrypted conversation previews, and real-time WebSocket updates.
 - **Security:** Added Account-Key Authority v1 pure-TS Hermes-safe verifier (`src/authority/`) verified against all 573 pinned Desktop parity vectors, backed by native P-384/RSA-PSS primitives and AES-256-GCM (with AAD) monotonic head storage (iOS alternating A/B encrypted files paired with Keychain commit headers; Android `AtomicFile` with `.bak` recovery and Keystore sealing key), plus an exposed `RecipientKeyGate` hook on `e2eeService` (ready for control-plane status endpoint wiring).
 - **Security:** Added platform-aware Android Google Play Integrity attestation reflection bridge (`ConcordAttestModule.kt`) with graceful degradation when unconfigured, alongside iOS App Attest.

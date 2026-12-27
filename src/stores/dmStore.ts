@@ -42,6 +42,10 @@ export interface DMConversation {
   createdBy?: string;
   participants: DMParticipant[];
   lastMessage: DMLastMessage | null;
+  /** Authoritative activity timestamp, even when a preview cannot be represented. */
+  lastActivity?: string;
+  /** The server omitted a large latest preview but retained this row's order. */
+  lastMessageDeferred?: boolean;
   unreadCount: number;
   createdAt: string;
   expirationPolicy?: ExpirationPolicy;
@@ -49,8 +53,12 @@ export interface DMConversation {
 
 function sortByActivity(list: DMConversation[]): DMConversation[] {
   return list.slice().sort((a, b) => {
-    const aParsed = Date.parse(a.lastMessage?.createdAt || a.createdAt);
-    const bParsed = Date.parse(b.lastMessage?.createdAt || b.createdAt);
+    const aParsed = Date.parse(
+      a.lastActivity || a.lastMessage?.createdAt || a.createdAt,
+    );
+    const bParsed = Date.parse(
+      b.lastActivity || b.lastMessage?.createdAt || b.createdAt,
+    );
     const aTime = Number.isFinite(aParsed) ? aParsed : 0;
     const bTime = Number.isFinite(bParsed) ? bParsed : 0;
     return bTime - aTime;
@@ -61,7 +69,12 @@ export interface DMState {
   conversations: DMConversation[];
   activeConversationId: string | null;
   mutationVersion: number;
-  setConversations(conversations: DMConversation[]): void;
+  /** True only for a negotiated full server snapshot. */
+  preserveServerOrder: boolean;
+  setConversations(
+    conversations: DMConversation[],
+    options?: { preserveServerOrder?: boolean },
+  ): void;
   upsertConversation(conversation: DMConversation): void;
   updateConversation(
     conversationId: string,
@@ -71,10 +84,7 @@ export interface DMState {
     userId: string,
     updates: Partial<Omit<DMParticipant, 'userId'>>,
   ): void;
-  updateLastMessage(
-    conversationId: string,
-    lastMessage: DMLastMessage,
-  ): void;
+  updateLastMessage(conversationId: string, lastMessage: DMLastMessage): void;
   incrementUnread(conversationId: string): void;
   clearUnread(conversationId: string): void;
   setActiveConversation(conversationId: string | null): void;
@@ -96,6 +106,7 @@ function initialState() {
     conversations: [] as DMConversation[],
     activeConversationId: null as string | null,
     mutationVersion: 0,
+    preserveServerOrder: false,
   };
 }
 
@@ -118,17 +129,33 @@ function removeFromView(
 export const useDMStore = create<DMState>((set, get) => ({
   ...initialState(),
 
-  setConversations(conversations) {
-    set({ conversations: sortByActivity(conversations) });
+  setConversations(conversations, options) {
+    const preserveServerOrder = options?.preserveServerOrder === true;
+    set({
+      conversations: preserveServerOrder
+        ? conversations.slice()
+        : sortByActivity(conversations),
+      preserveServerOrder,
+    });
   },
 
   upsertConversation(conversation) {
-    const current = get().conversations;
-    const filtered = current.filter(c => c.id !== conversation.id);
-    set({
-      conversations: sortByActivity([...filtered, conversation]),
-      mutationVersion: get().mutationVersion + 1,
-    });
+    const { conversations, preserveServerOrder, mutationVersion } = get();
+    let next: DMConversation[];
+    if (preserveServerOrder) {
+      // A single-row refresh carries no ordering information. Only insert new IDs.
+      const index = conversations.findIndex(c => c.id === conversation.id);
+      next = conversations.slice();
+      if (index === -1) {
+        next.unshift(conversation);
+      } else {
+        next[index] = conversation;
+      }
+    } else {
+      const others = conversations.filter(c => c.id !== conversation.id);
+      next = sortByActivity([...others, conversation]);
+    }
+    set({ conversations: next, mutationVersion: mutationVersion + 1 });
   },
 
   updateConversation(conversationId, updates) {
@@ -136,7 +163,7 @@ export const useDMStore = create<DMState>((set, get) => ({
       c.id === conversationId ? { ...c, ...updates } : c,
     );
     set({
-      conversations: sortByActivity(next),
+      conversations: get().preserveServerOrder ? next : sortByActivity(next),
       mutationVersion: get().mutationVersion + 1,
     });
   },
@@ -178,11 +205,16 @@ export const useDMStore = create<DMState>((set, get) => ({
         preservedKeyVersion !== undefined
           ? { ...lastMessage, keyVersion: preservedKeyVersion }
           : { ...lastMessage };
-      return { ...conv, lastMessage: merged };
+      return {
+        ...conv,
+        lastMessage: merged,
+        lastActivity: merged.createdAt,
+        lastMessageDeferred: false,
+      };
     });
     if (changed) {
       set({
-        conversations: sortByActivity(next),
+        conversations: get().preserveServerOrder ? next : sortByActivity(next),
         mutationVersion: get().mutationVersion + 1,
       });
     }

@@ -23,11 +23,7 @@ export interface ChatContext {
 }
 
 export type CallEventStatus =
-  | 'completed'
-  | 'missed'
-  | 'declined'
-  | 'canceled'
-  | 'failed';
+  'completed' | 'missed' | 'declined' | 'canceled' | 'failed';
 
 export interface ExpirationEventMessagePayload {
   kind: 'set' | 'changed' | 'cleared';
@@ -84,11 +80,22 @@ export interface ReactionUser {
   display_name?: string;
 }
 
+/** Optional server metadata for a custom reaction symbol. */
+export interface CustomEmojiReaction {
+  readonly id?: string;
+  readonly name?: string;
+  readonly is_animated?: boolean;
+  readonly server_id?: string;
+  readonly url?: string;
+}
+
 export interface ReactionSummary {
   emoji: string;
   count: number;
-  users: ReactionUser[];
+  /** Legacy servers can include identities; negotiated summaries intentionally omit them. */
+  users?: ReactionUser[];
   me: boolean;
+  custom_emoji?: CustomEmojiReaction;
 }
 
 export interface RepliedToMessage {

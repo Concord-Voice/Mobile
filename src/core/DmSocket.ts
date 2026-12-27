@@ -4,6 +4,12 @@
  */
 
 import { attachments, type Attachment } from './ConcordApi';
+import type { CustomEmojiReaction } from '../types/chat';
+import {
+  DMMessageDeleteSchema,
+  MessageReactionAddedSchema,
+  MessageReactionRemovedSchema,
+} from '../protocol/wsEvents';
 import {
   parseBudgetError,
   parseWsRetryAfterMs,
@@ -23,6 +29,24 @@ export type DmMessage = {
   attachments?: Attachment[];
 };
 
+/** Count-only reaction state carried by negotiated DM events. */
+export type DmReactionSummary = {
+  emoji: string;
+  count: number;
+  me: boolean;
+  customEmoji?: CustomEmojiReaction;
+};
+
+/** A reaction event accepted at the subscribed-DM socket boundary. */
+export type DmReactionEvent = {
+  conversationId: string;
+  messageId: string;
+  emoji: string;
+  userId: string;
+  action: 'added' | 'removed';
+  reaction?: DmReactionSummary | null;
+};
+
 const optionalText = (v: unknown) =>
   typeof v === 'string' && v ? v : undefined;
 
@@ -32,7 +56,9 @@ function isCapacityNonce(value: unknown): value is string {
   }
   try {
     // Each URI escape represents one UTF-8 byte.
-    return encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, 'x').length <= 128;
+    return (
+      encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, 'x').length <= 128
+    );
   } catch {
     return false;
   }
@@ -119,6 +145,51 @@ function dmMessage(frame: Frame): DmMessage | undefined {
   };
 }
 
+function dmReaction(frame: Frame): DmReactionEvent | undefined {
+  if (
+    frame.type !== 'message_reaction_added' &&
+    frame.type !== 'message_reaction_removed'
+  )
+    return undefined;
+  const schema =
+    frame.type === 'message_reaction_added'
+      ? MessageReactionAddedSchema
+      : MessageReactionRemovedSchema;
+  const parsed = schema.safeParse(frame);
+  if (!parsed.success) return undefined;
+  const { data } = parsed.data;
+  const conversationId = data.conversation_id ?? data.channel_id;
+  if (!conversationId) return undefined;
+  const summary = data.reaction_summary;
+  return {
+    conversationId,
+    messageId: data.message_id,
+    emoji: data.emoji,
+    userId: data.user_id,
+    action: parsed.data.type === 'message_reaction_added' ? 'added' : 'removed',
+    // Omitted means unknown, null explicitly collapses the symbol.
+    reaction: summary
+      ? {
+          emoji: summary.emoji,
+          count: summary.count,
+          me: summary.me,
+          customEmoji: summary.custom_emoji,
+        }
+      : summary,
+  };
+}
+
+function dmMessageDeleted(
+  frame: Frame,
+): { conversationId: string; messageId: string } | undefined {
+  if (frame.type !== 'dm_message_delete') return undefined;
+  const parsed = DMMessageDeleteSchema.safeParse(frame);
+  if (!parsed.success) return undefined;
+  const { conversation_id, channel_id, id } = parsed.data.data;
+  if (channel_id && channel_id !== conversation_id) return undefined;
+  return { conversationId: conversation_id, messageId: id };
+}
+
 export class DmSocket {
   private waiters: Array<Waiter<unknown>> = [];
   private closed = false;
@@ -128,6 +199,12 @@ export class DmSocket {
   private readonly abort = () => this.close();
   /** Every valid incoming DM, for a live conversation view. */
   onMessage: ((message: DmMessage) => void) | null = null;
+  /** Valid reaction state for the currently subscribed direct-message stream. */
+  onReaction: ((event: DmReactionEvent) => void) | null = null;
+  /** A direct-message deletion, for removing local state before history settles. */
+  onMessageDeleted:
+    ((event: { conversationId: string; messageId: string }) => void) | null =
+    null;
   /** Called when the server or network drops the socket (not on close()). */
   get onDropped(): (() => void) | null {
     return this.dropListener;
@@ -163,8 +240,7 @@ export class DmSocket {
         );
         return;
       }
-      const message = dmMessage(frame);
-      if (message) this.onMessage?.(message);
+      this.dispatch(frame);
       if (!this.usable()) return;
       for (const waiter of this.waiters) {
         const value = waiter.accept(frame);
@@ -185,6 +261,15 @@ export class DmSocket {
       this.notifyDrop();
     };
     options.signal?.addEventListener('abort', this.abort);
+  }
+
+  private dispatch(frame: Frame): void {
+    const message = dmMessage(frame);
+    if (message) this.onMessage?.(message);
+    const reaction = dmReaction(frame);
+    if (reaction) this.onReaction?.(reaction);
+    const deleted = dmMessageDeleted(frame);
+    if (deleted) this.onMessageDeleted?.(deleted);
   }
 
   private notifyDrop(): void {
@@ -265,7 +350,11 @@ export class DmSocket {
 
   private rejectCapacitySend(data: Frame['data']): void {
     const capacityError = new MessageStorageCapacityError();
-    if (!('nonce' in data || 'conversation_id' in data || 'channel_id' in data)) {
+    if (!(
+      'nonce' in data ||
+      'conversation_id' in data ||
+      'channel_id' in data
+    )) {
       this.failAll(capacityError);
       return;
     }
@@ -381,6 +470,9 @@ export class DmSocket {
     this.dropped = false;
     if (this.closed) return;
     this.closed = true;
+    this.onMessage = null;
+    this.onReaction = null;
+    this.onMessageDeleted = null;
     this.cleanup();
     this.failAll(new Error('Socket closed'));
     this.socket.close();
