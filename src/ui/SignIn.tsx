@@ -34,7 +34,7 @@ import {
 export const CVNET_SERVER_URL = 'https://api.concordvoice.chat';
 const SELF_HOSTING_HELP_URL = 'https://concordvoice.com/self-hosting';
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
-const BARE_LOOPBACK_RE = /^(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?$/i;
+const BARE_LOOPBACK_RE = /^(localhost|127\.0\.0\.1)(:\d+)?$/i;
 
 export type AuthMode =
   | 'connection-select'
@@ -308,6 +308,8 @@ function ConnectionSelectorView({
           onPress={onRestore}
         />
       ) : null}
+      <AuthNoticeLine />
+      <AuthErrorLine />
 
       <View style={styles.optionList}>
         {CONNECTION_OPTIONS.map(option => {
@@ -868,6 +870,9 @@ export function SignIn() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [ssoNote, setSsoNote] = useState<string | null>(null);
+  const [serverReturnMode, setServerReturnMode] = useState<
+    'login' | 'register' | 'forgot'
+  >('login');
 
   const activeServer = customServer ?? CVNET_SERVER_URL;
   const isSelfHosted = customServer !== null;
@@ -881,21 +886,32 @@ export function SignIn() {
   const handleSelectOption = (option: ConnectionOption) => {
     if (option === 'hosted-login') {
       setCustomServer(null);
+      setServerReturnMode('login');
       setMode('login');
       return;
     }
     if (option === 'hosted') {
       setCustomServer(null);
+      setServerReturnMode('login');
       setMode('register');
       return;
     }
+    setServerReturnMode('login');
     setMode('self-hosted');
   };
 
   const returnToSelector = () => {
     setCustomServer(null);
+    setEmail('');
+    setPassword('');
     setSsoNote(null);
+    setServerReturnMode('login');
     setMode('connection-select');
+  };
+
+  const openServerChange = (from: 'login' | 'register' | 'forgot') => {
+    setServerReturnMode(from);
+    setMode('self-hosted');
   };
 
   return (
@@ -921,8 +937,12 @@ export function SignIn() {
           <SelfHostedView
             initialServer={customServer}
             onContinue={url => {
+              if (url !== activeServer) {
+                setEmail('');
+                setPassword('');
+              }
               setCustomServer(url);
-              setMode('login');
+              setMode(serverReturnMode);
             }}
             onBack={returnToSelector}
           />
@@ -932,7 +952,7 @@ export function SignIn() {
             key={activeServer}
             server={activeServer}
             isSelfHosted={isSelfHosted}
-            onChangeServer={() => setMode('self-hosted')}
+            onChangeServer={() => openServerChange('register')}
             onBackToSelector={returnToSelector}
             onLogin={() => setMode('login')}
           />
@@ -941,7 +961,7 @@ export function SignIn() {
           <ForgotPasswordView
             server={activeServer}
             isSelfHosted={isSelfHosted}
-            onChangeServer={() => setMode('self-hosted')}
+            onChangeServer={() => openServerChange('forgot')}
             onBack={() => setMode('login')}
           />
         ) : null}
@@ -967,7 +987,7 @@ export function SignIn() {
             {isSelfHosted ? (
               <ServerContextNote
                 server={activeServer}
-                onChangeServer={() => setMode('self-hosted')}
+                onChangeServer={() => openServerChange('login')}
               />
             ) : null}
             <AuthField

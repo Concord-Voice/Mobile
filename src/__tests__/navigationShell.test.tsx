@@ -482,11 +482,17 @@ describe('SignIn and AuthScreens flows', () => {
       'password123',
     );
 
-    // Back to Connection Options resets custom server back to CVNet
+    // Back to Connection Options resets custom server and clears credentials
     await pressButtonByText(tree, '← Back to Connection Options');
     await pressByA11yLabel(tree, 'Sign In to Existing Account');
     await pressButtonByText(tree, 'Continue');
     expect(allText(tree)).toContain('Sign in to your Concord Voice account');
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'Email' }).props.value,
+    ).toBe('');
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'Password' }).props.value,
+    ).toBe('');
   });
 
   it('handles RegisterVerify code entry, Verify, Resend, and Back', async () => {
