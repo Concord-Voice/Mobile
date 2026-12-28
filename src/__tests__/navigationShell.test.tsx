@@ -24,14 +24,19 @@ import {
   RegisterVerify,
 } from '../ui/AuthScreens';
 import { Avatar } from '../ui/components/Avatar';
-import { BrandMark } from '../ui/components/BrandMark';
+import { BrandMark, ConcordWordmark } from '../ui/components/BrandMark';
 import { ConnectionBanner } from '../ui/components/ConnectionBanner';
 import { EmptyState } from '../ui/components/EmptyState';
 import { SkeletonList } from '../ui/components/SkeletonList';
 import { Home } from '../ui/Home';
 import { ServerDrawer } from '../ui/ServerDrawer';
 import { ServersTab } from '../ui/ServersTab';
-import { MfaCode, SignIn } from '../ui/SignIn';
+import {
+  CVNET_SERVER_URL,
+  MfaCode,
+  normalizeSelfHostedServerUrl,
+  SignIn,
+} from '../ui/SignIn';
 
 const TS = '2026-12-25T10:00:00Z';
 const initialSessionState = useSession.getState();
@@ -134,13 +139,27 @@ afterEach(async () => {
 });
 
 describe('UI primitive components', () => {
-  it('renders BrandMark with accessibility label and custom size', async () => {
-    const tree = await renderNode(<BrandMark size={48} />);
-    const mark = tree.root.findByProps({ accessibilityLabel: 'Concord Voice' });
-    expect(mark.props.accessibilityRole).toBe('image');
-    expect(mark.props.style).toContainEqual(
-      expect.objectContaining({ width: 48, height: 48, borderRadius: 24 }),
-    );
+  it('renders BrandMark and ConcordWordmark as real images with accessibility labels', async () => {
+    const symbolTree = await renderNode(<BrandMark size={48} />);
+    const symbol = symbolTree.root.findByProps({
+      accessibilityLabel: 'Concord Voice',
+    });
+    expect(symbol.props.accessibilityRole).toBe('image');
+    expect(symbol.props.resizeMode).toBe('contain');
+    expect(symbol.props.style).toEqual({ width: 48, height: 48 });
+
+    await ReactTestRenderer.act(async () => {
+      mounted?.unmount();
+    });
+    mounted = null;
+
+    const wordmarkTree = await renderNode(<ConcordWordmark width={240} />);
+    const wordmark = wordmarkTree.root.findByProps({
+      accessibilityLabel: 'Concord Voice',
+    });
+    expect(wordmark.props.accessibilityRole).toBe('image');
+    expect(wordmark.props.resizeMode).toBe('contain');
+    expect(wordmark.props.style).toEqual({ width: 240, height: 66 });
   });
 
   it('renders Avatar initial fallback, sanitized https image, and presence dot', async () => {
@@ -277,7 +296,22 @@ describe('UI primitive components', () => {
 });
 
 describe('SignIn and AuthScreens flows', () => {
-  it('switches between Login, Welcome, Register, Forgot Password, and shows SSO notice', async () => {
+  it('normalizes self-hosted server addresses safely', () => {
+    expect(normalizeSelfHostedServerUrl('chat.example.test/')).toBe(
+      'https://chat.example.test',
+    );
+    expect(normalizeSelfHostedServerUrl('localhost:8080')).toBe(
+      'http://localhost:8080',
+    );
+    expect(() => normalizeSelfHostedServerUrl('http://insecure.example')).toThrow(
+      'Plain http is only allowed for the local dev stack',
+    );
+    expect(() => normalizeSelfHostedServerUrl('   ')).toThrow(
+      'Please enter a server domain or IP address.',
+    );
+  });
+
+  it('mirrors Desktop connection selector and routes CVNet and self-hosted flows', async () => {
     const signIn = jest.fn(async () => {});
     const beginRegister = jest.fn(async () => {});
     const beginRecovery = jest.fn(async () => {});
@@ -297,30 +331,58 @@ describe('SignIn and AuthScreens flows', () => {
         <SignIn />
       </SafeAreaProvider>,
     );
-    expect(allText(tree)).toContain('Log in');
+    expect(allText(tree)).toContain('Choose how you connect');
+    expect(allText(tree)).toContain('Sign In to Existing Account');
+    expect(allText(tree)).toContain('Create New Account');
+    expect(allText(tree)).toContain('Connect to Self-Hosted Server');
+    expect(allText(tree)).not.toContain('Welcome Back');
 
-    // Login -> Welcome -> Register -> Login -> Forgot Password
-    await pressButtonByText(tree, 'About Concord');
-    expect(allText(tree)).toContain(
-      'Private, end-to-end encrypted voice, video, and chat.',
+    // Select Sign In to Existing Account -> CVNet login (no Server field, no Welcome Back)
+    await pressByA11yLabel(tree, 'Sign In to Existing Account');
+    await pressButtonByText(tree, 'Continue');
+    expect(allText(tree)).toContain('Sign in to your Concord Voice account');
+    expect(allText(tree)).not.toContain('Welcome Back');
+    expect(
+      tree.root.findAll(n => n.props.accessibilityLabel === 'Server'),
+    ).toHaveLength(0);
+    expect(
+      tree.root.findAll(n => n.props.accessibilityLabel === 'Server address'),
+    ).toHaveLength(0);
+
+    await ReactTestRenderer.act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Email' })
+        .props.onChangeText('alice@example.test');
+      tree.root
+        .findByProps({ accessibilityLabel: 'Password' })
+        .props.onChangeText('password123');
+    });
+    await pressButtonByText(tree, 'Sign In');
+    expect(signIn).toHaveBeenCalledWith(
+      CVNET_SERVER_URL,
+      'alice@example.test',
+      'password123',
     );
 
-    await pressButtonByText(tree, 'Create account');
+    // SSO unavailable notice on Login
+    await pressByA11yLabel(tree, 'Continue with Google');
     expect(allText(tree)).toContain(
-      'Your encryption keys are generated natively on this device.',
+      'Google sign-in is not yet configured for this build. Use email and password.',
     );
 
-    // SSO unavailable notice on Register
+    // Back to Connection Options -> Create New Account (CVNet, no Server field)
+    await pressButtonByText(tree, '← Back to Connection Options');
+    await pressByA11yLabel(tree, 'Create New Account');
+    await pressButtonByText(tree, 'Continue');
+    expect(allText(tree)).toContain('Create Your Account');
+    expect(
+      tree.root.findAll(n => n.props.accessibilityLabel === 'Server'),
+    ).toHaveLength(0);
     await pressByA11yLabel(tree, 'Continue with Apple');
     expect(allText(tree)).toContain(
       'Apple sign-in is not yet configured for this build. Use email registration.',
     );
-
-    // Submit Register form
     await ReactTestRenderer.act(async () => {
-      tree.root
-        .findByProps({ accessibilityLabel: 'Server' })
-        .props.onChangeText('https://chat.example.test');
       tree.root
         .findByProps({ accessibilityLabel: 'Email' })
         .props.onChangeText('alice@example.test');
@@ -332,7 +394,6 @@ describe('SignIn and AuthScreens flows', () => {
         .props.onChangeText('Ab1!abcdefgh');
     });
     await ReactTestRenderer.act(async () => {
-      tree.root.findByProps({ accessibilityLabel: 'Server' }).props.onBlur();
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -357,28 +418,43 @@ describe('SignIn and AuthScreens flows', () => {
     await pressByA11yLabel(tree, 'I am at least 16 years old');
     await pressByA11yLabel(tree, 'Accept Terms of Service');
     await pressByA11yLabel(tree, 'Accept Privacy Policy');
-    await pressButtonByText(tree, 'Create account');
+    await pressButtonByText(tree, 'Create Account');
     expect(beginRegister).toHaveBeenCalledWith(
-      'https://chat.example.test',
+      CVNET_SERVER_URL,
       'alice@example.test',
       'alice',
       'Ab1!abcdefgh',
       { ageConfirmed: true, termsAccepted: true, privacyAccepted: true },
     );
 
-    // Back to Login
-    await pressButtonByText(tree, 'Have an account? Log in');
-    expect(allText(tree)).toContain('Forgot password?');
+    // Back to Connection Options -> Connect to Self-Hosted Server
+    await pressButtonByText(tree, '← Back to Connection Options');
+    await pressByA11yLabel(tree, 'Connect to Self-Hosted Server');
+    await pressButtonByText(tree, 'Continue');
+    expect(allText(tree)).toContain('Connect to Self-Hosted Server');
 
-    // SSO unavailable notice on Login
-    await pressByA11yLabel(tree, 'Continue with Google');
+    // Invalid non-loopback http URL rejected inline
+    await ReactTestRenderer.act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Server address' })
+        .props.onChangeText('http://insecure.example');
+    });
+    await pressButtonByText(tree, 'Connect to Server');
     expect(allText(tree)).toContain(
-      'Google sign-in is not yet configured for this build. Use email and password.',
+      'Plain http is only allowed for the local dev stack',
     );
 
-    // Login -> Forgot Password
+    // Bare domain normalized to https:// and used across Login & Forgot
+    await ReactTestRenderer.act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Server address' })
+        .props.onChangeText('chat.example.test');
+    });
+    await pressButtonByText(tree, 'Connect to Server');
+    expect(allText(tree)).toContain('Sign in to chat.example.test');
+
     await pressButtonByText(tree, 'Forgot password?');
-    expect(allText(tree)).toContain('Reset password');
+    expect(allText(tree)).toContain('Server: chat.example.test');
     await ReactTestRenderer.act(async () => {
       tree.root
         .findByProps({ accessibilityLabel: 'Email' })
@@ -399,12 +475,24 @@ describe('SignIn and AuthScreens flows', () => {
         .findByProps({ accessibilityLabel: 'Password' })
         .props.onChangeText('password123');
     });
-    await pressButtonByText(tree, 'Log in');
-    expect(signIn).toHaveBeenCalledWith(
+    await pressButtonByText(tree, 'Sign In');
+    expect(signIn).toHaveBeenLastCalledWith(
       'https://chat.example.test',
       'alice@example.test',
       'password123',
     );
+
+    // Back to Connection Options resets custom server and clears credentials
+    await pressButtonByText(tree, '← Back to Connection Options');
+    await pressByA11yLabel(tree, 'Sign In to Existing Account');
+    await pressButtonByText(tree, 'Continue');
+    expect(allText(tree)).toContain('Sign in to your Concord Voice account');
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'Email' }).props.value,
+    ).toBe('');
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'Password' }).props.value,
+    ).toBe('');
   });
 
   it('handles RegisterVerify code entry, Verify, Resend, and Back', async () => {

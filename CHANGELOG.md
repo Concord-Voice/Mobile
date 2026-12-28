@@ -59,6 +59,7 @@ encrypted direct messages.
 
 ### Fixed
 
+- **Sign-in:** Replaced the placeholder CSS emblem with the real Concord Voice wordmark and crescent-sparkle PNGs rasterized from `assets/brand/*.svg`, and mirrored Desktop's **Choose how you connect** start screen (`Sign In to Existing Account`, `Create New Account`, `Connect to Self-Hosted Server`) so CVNet flows omit the server field and self-hosted IP/domain entry lives on its own screen.
 - **Registration** now checks the server’s password requirements and sends your age, Terms of Service and Privacy Policy choices separately.
 - **Messages:** A rejected direct message now reports when the server has reached its message storage limit and keeps your draft.
 - **Sign-in:** An encryption problem on the device no longer shows up as "Could not reach the server", and the unlock button names your phone's biometric feature.

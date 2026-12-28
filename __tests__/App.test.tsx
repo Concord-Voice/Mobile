@@ -108,9 +108,15 @@ test('shows nothing while starting, then offers Face ID for a saved session', as
   expect(restore).toHaveBeenCalledTimes(2);
 });
 
-test('starts on the sign-in screen', async () => {
+test('starts on the connection selector screen', async () => {
   const tree = await render();
-  expect(text(tree)).toContain('Log in');
+  expect(text(tree)).toContain('Choose how you connect');
+  expect(text(tree)).toContain('Sign In to Existing Account');
+  expect(text(tree)).toContain('Create New Account');
+  expect(text(tree)).toContain('Connect to Self-Hosted Server');
+  await pressText(tree, 'Sign In to Existing Account');
+  await pressText(tree, 'Continue');
+  expect(text(tree)).toContain('Sign In');
   expect(
     tree.root.findAllByProps({ accessibilityLabel: 'Password' })[0].props
       .secureTextEntry,
