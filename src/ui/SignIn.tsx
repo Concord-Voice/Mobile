@@ -82,13 +82,19 @@ const CONNECTION_OPTIONS: ReadonlyArray<{
 ];
 
 export function normalizeSelfHostedServerUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!trimmed) {
+  const trimmed = raw.trim();
+  let end = trimmed.length;
+  while (end > 0 && trimmed.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  const stripped = trimmed.slice(0, end);
+  if (!stripped) {
     throw new Error('Please enter a server domain or IP address.');
   }
-  const candidate = SCHEME_RE.test(trimmed)
-    ? trimmed
-    : `${BARE_LOOPBACK_RE.test(trimmed) ? 'http' : 'https'}://${trimmed}`;
+  const defaultScheme = BARE_LOOPBACK_RE.test(stripped) ? 'http' : 'https';
+  const candidate = SCHEME_RE.test(stripped)
+    ? stripped
+    : `${defaultScheme}://${stripped}`;
   return checkBaseUrl(candidate);
 }
 
