@@ -35,6 +35,7 @@ encrypted direct messages.
 
 ### Added
 
+- **Messages** — On compatible servers, browse long conversation lists and see who reacted to a message. Tap an existing emoji to add or remove your reaction.
 - **Messages:** Added end-to-end encrypted 1:1 DM creation, Notes to Self, group DM creation and administration (rename, add or remove members, roles, leave, and delete), friends management (Online, All, Pending requests, and Add Friend), live decrypted conversation previews, and real-time WebSocket updates.
 - **Security:** Added Account-Key Authority v1 pure-TS Hermes-safe verifier (`src/authority/`) verified against all 573 pinned Desktop parity vectors, backed by native P-384/RSA-PSS primitives and AES-256-GCM (with AAD) monotonic head storage (iOS alternating A/B encrypted files paired with Keychain commit headers; Android `AtomicFile` with `.bak` recovery and Keystore sealing key), plus an exposed `RecipientKeyGate` hook on `e2eeService` (ready for control-plane status endpoint wiring).
 - **Security:** Added platform-aware Android Google Play Integrity attestation reflection bridge (`ConcordAttestModule.kt`) with graceful degradation when unconfigured, alongside iOS App Attest.
@@ -59,6 +60,7 @@ encrypted direct messages.
 ### Fixed
 
 - **Sign-in:** Replaced the placeholder CSS emblem with the real Concord Voice wordmark and crescent-sparkle PNGs rasterized from `assets/brand/*.svg`, and mirrored Desktop's **Choose how you connect** start screen (`Sign In to Existing Account`, `Create New Account`, `Connect to Self-Hosted Server`) so CVNet flows omit the server field and self-hosted IP/domain entry lives on its own screen.
+- **Registration** now checks the server’s password requirements and sends your age, Terms of Service and Privacy Policy choices separately.
 - **Messages:** A rejected direct message now reports when the server has reached its message storage limit and keeps your draft.
 - **Sign-in:** An encryption problem on the device no longer shows up as "Could not reach the server", and the unlock button names your phone's biometric feature.
 - **Messages:** Android no longer says "This version of the app is no longer supported". The app now tells the server it is the Android app and which version it is.

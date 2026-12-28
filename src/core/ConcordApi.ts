@@ -17,6 +17,13 @@ import {
   sanitizeProfileImageUrl,
 } from '../stores/profileStore';
 import type { ServerTag, ServerWithRole } from '../types/server';
+import type {
+  CustomEmojiReaction,
+  ReactionSummary,
+  ReactionUser,
+} from '../types/chat';
+import { utf8ByteLength } from '../utils/utf8';
+import { confirmed, type RegistrationConsent } from './registration';
 import { WsReconnectGate } from './wsEventBudget';
 
 export type UserSearchHit = {
@@ -107,6 +114,12 @@ export function parseDmConversation(
     typeof r.unread_count === 'number' && Number.isSafeInteger(r.unread_count)
       ? Math.max(0, r.unread_count)
       : 0;
+  const rawLastMessage =
+    typeof r.last_message === 'object' &&
+    r.last_message !== null &&
+    !Array.isArray(r.last_message)
+      ? (r.last_message as Record<string, unknown>)
+      : null;
   return {
     id: text(r.id),
     isGroup: r.is_group === true,
@@ -116,6 +129,11 @@ export function parseDmConversation(
     createdBy: optionalString(r.created_by),
     participants,
     lastMessage: parseDmLastMessage(r.last_message),
+    lastActivity:
+      typeof rawLastMessage?.created_at === 'string'
+        ? rawLastMessage.created_at
+        : undefined,
+    lastMessageDeferred: r.last_message_deferred === true,
     unreadCount,
     createdAt: typeof r.created_at === 'string' ? r.created_at : '',
   };
@@ -277,6 +295,23 @@ export type DmEncrypted = {
   keyVersion: number;
   createdAt: string;
   attachments: Attachment[];
+  reactions?: ReactionSummary[];
+  reactionsNextCursor?: string | null;
+};
+
+export type ReactionPage = {
+  reactions: ReactionSummary[];
+  nextCursor: string | null;
+};
+
+export type ReactionUsersPage = {
+  users: ReactionUser[];
+  nextCursor: string | null;
+};
+
+export type ToggleReactionResult = {
+  action: 'added' | 'removed';
+  reaction?: ReactionSummary;
 };
 
 /** A GIF's proxied URL and size. Load it through `mediaSource()`: the proxy needs the session. */
@@ -344,11 +379,27 @@ export type DmSummary = {
   lastActivity: string;
 };
 
+/** Capability flags that are safe to request before an authenticated call. */
+export type CollectionCapabilities = {
+  collectionPagesV1: boolean;
+};
+
+/** A complete DM list together with the ordering contract that produced it. */
+export type DmConversationSnapshot = {
+  conversations: DMConversation[];
+  serverOrdered: boolean;
+};
+
+export type DmPagePrompt = { answer: (proceed: boolean) => void };
+export class DmRefreshCancelled extends Error {}
+export class DmScopeChanged extends Error {}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: string | undefined,
     readonly serverTime?: number,
+    readonly retryAfter: string | null = null,
   ) {
     // Status and error code only: response bodies may echo user data.
     const suffix = code ? ` ${code}` : '';
@@ -394,6 +445,198 @@ function text(value: unknown): string {
   return value;
 }
 
+function parseReactionUser(value: unknown): ReactionUser {
+  const reactionUser = record(value);
+  return {
+    user_id: text(reactionUser.user_id),
+    username: text(reactionUser.username),
+    display_name: optionalString(reactionUser.display_name),
+  };
+}
+
+function parseCustomEmoji(value: unknown): CustomEmojiReaction | undefined {
+  if (value === undefined) return undefined;
+  const custom = record(value);
+  if (custom.id !== undefined && typeof custom.id !== 'string')
+    throw new Error('Invalid reaction custom emoji');
+  if (custom.name !== undefined && typeof custom.name !== 'string')
+    throw new Error('Invalid reaction custom emoji');
+  if (
+    custom.is_animated !== undefined &&
+    typeof custom.is_animated !== 'boolean'
+  )
+    throw new Error('Invalid reaction custom emoji');
+  return custom as CustomEmojiReaction;
+}
+
+function parseReactionSummary(value: unknown): ReactionSummary {
+  const summary = record(value);
+  if (
+    typeof summary.count !== 'number' ||
+    !Number.isSafeInteger(summary.count) ||
+    summary.count < 0 ||
+    typeof summary.me !== 'boolean'
+  ) {
+    throw new Error('Invalid reaction summary');
+  }
+  let users: ReactionUser[] | undefined;
+  if (summary.users !== undefined) {
+    if (!Array.isArray(summary.users)) {
+      throw new TypeError('Invalid reaction users');
+    }
+    users = summary.users.map(parseReactionUser);
+  }
+  return {
+    emoji: text(summary.emoji),
+    count: summary.count,
+    me: summary.me,
+    users,
+    custom_emoji: parseCustomEmoji(summary.custom_emoji),
+  };
+}
+
+function parseReactionCursor(value: unknown): string | null {
+  if (value === null) return null;
+  const cursor = text(value);
+  if (cursor.trim() !== cursor) throw new TypeError('Invalid reaction cursor');
+  return cursor;
+}
+
+function hasOwn(value: Record<string, unknown>, key: string): boolean {
+  return Reflect.apply(Object.prototype.hasOwnProperty, value, [key]);
+}
+
+function parseJson(
+  response: Response,
+  invalidMessage: string,
+): Promise<unknown> {
+  return response.json().catch((error: unknown) => {
+    if (error instanceof SyntaxError) {
+      throw new TypeError(invalidMessage);
+    }
+    throw error;
+  });
+}
+
+function parseCollectionCapabilities(value: unknown): CollectionCapabilities {
+  const result = record(value);
+  const rawFeatures = result.features;
+  if (
+    rawFeatures !== undefined &&
+    (typeof rawFeatures !== 'object' ||
+      rawFeatures === null ||
+      Array.isArray(rawFeatures))
+  ) {
+    throw new TypeError('Invalid collection capabilities response');
+  }
+  const features =
+    rawFeatures === undefined ? {} : (rawFeatures as Record<string, unknown>);
+  const flag = features.collectionPagesV1;
+  if (flag !== undefined && typeof flag !== 'boolean') {
+    throw new TypeError('Invalid collection capabilities response');
+  }
+  return { collectionPagesV1: flag === true };
+}
+
+function capabilityResponse(
+  response: Response,
+  parsed: unknown,
+): CollectionCapabilities {
+  if (!response.ok) {
+    const body = parsed as { code?: unknown } | null;
+    throw new ApiError(
+      response.status,
+      typeof body?.code === 'string' ? body.code : undefined,
+    );
+  }
+  return parseCollectionCapabilities(parsed);
+}
+
+function attachAbortSignal(
+  signal: AbortSignal | undefined,
+  abort: AbortController,
+): () => void {
+  if (!signal) return () => {};
+  const onAbort = () => abort.abort();
+  if (signal.aborted) {
+    onAbort();
+  } else {
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+  return () => signal.removeEventListener('abort', onAbort);
+}
+
+class InvalidContinuationPageError extends Error {}
+
+type DmConversationPage = {
+  conversations: unknown[];
+  nextCursor: string | null;
+};
+
+function collectionRetryDelayMs(retryAfter: string | null): number {
+  const defaultDelayMs = 1_000;
+  if (retryAfter === null) return defaultDelayMs;
+  const numericDelay = Number(retryAfter);
+  if (Number.isFinite(numericDelay) && numericDelay >= 0) {
+    return Math.ceil(numericDelay * 1_000);
+  }
+  const parsedDate = Date.parse(retryAfter);
+  if (Number.isFinite(parsedDate)) {
+    return Math.max(0, parsedDate - Date.now());
+  }
+  return defaultDelayMs;
+}
+
+function collectionPageQuery(cursor: string | null): string {
+  return cursor === null
+    ? '?page=v1'
+    : `?page=v1&cursor=${encodeURIComponent(cursor)}`;
+}
+
+function parseOpaqueCursor(value: unknown, label: string): string | null {
+  if (value === null) return null;
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.trim() !== value
+  ) {
+    throw new TypeError(`Invalid ${label} cursor`);
+  }
+  return value;
+}
+
+// Four default pages cover the measured 151-row walk. The server can
+// shorten a page for bytes, so charge pages even when they contain few rows.
+const DM_PAGE_BURST = 4;
+const DM_PAGE_MAX_ITEMS = 100;
+const DM_PAGE_MAX_BYTES = 256 * 1024;
+
+function parseDmConversationPage(
+  result: Record<string, unknown>,
+): DmConversationPage {
+  if (
+    !Array.isArray(result.conversations) ||
+    !hasOwn(result, 'next_cursor') ||
+    result.conversations.length > DM_PAGE_MAX_ITEMS ||
+    (result.conversations.length === 0 && result.next_cursor !== null) ||
+    utf8ByteLength(JSON.stringify(result)) > DM_PAGE_MAX_BYTES
+  ) {
+    throw new TypeError('Invalid DM conversations page');
+  }
+  return {
+    conversations: result.conversations,
+    nextCursor: parseOpaqueCursor(result.next_cursor, 'DM conversations'),
+  };
+}
+
+function isInvalidPage(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 400 &&
+    error.code === 'invalid_page'
+  );
+}
+
 export class ConcordApi {
   /** Shared by manual DM reopens for this sign-in, including token rotations. */
   readonly wsReconnect = new WsReconnectGate();
@@ -406,8 +649,7 @@ export class ConcordApi {
   onRotated: (() => void) | null = null;
   /** Called on every token adoption with the current access token and auth generation. */
   onTokenRefreshed:
-    | ((accessToken: string, authGeneration: number) => void)
-    | null = null;
+    ((accessToken: string, authGeneration: number) => void) | null = null;
   private _authGeneration = 0;
   /** App Attest, used only when the server asks for attestation. Null: never attest. */
   attester: Attester | null = null;
@@ -419,6 +661,24 @@ export class ConcordApi {
   client: () => Promise<ClientInfo | null> = () => Promise.resolve(null);
   private clientNow: ClientInfo | null = null;
   private attesting: Promise<void> | null = null;
+  private collectionRequestGeneration = 0;
+  private showDmPagePrompt?: (prompt: DmPagePrompt | null) => void;
+  private cancelDmPagePrompt?: () => void;
+  private collectionCapabilities: {
+    authGeneration: number;
+    requestGeneration: number;
+    value: CollectionCapabilities;
+  } | null = null;
+  private collectionCapabilitiesRequest: {
+    authGeneration: number;
+    requestGeneration: number;
+    promise: Promise<CollectionCapabilities>;
+  } | null = null;
+  private dmConversationSnapshot: {
+    authGeneration: number;
+    requestGeneration: number;
+    promise: Promise<DmConversationSnapshot>;
+  } | null = null;
 
   constructor(
     base: string,
@@ -460,6 +720,28 @@ export class ConcordApi {
     return this._authGeneration;
   }
 
+  /** Reconnects and account changes retire in-flight collection reads. */
+  get collectionGeneration(): number {
+    return this.collectionRequestGeneration;
+  }
+
+  private advanceAuthGeneration(): void {
+    this._authGeneration += 1;
+    this.invalidateCollectionCapabilities();
+  }
+
+  /**
+   * Forget in-memory collection negotiation after a reconnect. The capability
+   * endpoint is public, so this never changes or clears the current session.
+   */
+  invalidateCollectionCapabilities(): void {
+    this.collectionRequestGeneration += 1;
+    this.cancelDmPagePrompt?.();
+    this.collectionCapabilities = null;
+    this.collectionCapabilitiesRequest = null;
+    this.dmConversationSnapshot = null;
+  }
+
   /** Call after a request (the ticket), so the client info has resolved. */
   wsUrl(ticket: string, options?: { voiceRosterV2?: boolean }): string {
     // ponytail: no URLSearchParams, React Native's polyfill lacks set().
@@ -477,11 +759,12 @@ export class ConcordApi {
     path: string,
     body?: unknown,
     refreshOn401 = true,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const retry: RequestRetryState = { refreshed: false, attested: false };
     for (;;) {
       try {
-        return await this.request(method, path, body);
+        return await this.request(method, path, body, {}, signal);
       } catch (error) {
         await this.recoverRequest(error, path, refreshOn401, retry);
       }
@@ -612,25 +895,135 @@ export class ConcordApi {
     path: string,
     body?: unknown,
     extraHeaders: Record<string, string> = {},
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const { response, parsed } = await this.fetchRawWithTimeout(
       method,
       path,
       body,
-      undefined,
+      signal,
       extraHeaders,
     );
     if (!response.ok) {
-      const errBody = parsed as { code?: unknown; server_time?: unknown } | null;
+      const errBody = parsed as {
+        code?: unknown;
+        server_time?: unknown;
+      } | null;
       const code = typeof errBody?.code === 'string' ? errBody.code : undefined;
       const serverTime =
         typeof errBody?.server_time === 'number' &&
         Number.isSafeInteger(errBody.server_time)
           ? errBody.server_time
           : undefined;
-      throw new ApiError(response.status, code, serverTime);
+      throw new ApiError(
+        response.status,
+        code,
+        serverTime,
+        response.headers?.get?.('Retry-After') ?? null,
+      );
     }
     return record(parsed);
+  }
+
+  private async publicCapabilitiesRequest(
+    signal?: AbortSignal,
+  ): Promise<CollectionCapabilities> {
+    const abort = new AbortController();
+    const detachAbort = attachAbortSignal(signal, abort);
+    const timer = setTimeout(() => abort.abort(), this.requestTimeoutMs);
+    try {
+      const response = await this.fetchImpl(
+        `${this.base}/server/capabilities`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          credentials: 'omit',
+          signal: abort.signal,
+        },
+      );
+      // Old servers can return an empty or HTML 404.
+      if (response.status === 404) return { collectionPagesV1: false };
+      const parsed = await parseJson(
+        response,
+        'Invalid collection capabilities response',
+      );
+      return capabilityResponse(response, parsed);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (abort.signal.aborted) {
+        throw new Error('Concord API request timed out');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      detachAbort();
+    }
+  }
+
+  /**
+   * Reads the public, same-origin collection capability without machine,
+   * session, bearer, attestation, or client identity headers.
+   */
+  async getCollectionCapabilities(
+    signal?: AbortSignal,
+  ): Promise<CollectionCapabilities> {
+    const authGeneration = this._authGeneration;
+    const requestGeneration = this.collectionRequestGeneration;
+    const cached = this.collectionCapabilities;
+    if (
+      cached?.authGeneration === authGeneration &&
+      cached.requestGeneration === requestGeneration
+    ) {
+      return cached.value;
+    }
+    if (signal) {
+      const value = await this.publicCapabilitiesRequest(signal);
+      if (
+        this._authGeneration !== authGeneration ||
+        this.collectionRequestGeneration !== requestGeneration
+      ) {
+        throw new Error('Collection capability scope changed');
+      }
+      this.collectionCapabilities = {
+        authGeneration,
+        requestGeneration,
+        value,
+      };
+      return value;
+    }
+    const pending = this.collectionCapabilitiesRequest;
+    if (
+      pending?.authGeneration === authGeneration &&
+      pending.requestGeneration === requestGeneration
+    ) {
+      return pending.promise;
+    }
+    const promise = this.publicCapabilitiesRequest()
+      .then(value => {
+        if (
+          this._authGeneration !== authGeneration ||
+          this.collectionRequestGeneration !== requestGeneration
+        ) {
+          throw new Error('Collection capability scope changed');
+        }
+        this.collectionCapabilities = {
+          authGeneration,
+          requestGeneration,
+          value,
+        };
+        return value;
+      })
+      .finally(() => {
+        if (this.collectionCapabilitiesRequest?.promise === promise) {
+          this.collectionCapabilitiesRequest = null;
+        }
+      });
+    this.collectionCapabilitiesRequest = {
+      authGeneration,
+      requestGeneration,
+      promise,
+    };
+    return promise;
   }
 
   /**
@@ -684,7 +1077,12 @@ export class ConcordApi {
           data: parsed,
         };
       }
-      await this.recoverRequest(new ApiError(response.status, code), path, refreshOn401, retry);
+      await this.recoverRequest(
+        new ApiError(response.status, code),
+        path,
+        refreshOn401,
+        retry,
+      );
     }
   }
 
@@ -708,7 +1106,7 @@ export class ConcordApi {
     const sessionId = text(result.session_id);
     const resolvedUserId = userId ?? text(record(result.user).id);
     if (newGeneration) {
-      this._authGeneration += 1;
+      this.advanceAuthGeneration();
       this.refreshing = null;
       this.attesting = null;
     }
@@ -794,7 +1192,7 @@ export class ConcordApi {
   async resume(saved: SavedSession): Promise<void> {
     // Picked field by field: a tampered record cannot smuggle in an access token.
     const { refreshToken, sessionId, userId, bindingKeyId } = saved;
-    this._authGeneration += 1;
+    this.advanceAuthGeneration();
     this.session = {
       accessToken: '',
       refreshToken,
@@ -813,7 +1211,7 @@ export class ConcordApi {
 
   private expireSession(current: Session): void {
     this.wsReconnect.retire();
-    this._authGeneration += 1;
+    this.advanceAuthGeneration();
     this.session = null;
     if (current.bindingKeyId && this.sessionBinder) {
       this.sessionBinder.deleteKey(current.bindingKeyId).catch(() => {});
@@ -937,11 +1335,13 @@ export class ConcordApi {
         'X-Refresh-Token': session.refreshToken,
       });
     } finally {
-      this._authGeneration += 1;
+      this.advanceAuthGeneration();
       this.session = null;
       this.attestation = null;
       if (session.bindingKeyId && this.sessionBinder) {
-        await this.sessionBinder.deleteKey(session.bindingKeyId).catch(() => {});
+        await this.sessionBinder
+          .deleteKey(session.bindingKeyId)
+          .catch(() => {});
       }
     }
   }
@@ -1062,19 +1462,25 @@ export class ConcordApi {
     };
   }
 
-  async register(input: {
-    email: string;
-    username: string;
-    password: string;
-    publicKey: string;
-    wrappedPrivateKey: string;
-    keyDerivationSalt: string;
-  }): Promise<string> {
+  async register(
+    input: RegistrationConsent & {
+      email: string;
+      username: string;
+      password: string;
+      publicKey: string;
+      wrappedPrivateKey: string;
+      keyDerivationSalt: string;
+    },
+  ): Promise<string> {
+    if (!confirmed(input))
+      throw new Error('Registration requires age and policy confirmation.');
     const result = await this.call('POST', '/auth/register', {
       email: input.email,
       username: input.username,
       password: input.password,
-      age_confirmation: true,
+      age_confirmation: input.ageConfirmed,
+      terms_accepted: input.termsAccepted,
+      privacy_accepted: input.privacyAccepted,
       public_key: input.publicKey,
       wrapped_private_key: input.wrappedPrivateKey,
       key_derivation_salt: input.keyDerivationSalt,
@@ -1143,16 +1549,25 @@ export class ConcordApi {
       hasRecoveryKey: result.has_recovery_key === true,
     };
     if (result.has_trusted_devices === true) verified.hasTrustedDevices = true;
-    if (typeof result.recovery_wrapped_private_key === 'string' && result.recovery_wrapped_private_key) {
+    if (typeof result.recovery_wrapped_private_key === 'string' && result.recovery_wrapped_private_key) { // pragma: allowlist secret — type check only
       verified.recoveryWrappedPrivateKey = result.recovery_wrapped_private_key;
     }
-    if (typeof result.recovery_key_salt === 'string' && result.recovery_key_salt) {
+    if (
+      typeof result.recovery_key_salt === 'string' &&
+      result.recovery_key_salt
+    ) {
       verified.recoveryKeySalt = result.recovery_key_salt;
     }
-    if (typeof result.recovery_wrapped_prefs_key === 'string' && result.recovery_wrapped_prefs_key) {
+    if (
+      typeof result.recovery_wrapped_prefs_key === 'string' &&
+      result.recovery_wrapped_prefs_key
+    ) {
       verified.recoveryWrappedPrefsKey = result.recovery_wrapped_prefs_key;
     }
-    if (typeof result.recovery_prefs_key_salt === 'string' && result.recovery_prefs_key_salt) {
+    if (
+      typeof result.recovery_prefs_key_salt === 'string' &&
+      result.recovery_prefs_key_salt
+    ) {
       verified.recoveryPrefsKeySalt = result.recovery_prefs_key_salt;
     }
     return verified;
@@ -1386,11 +1801,95 @@ export class ConcordApi {
   async dmMessages(
     conversationId: string,
   ): Promise<Array<Record<string, unknown>>> {
+    const capabilities = await this.getCollectionCapabilities();
+    const summaryQuery = capabilities.collectionPagesV1
+      ? '?reaction_summary=v1'
+      : '';
     const result = await this.call(
       'GET',
-      `/dm/conversations/${encodeURIComponent(conversationId)}/messages`,
+      '/dm/conversations/' +
+        encodeURIComponent(conversationId) +
+        '/messages' +
+        summaryQuery,
     );
     return Array.isArray(result.messages) ? result.messages.map(record) : [];
+  }
+
+  /** Reads a bounded page of distinct reaction symbols for a message. */
+  async getMessageReactionPage(
+    messageId: string,
+    cursor?: string,
+    signal?: AbortSignal,
+  ): Promise<ReactionPage> {
+    assertUuid(messageId, 'message id');
+    const query =
+      cursor === undefined
+        ? '?page=v1'
+        : '?page=v1&cursor=' + encodeURIComponent(cursor);
+    const result = await this.readCollectionPage(
+      '/messages/' + encodeURIComponent(messageId) + '/reactions' + query,
+      signal,
+      this._authGeneration,
+      this.collectionRequestGeneration,
+    );
+    if (!Array.isArray(result.reactions) || !hasOwn(result, 'next_cursor')) {
+      throw new Error('Invalid reaction page');
+    }
+    return {
+      reactions: result.reactions.map(parseReactionSummary),
+      nextCursor: parseReactionCursor(result.next_cursor),
+    };
+  }
+
+  /** Reads one bounded page of people for exactly one selected reaction symbol. */
+  async getMessageReactionUsers(
+    messageId: string,
+    emoji: string,
+    cursor?: string,
+    signal?: AbortSignal,
+  ): Promise<ReactionUsersPage> {
+    assertUuid(messageId, 'message id');
+    if (!emoji) throw new Error('Invalid reaction emoji');
+    let query = '?page=v1&view=users&emoji=' + encodeURIComponent(emoji);
+    if (cursor !== undefined) query += '&cursor=' + encodeURIComponent(cursor);
+    const result = await this.readCollectionPage(
+      '/messages/' + encodeURIComponent(messageId) + '/reactions' + query,
+      signal,
+      this._authGeneration,
+      this.collectionRequestGeneration,
+    );
+    if (!Array.isArray(result.users) || !hasOwn(result, 'next_cursor')) {
+      throw new Error('Invalid reaction users page');
+    }
+    return {
+      users: result.users.map(parseReactionUser),
+      nextCursor: parseReactionCursor(result.next_cursor),
+    };
+  }
+
+  /** Adds or removes one exact reaction symbol; callers serialize repeat taps. */
+  async toggleMessageReaction(
+    messageId: string,
+    emoji: string,
+  ): Promise<ToggleReactionResult> {
+    assertUuid(messageId, 'message id');
+    if (!emoji) throw new Error('Invalid reaction emoji');
+    const result = await this.call(
+      'PUT',
+      '/messages/' +
+        encodeURIComponent(messageId) +
+        '/reactions?reaction_summary=v1',
+      { emoji },
+    );
+    if (result.action !== 'added' && result.action !== 'removed')
+      throw new Error('Invalid reaction mutation response');
+    if (result.reaction === null || result.reaction === undefined) {
+      return { action: result.action };
+    }
+    return {
+      action: result.action,
+      reaction: parseReactionSummary(result.reaction),
+    };
   }
 
   /** The caller's wrapped copy of a conversation key: the current one, or a given epoch. */
@@ -1445,6 +1944,22 @@ export class ConcordApi {
               : 0,
           createdAt: text(m.created_at),
           attachments: attachments(m.attachments),
+          ...(m.reactions === undefined
+            ? {}
+            : {
+                reactions: Array.isArray(m.reactions)
+                  ? m.reactions.map(parseReactionSummary)
+                  : (() => {
+                      throw new Error('Invalid message reactions');
+                    })(),
+              }),
+          ...(m.reactions_next_cursor === undefined
+            ? {}
+            : {
+                reactionsNextCursor: parseReactionCursor(
+                  m.reactions_next_cursor,
+                ),
+              }),
         }))
         .reverse()
     );
@@ -1475,15 +1990,12 @@ export class ConcordApi {
     }
     // KLIPY nests the list differently by endpoint; desktop accepts the same shapes.
     const data = result.data as
-      | { data?: unknown; result?: unknown }
-      | unknown[]
-      | undefined;
+      { data?: unknown; result?: unknown } | unknown[] | undefined;
     const list = Array.isArray(data)
       ? data
-      : data?.data ?? data?.result ?? result.result;
+      : (data?.data ?? data?.result ?? result.result);
     const item = (Array.isArray(list) ? list[0] : undefined) as
-      | KlipyItem
-      | undefined;
+      KlipyItem | undefined;
     const file = item?.file;
     const gif =
       file?.hd?.gif ??
@@ -1507,42 +2019,281 @@ export class ConcordApi {
     );
   }
 
-  /** The caller's DM conversations, newest activity first as the server orders them. */
-  async conversations(): Promise<DmSummary[]> {
-    const me = this.userId;
-    const result = await this.call('GET', '/dm/conversations');
-    const list = Array.isArray(result.conversations)
-      ? result.conversations.map(record)
-      : [];
-    return list.map(c => {
-      const others = (Array.isArray(c.participants) ? c.participants : [])
-        .map(record)
-        .filter(p => p.user_id !== me)
-        .map(p =>
-          typeof p.display_name === 'string' && p.display_name
-            ? p.display_name
-            : text(p.username),
+  private assertCollectionScope(
+    authGeneration: number,
+    requestGeneration: number,
+  ): void {
+    if (
+      this._authGeneration !== authGeneration ||
+      this.collectionRequestGeneration !== requestGeneration
+    ) {
+      throw new DmScopeChanged('DM conversation scope changed');
+    }
+  }
+
+  private async waitForCollectionRetry(
+    retryAfter: string | null,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const delayMs = collectionRetryDelayMs(retryAfter);
+    if (delayMs > 60_000) throw new Error('Please retry later.');
+    if (signal?.aborted) throw new Error('Collection request cancelled');
+    if (delayMs === 0) return;
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        reject(new Error('DM conversation request cancelled'));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, delayMs);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  private async readCollectionPage(
+    path: string,
+    signal: AbortSignal | undefined,
+    authGeneration: number,
+    requestGeneration: number,
+  ): Promise<Record<string, unknown>> {
+    for (let attempt = 0; attempt <= 1; attempt += 1) {
+      try {
+        const result = await this.call('GET', path, undefined, true, signal);
+        this.assertCollectionScope(authGeneration, requestGeneration);
+        return result;
+      } catch (error) {
+        const canRetry =
+          !(error instanceof ApiError) ||
+          error.status === 429 ||
+          error.status >= 500;
+        this.assertCollectionScope(authGeneration, requestGeneration);
+        if (signal?.aborted || !canRetry || attempt === 1) throw error;
+        await this.waitForCollectionRetry(
+          error instanceof ApiError ? error.retryAfter : null,
+          signal,
         );
-      const last = c.last_message ? record(c.last_message) : null;
+        this.assertCollectionScope(authGeneration, requestGeneration);
+      }
+    }
+    throw new Error('Collection page retry exhausted');
+  }
+
+  private async readLegacyDmConversationSnapshot(
+    signal: AbortSignal | undefined,
+    authGeneration: number,
+    requestGeneration: number,
+  ): Promise<DmConversationSnapshot> {
+    const result = await this.readCollectionPage(
+      '/dm/conversations',
+      signal,
+      authGeneration,
+      requestGeneration,
+    );
+    if (!Array.isArray(result.conversations)) {
+      throw new TypeError('Invalid DM conversations response');
+    }
+    return {
+      conversations: result.conversations.map(item =>
+        parseDmConversation(item, this.origin),
+      ),
+      serverOrdered: false,
+    };
+  }
+
+  private async readDmConversationPage(
+    cursor: string | null,
+    signal: AbortSignal | undefined,
+    authGeneration: number,
+    requestGeneration: number,
+  ): Promise<DmConversationPage> {
+    try {
+      const result = await this.readCollectionPage(
+        `/dm/conversations${collectionPageQuery(cursor)}`,
+        signal,
+        authGeneration,
+        requestGeneration,
+      );
+      return parseDmConversationPage(result);
+    } catch (error) {
+      if (cursor !== null && isInvalidPage(error)) {
+        throw new InvalidContinuationPageError();
+      }
+      throw error;
+    }
+  }
+
+  /** The messages tab owns the choice. A background refresh cannot grant it. */
+  setDmPagePrompt(show: (prompt: DmPagePrompt | null) => void): () => void {
+    this.cancelDmPagePrompt?.();
+    this.showDmPagePrompt = show;
+    return () => {
+      if (this.showDmPagePrompt === show) {
+        this.showDmPagePrompt = undefined;
+        this.cancelDmPagePrompt?.();
+      }
+    };
+  }
+
+  private async confirmMoreDmPages(signal?: AbortSignal): Promise<boolean> {
+    const show = this.showDmPagePrompt;
+    if (!show || this.cancelDmPagePrompt || signal?.aborted) return false;
+    const abort = () => this.cancelDmPagePrompt?.();
+    try {
+      return await new Promise<boolean>(answer => {
+        this.cancelDmPagePrompt = () => answer(false);
+        signal?.addEventListener('abort', abort, { once: true });
+        show({ answer });
+      });
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      this.cancelDmPagePrompt = undefined;
+      if (this.showDmPagePrompt === show) show(null);
+    }
+  }
+
+  private async traverseDmConversationPages(
+    readPage: (cursor: string | null) => Promise<DmConversationPage>,
+  ): Promise<DmConversationSnapshot> {
+    const conversations: DMConversation[] = [];
+    const seenIds = new Set<string>();
+    const seenCursors = new Set<string>();
+    let cursor: string | null = null;
+    for (;;) {
+      const page = await readPage(cursor);
+      for (const item of page.conversations) {
+        const conversation = parseDmConversation(item, this.origin);
+        if (seenIds.has(conversation.id)) {
+          throw new TypeError('Duplicate DM conversation in paged response');
+        }
+        seenIds.add(conversation.id);
+        conversations.push(conversation);
+      }
+      if (page.nextCursor === null) {
+        return { conversations, serverOrdered: true };
+      }
+      if (seenCursors.has(page.nextCursor)) {
+        throw new TypeError('Repeated DM conversations cursor');
+      }
+      seenCursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    }
+  }
+
+  private async readPagedDmConversationSnapshot(
+    signal: AbortSignal | undefined,
+    authGeneration: number,
+    requestGeneration: number,
+  ): Promise<DmConversationSnapshot> {
+    // An invalid-page restart spends the same budget as the original walk.
+    let remaining = DM_PAGE_BURST;
+    const readPage = async (cursor: string | null) => {
+      this.assertCollectionScope(authGeneration, requestGeneration);
+      if (remaining === 0) {
+        const proceed = await this.confirmMoreDmPages(signal);
+        this.assertCollectionScope(authGeneration, requestGeneration);
+        if (!proceed || signal?.aborted) throw new DmRefreshCancelled();
+        remaining = DM_PAGE_BURST;
+      }
+      remaining -= 1;
+      return this.readDmConversationPage(
+        cursor,
+        signal,
+        authGeneration,
+        requestGeneration,
+      );
+    };
+    let restartedAfterInvalidPage = false;
+    for (;;) {
+      try {
+        return await this.traverseDmConversationPages(readPage);
+      } catch (error) {
+        if (
+          restartedAfterInvalidPage ||
+          !(error instanceof InvalidContinuationPageError)
+        ) {
+          throw error;
+        }
+        restartedAfterInvalidPage = true;
+      }
+    }
+  }
+
+  private async readDmConversationSnapshot(
+    signal?: AbortSignal,
+  ): Promise<DmConversationSnapshot> {
+    const authGeneration = this._authGeneration;
+    const requestGeneration = this.collectionRequestGeneration;
+    const capabilities = await this.getCollectionCapabilities(signal);
+    this.assertCollectionScope(authGeneration, requestGeneration);
+    if (capabilities.collectionPagesV1) {
+      return this.readPagedDmConversationSnapshot(
+        signal,
+        authGeneration,
+        requestGeneration,
+      );
+    }
+    return this.readLegacyDmConversationSnapshot(
+      signal,
+      authGeneration,
+      requestGeneration,
+    );
+  }
+
+  /**
+   * Fetches one complete conversation snapshot. Concurrent tab and reconnect
+   * refreshes on the same API instance and auth lineage share this traversal.
+   */
+  async listDmConversationSnapshot(
+    signal?: AbortSignal,
+  ): Promise<DmConversationSnapshot> {
+    const authGeneration = this._authGeneration;
+    const requestGeneration = this.collectionRequestGeneration;
+    if (signal) {
+      return this.readDmConversationSnapshot(signal);
+    }
+    const pending = this.dmConversationSnapshot;
+    if (
+      pending?.authGeneration === authGeneration &&
+      pending.requestGeneration === requestGeneration
+    ) {
+      return pending.promise;
+    }
+    const promise = this.readDmConversationSnapshot().finally(() => {
+      if (this.dmConversationSnapshot?.promise === promise) {
+        this.dmConversationSnapshot = null;
+      }
+    });
+    this.dmConversationSnapshot = {
+      authGeneration,
+      requestGeneration,
+      promise,
+    };
+    return promise;
+  }
+
+  /** The caller's DM conversations, newest activity first as the server orders them. */
+  async conversations(signal?: AbortSignal): Promise<DmSummary[]> {
+    const me = this.userId;
+    const snapshot = await this.listDmConversationSnapshot(signal);
+    return snapshot.conversations.map(c => {
+      const others = c.participants
+        .filter(p => p.userId !== me)
+        .map(p => p.displayName || p.username);
       return {
-        id: text(c.id),
-        title:
-          typeof c.name === 'string' && c.name
-            ? c.name
-            : others.join(', ') || 'Notes to self',
-        unreadCount: Number.isSafeInteger(c.unread_count)
-          ? (c.unread_count as number)
-          : 0,
-        lastActivity: text(last ? last.created_at : c.created_at),
+        id: c.id,
+        title: c.name || others.join(', ') || 'Notes to self',
+        unreadCount: c.unreadCount,
+        lastActivity: c.lastActivity || c.lastMessage?.createdAt || c.createdAt,
       };
     });
   }
 
   /** Rich DM conversation list for dmStore, preserving key_version and roles. */
-  async listDmConversations(): Promise<DMConversation[]> {
-    const result = await this.call('GET', '/dm/conversations');
-    const list = Array.isArray(result.conversations) ? result.conversations : [];
-    return list.map(item => parseDmConversation(item, this.origin));
+  async listDmConversations(signal?: AbortSignal): Promise<DMConversation[]> {
+    return (await this.listDmConversationSnapshot(signal)).conversations;
   }
 
   async getDmConversation(conversationId: string): Promise<DMConversation> {
@@ -1585,8 +2336,7 @@ export class ConcordApi {
     name: string | null,
   ): Promise<void> {
     const id = assertUuid(conversationId, 'conversation id');
-    const normalized =
-      name === null ? null : name.trim().slice(0, 100) || null;
+    const normalized = name === null ? null : name.trim().slice(0, 100) || null;
     await this.call('PATCH', `/dm/conversations/${id}`, { name: normalized });
   }
 
@@ -1741,8 +2491,7 @@ export class ConcordApi {
     return {
       id: typeof result.id === 'string' ? result.id : '',
       status: typeof result.status === 'string' ? result.status : 'pending',
-      createdAt:
-        typeof result.created_at === 'string' ? result.created_at : '',
+      createdAt: typeof result.created_at === 'string' ? result.created_at : '',
     };
   }
 
@@ -1782,9 +2531,7 @@ export class ConcordApi {
       ),
       // Control-plane PublicUser emits header_image_url (not banner_url).
       headerImageUrl: sanitizeProfileImageUrl(
-        typeof u.header_image_url === 'string'
-          ? u.header_image_url
-          : undefined,
+        typeof u.header_image_url === 'string' ? u.header_image_url : undefined,
         this.origin,
       ),
       colorScheme:

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -13,6 +13,12 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  concordPolicies,
+  confirmed,
+  isRegistrationPasswordValid,
+  registrationPolicies,
+} from '../core/registration';
 import { checkBaseUrl, type MfaCodeMethod } from '../core/ConcordApi';
 import { isPasskeyMfaSupported } from '../core/passkey';
 import { isSsoSupported, type SsoProvider } from '../core/sso';
@@ -109,6 +115,7 @@ export function AuthField(
     onChangeText: (value: string) => void;
     placeholder?: string;
     secure?: boolean;
+    onBlur?: () => void;
     keyboard?: 'email-address' | 'url' | 'number-pad' | 'default';
     autoCapitalize?: 'none' | 'sentences';
   }>,
@@ -132,6 +139,7 @@ export function AuthField(
         ]}
         value={props.value}
         onChangeText={props.onChangeText}
+        onBlur={props.onBlur}
         secureTextEntry={props.secure}
         keyboardType={props.keyboard}
         autoCapitalize={props.autoCapitalize ?? 'none'}
@@ -506,6 +514,133 @@ function SelfHostedView({
   );
 }
 
+function RegistrationChoice({
+  label,
+  checked,
+  onChange,
+  disabled,
+  document,
+  href,
+}: Readonly<{
+  label: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  disabled: boolean;
+  document?: string;
+  href?: string;
+}>) {
+  const theme = useTheme();
+  const [failed, setFailed] = useState(false);
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityLabel={label}
+        accessibilityState={{ checked, disabled }}
+        disabled={disabled}
+        style={styles.choice}
+        onPress={() => onChange(!checked)}
+      >
+        <View
+          style={[
+            styles.check,
+            {
+              borderColor: checked ? theme.accent : theme.border,
+              backgroundColor: checked ? theme.accent : theme.bgSecondary,
+            },
+          ]}
+        >
+          {checked && (
+            <Text style={[bodyFontStyle(14, true), { color: theme.onBrand }]}>
+              ✓
+            </Text>
+          )}
+        </View>
+        <Text
+          style={[bodyFontStyle(14), styles.choiceText, { color: theme.text }]}
+        >
+          {label}
+        </Text>
+      </Pressable>
+      {href && document ? (
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={`View ${document}`}
+          style={styles.documentLink}
+          onPress={() => {
+            setFailed(false);
+            Linking.openURL(href).catch(() => setFailed(true));
+          }}
+        >
+          <Text style={[bodyFontStyle(13), { color: theme.linkColor }]}>
+            View {document} ·{' '}
+            {href === concordPolicies.terms || href === concordPolicies.privacy
+              ? 'Concord Voice'
+              : href.split('/')[2]}
+          </Text>
+          {failed && (
+            <Text accessibilityRole="alert" style={{ color: theme.text }}>
+              Could not open {href}
+            </Text>
+          )}
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function useRegistrationPolicies(server: string) {
+  // Load on entry and on blur, never while the user is typing a hostname.
+  const [selected, setSelected] = useState(server);
+  const [policies, setPolicies] = useState<typeof concordPolicies | null>(null);
+  useEffect(() => {
+    if (!selected) return;
+    let origin: string;
+    try {
+      const address = selected.trim();
+      let end = address.length;
+      while (end > 0 && address[end - 1] === '/') end--;
+      origin = checkBaseUrl(address.slice(0, end));
+    } catch {
+      return;
+    }
+    const abort = new AbortController();
+    let active = true;
+    const timer = setTimeout(() => abort.abort(), 5000);
+    async function load() {
+      const response = await fetch(`${origin}/api/v1/server/capabilities`, {
+        credentials: 'omit',
+        signal: abort.signal,
+      });
+      return response.ok
+        ? registrationPolicies(await response.json())
+        : concordPolicies;
+    }
+    load()
+      .then(links => {
+        if (active) setPolicies(links);
+      })
+      .catch(() => {
+        // Older installations can lack this public endpoint.
+        if (active) setPolicies(concordPolicies);
+      })
+      .finally(() => clearTimeout(timer));
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [selected]);
+  return {
+    policies: selected === server ? policies : null,
+    select: () => setSelected(server),
+    reset: () => {
+      setSelected('');
+      setPolicies(null);
+    },
+  };
+}
+
 function RegisterView({
   server,
   isSelfHosted,
@@ -527,15 +662,22 @@ function RegisterView({
   const [password, setPassword] = useState('');
   const [ssoNote, setSsoNote] = useState<string | null>(null);
 
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [privacyAccepted, setPrivacyAccepted] = useState(false);
+  const consent = { ageConfirmed, termsAccepted, privacyAccepted };
+  const { policies } = useRegistrationPolicies(server);
+  const validPassword = isRegistrationPasswordValid(password);
   const canSubmit =
+    policies !== null &&
     email.trim().length > 3 &&
     username.trim().length >= 2 &&
-    password.length >= 8;
+    validPassword &&
+    confirmed(consent);
 
   const submit = () => {
-    const pw = password;
-    setPassword('');
-    beginRegister(server, email, username, pw).catch(() => {});
+    if (!canSubmit || busy) return;
+    beginRegister(server, email, username, password, consent).catch(() => {});
   };
 
   return (
@@ -584,7 +726,33 @@ function RegisterView({
         value={password}
         onChangeText={setPassword}
         secure
-        placeholder="At least 8 characters"
+        placeholder="12–128 bytes"
+      />
+      <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
+        Use 12–128 UTF-8 bytes and at least three types of characters. Choose
+        from uppercase and lowercase English letters, digits and ASCII symbols.
+      </Text>
+      <RegistrationChoice
+        label="I am at least 16 years old"
+        checked={ageConfirmed}
+        onChange={setAgeConfirmed}
+        disabled={busy}
+      />
+      <RegistrationChoice
+        label="Accept Terms of Service"
+        checked={termsAccepted}
+        onChange={setTermsAccepted}
+        disabled={busy || !policies}
+        document="Terms of Service"
+        href={policies?.terms}
+      />
+      <RegistrationChoice
+        label="Accept Privacy Policy"
+        checked={privacyAccepted}
+        onChange={setPrivacyAccepted}
+        disabled={busy || !policies}
+        document="Privacy Policy"
+        href={policies?.privacy}
       />
       {busy ? (
         <Text style={[bodyFontStyle(12.5), { color: theme.accentSecondary }]}>
@@ -761,6 +929,7 @@ export function SignIn() {
         ) : null}
         {mode === 'register' ? (
           <RegisterView
+            key={activeServer}
             server={activeServer}
             isSelfHosted={isSelfHosted}
             onChangeServer={() => setMode('self-hosted')}
@@ -1141,6 +1310,22 @@ const styles = StyleSheet.create({
     gap: 10,
     marginTop: 10,
   },
+  choice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 44,
+  },
+  choiceText: { flex: 1 },
+  check: {
+    width: 22,
+    height: 22,
+    borderRadius: 5,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  documentLink: { paddingLeft: 32, minHeight: 44, justifyContent: 'center' },
   centerLink: { textAlign: 'center', padding: 8 },
   methods: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {

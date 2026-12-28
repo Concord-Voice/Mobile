@@ -10,6 +10,11 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import {
+  type DmPagePrompt,
+  DmRefreshCancelled,
+  DmScopeChanged,
+} from '../core/ConcordApi';
 import { recordUserActivity } from '../security/appLockController';
 import { dmPreviewCache } from '../services/dmPreviewCache';
 import {
@@ -56,6 +61,9 @@ export function resolveConversationTitle(
 
 function previewText(conv: DMConversation): string {
   const lm = conv.lastMessage;
+  if (conv.lastMessageDeferred) {
+    return 'Open to view latest message';
+  }
   if (!lm) {
     return conv.isPersonal ? 'Your private notes' : 'No messages yet';
   }
@@ -182,6 +190,70 @@ function ConversationListPane({
   );
 }
 
+function ConversationRefreshPrompt({
+  prompt,
+}: Readonly<{ prompt: DmPagePrompt }>) {
+  const theme = useTheme();
+  return (
+    <View>
+      <Text
+        accessibilityLiveRegion="polite"
+        style={[bodyFontStyle(13), styles.note, { color: theme.text }]}
+      >
+        More conversations are available. Continue to finish loading your list.
+      </Text>
+      <View style={styles.actions}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => prompt.answer(true)}
+          style={[styles.refreshBtn, { backgroundColor: theme.accent }]}
+        >
+          <Text style={[bodyFontStyle(14, true), { color: theme.onBrand }]}>
+            Continue loading
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => prompt.answer(false)}
+          style={[styles.refreshBtn, { backgroundColor: theme.bgTertiary }]}
+        >
+          <Text style={[bodyFontStyle(14, true), { color: theme.text }]}>
+            Cancel
+          </Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function ConversationRefreshStatus({
+  prompt,
+  refreshError,
+  onRetry,
+}: Readonly<{
+  prompt: DmPagePrompt | null;
+  refreshError: string | null;
+  onRetry: () => void;
+}>) {
+  const theme = useTheme();
+  if (prompt) return <ConversationRefreshPrompt prompt={prompt} />;
+  if (!refreshError) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onRetry}
+      style={[styles.refreshBtn, styles.note]}
+    >
+      <Text style={[bodyFontStyle(13), { color: theme.text }]}>
+        {refreshError}
+      </Text>
+      <Text style={[bodyFontStyle(14, true), { color: theme.accent }]}>
+        Retry loading
+      </Text>
+    </Pressable>
+  );
+}
+
 export function MessagesTab({
   onOpenConversation,
 }: Readonly<MessagesTabProps>) {
@@ -196,6 +268,9 @@ export function MessagesTab({
   const [segment, setSegment] = useState<Segment>('Messages');
   const [filter, setFilter] = useState('');
   const [loading, setLoading] = useState(false);
+  const [prompt, setPrompt] = useState<DmPagePrompt | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [notesBusy, setNotesBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [newDmOpen, setNewDmOpen] = useState(false);
@@ -205,6 +280,7 @@ export function MessagesTab({
   const lastInvalidationRef = useRef(dmPreviewCache.getInvalidationVersion());
   const mountedRef = useRef(true);
 
+  const showList = conversations.length > 0 || (!prompt && !refreshError);
   const selfId = stage.kind === 'signed_in' ? stage.userId : null;
 
   useEffect(() => {
@@ -232,16 +308,26 @@ export function MessagesTab({
     if (typeof api.listFriends === 'function') {
       hydrateFriends(api).catch(() => {});
     }
-    if (typeof api.listDmConversations !== 'function') {
+  }, [api]);
+
+  useEffect(() => {
+    setPrompt(null);
+    if (!api || typeof api.listDmConversations !== 'function') {
       return;
     }
     let live = true;
+    const detach = api.setDmPagePrompt?.(setPrompt);
     setLoading(true);
+    setRefreshError(null);
     setError(null);
     hydrateConversations(api)
       .catch(err => {
-        if (live) {
-          setError(describeError(err));
+        if (live && !(err instanceof DmScopeChanged)) {
+          setRefreshError(
+            err instanceof DmRefreshCancelled
+              ? 'Conversation refresh cancelled.'
+              : describeError(err),
+          );
         }
       })
       .finally(() => {
@@ -251,8 +337,9 @@ export function MessagesTab({
       });
     return () => {
       live = false;
+      detach?.();
     };
-  }, [api]);
+  }, [api, refreshTick]);
 
   useEffect(() => {
     if (locked) {
@@ -437,17 +524,24 @@ export function MessagesTab({
               {error}
             </Text>
           ) : null}
-          <ConversationListPane
-            previewTick={previewTick}
-            conversations={visible}
-            loading={loading}
-            hasFilter={q.length > 0}
-            selfId={selfId}
-            serverBase={api?.apiOrigin}
-            getPeerStatus={peerStatus}
-            onOpen={openConv}
-            onHide={handleHide}
+          <ConversationRefreshStatus
+            prompt={prompt}
+            refreshError={refreshError}
+            onRetry={() => setRefreshTick(tick => tick + 1)}
           />
+          {showList ? (
+            <ConversationListPane
+              previewTick={previewTick}
+              conversations={visible}
+              loading={loading}
+              hasFilter={q.length > 0}
+              selfId={selfId}
+              serverBase={api?.apiOrigin}
+              getPeerStatus={peerStatus}
+              onOpen={openConv}
+              onHide={handleHide}
+            />
+          ) : null}
         </View>
       )}
 
@@ -484,6 +578,14 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.sm,
+  },
+  refreshBtn: {
+    flexShrink: 1,
+    minHeight: 48,
+    justifyContent: 'center',
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
   },
   actionBtn: {
     borderRadius: radii.md,

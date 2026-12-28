@@ -54,6 +54,7 @@ function fakeFetch(routes: Record<string, Route>) {
       return {
         ok: status >= 200 && status < 300,
         status,
+        headers: new Headers(),
         json: async () => json,
       } as Response;
     },
@@ -144,6 +145,21 @@ describe('ConcordApi', () => {
       publicKey: 'UEs=',
       wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
       keyDerivationSalt: 'U0FMVA==',
+      ageConfirmed: true,
+      termsAccepted: true,
+      privacyAccepted: true,
+    });
+    expect(calls.find(c => c.key === 'POST /auth/register')?.body).toEqual({
+      email: 'm@example.test',
+      username: 'mobile',
+      password: 'synthetic-pass', // pragma: allowlist secret
+      age_confirmation: true,
+      terms_accepted: true,
+      privacy_accepted: true,
+      public_key: 'UEs=',
+      wrapped_private_key: 'V1JBUA==', // pragma: allowlist secret
+      key_derivation_salt: 'U0FMVA==',
+      key_derivation_alg: 'argon2id',
     });
     await api.confirm(pending, '123456');
     expect(api.userId).toBe(ME);
@@ -172,11 +188,39 @@ describe('ConcordApi', () => {
       wrapped_keys: { [PEER]: 'd3JhcA==' },
       wrapped_key_versions: { [PEER]: 3 },
     });
-    expect(calls.every(c => c.headers['X-Machine-Id'] === MACHINE)).toBe(true);
+    const discovery = calls.filter(c => c.key === 'GET /server/capabilities');
+    expect(discovery).toHaveLength(1);
+    expect(discovery[0].headers.Authorization).toBeUndefined();
+    expect(discovery[0].headers['X-Machine-Id']).toBeUndefined();
+    for (const call of calls.filter(
+      c => c.key !== 'GET /server/capabilities',
+    )) {
+      expect(call.headers['X-Machine-Id']).toBe(MACHINE);
+    }
     expect(calls.every(c => c.credentials === 'omit')).toBe(true);
     expect(
       calls.find(c => c.key === 'POST /auth/ws-ticket')?.headers.Authorization,
     ).toBe('Bearer a2');
+  });
+
+  it('does not send a registration request without all explicit acknowledgments', async () => {
+    const fetchMock = jest.fn();
+    const api = new ConcordApi('https://api.example.test', MACHINE, fetchMock);
+
+    await expect(
+      api.register({
+        email: 'm@example.test',
+        username: 'mobile',
+        password: 'x'.repeat(12),
+        publicKey: 'UEs=',
+        wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
+        keyDerivationSalt: 'U0FMVA==',
+        ageConfirmed: true,
+        termsAccepted: false,
+        privacyAccepted: true,
+      }),
+    ).rejects.toThrow('Registration requires age and policy confirmation.');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('completes an MFA login with an emailed code', async () => {

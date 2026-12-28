@@ -315,6 +315,15 @@ describe('SignIn and AuthScreens flows', () => {
     const signIn = jest.fn(async () => {});
     const beginRegister = jest.fn(async () => {});
     const beginRecovery = jest.fn(async () => {});
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        auth: {
+          termsUrl: 'https://chat.example.test/terms',
+          privacyPolicyUrl: 'https://chat.example.test/privacy',
+        },
+      }),
+    } as Response);
     useSession.setState({ signIn, beginRegister, beginRecovery });
 
     const tree = await renderNode(
@@ -382,14 +391,40 @@ describe('SignIn and AuthScreens flows', () => {
         .props.onChangeText('alice');
       tree.root
         .findByProps({ accessibilityLabel: 'Password' })
-        .props.onChangeText('password123');
+        .props.onChangeText('Ab1!abcdefgh');
     });
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const age = tree.root.findByProps({
+      accessibilityLabel: 'I am at least 16 years old',
+    });
+    const terms = tree.root.findByProps({
+      accessibilityLabel: 'Accept Terms of Service',
+    });
+    const privacy = tree.root.findByProps({
+      accessibilityLabel: 'Accept Privacy Policy',
+    });
+    expect(age.props.accessibilityRole).toBe('checkbox');
+    expect(terms.props.accessibilityState).toMatchObject({ checked: false });
+    expect(privacy.props.accessibilityState).toMatchObject({ checked: false });
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'View Terms of Service' }),
+    ).toBeDefined();
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'View Privacy Policy' }),
+    ).toBeDefined();
+    await pressByA11yLabel(tree, 'I am at least 16 years old');
+    await pressByA11yLabel(tree, 'Accept Terms of Service');
+    await pressByA11yLabel(tree, 'Accept Privacy Policy');
     await pressButtonByText(tree, 'Create Account');
     expect(beginRegister).toHaveBeenCalledWith(
       CVNET_SERVER_URL,
       'alice@example.test',
       'alice',
-      'password123',
+      'Ab1!abcdefgh',
+      { ageConfirmed: true, termsAccepted: true, privacyAccepted: true },
     );
 
     // Back to Connection Options -> Connect to Self-Hosted Server

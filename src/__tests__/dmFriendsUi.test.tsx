@@ -1,13 +1,15 @@
 import type { ReactElement } from 'react';
-import { AccessibilityInfo, Alert, Modal } from 'react-native';
+import * as ReactNative from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import ReactTestRenderer from 'react-test-renderer';
-import type { ConcordApi } from '../core/ConcordApi';
+import type { KeyHandle } from '../ConcordCrypto';
+import { ConcordApi, type Fetch } from '../core/ConcordApi';
 import { e2eeService } from '../e2ee/e2eeService';
 import { dmPreviewCache } from '../services/dmPreviewCache';
 import * as dmService from '../services/dmService';
 import * as friendService from '../services/friendService';
 import { useSession } from '../state/session';
+import type { ChatLine } from '../state/conversation';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
 import { useFriendStore } from '../stores/friendStore';
 import { useSecurityStore } from '../stores/securityStore';
@@ -17,6 +19,10 @@ import { GroupInfoSheet } from '../ui/GroupInfoSheet';
 import { MessagesTab } from '../ui/MessagesTab';
 import { NewDmModal } from '../ui/NewDmModal';
 import { Chat } from '../ui/Chat';
+
+// Resolve React Native's lazy component exports when the suite loads. A cold
+// coverage transform during the first act() can otherwise outlive its test.
+const { AccessibilityInfo, Alert, FlatList, Modal, TextInput } = ReactNative;
 
 const SELF_ID = '11111111-1111-4111-8111-111111111111';
 const ALICE_ID = '22222222-2222-4222-8222-222222222222';
@@ -183,7 +189,10 @@ async function typeByLabel(
   value: string,
   waitForSearch = false,
 ) {
-  const input = tree.root.findByProps({ accessibilityLabel: label });
+  const input = tree.root
+    .findAllByType(TextInput)
+    .find(node => node.props.accessibilityLabel === label);
+  if (!input) throw new Error(`Missing text input: ${label}`);
   await ReactTestRenderer.act(async () => {
     input.props.onChangeText(value);
     await new Promise<void>(resolve => setImmediate(resolve));
@@ -230,12 +239,17 @@ afterEach(async () => {
 });
 
 describe('PR 2 DM, Group DM, and Friends UI', () => {
-  it('MessagesTab hydrates, filters, opens Notes, hides a DM, and switches to Friends', async () => {
+  async function renderMessages() {
     const api = makeApi();
     useSession.setState({ stage: { kind: 'signed_in', userId: SELF_ID }, api });
     const onOpen = jest.fn();
 
     const tree = await renderNode(<MessagesTab onOpenConversation={onOpen} />);
+    return { api, onOpen, tree };
+  }
+
+  it('MessagesTab hydrates, filters and restores the conversation list', async () => {
+    const { tree } = await renderMessages();
     expect(allText(tree)).toContain('Alice');
     expect(allText(tree)).toContain('Core Team');
 
@@ -244,14 +258,21 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     expect(allText(tree)).not.toContain('Alice');
 
     await typeByLabel(tree, 'Filter conversations', '');
+    expect(allText(tree)).toContain('Alice');
+  });
+
+  it('opens Notes and hides a direct conversation', async () => {
+    const { tree, api, onOpen } = await renderMessages();
     await pressByText(tree, 'Notes');
     expect(onOpen).toHaveBeenCalledTimes(1);
 
     const hideSpy = jest.spyOn(dmService, 'hideConversation');
     await pressByLabel(tree, 'Hide Alice');
     expect(hideSpy).toHaveBeenCalledWith(api, CONV_ID);
+  });
 
-    // Previews for plaintext, pending, attachment, and m1: envelopes
+  it('distinguishes plaintext previews from encrypted messages', async () => {
+    const { tree } = await renderMessages();
     await ReactTestRenderer.act(async () => {
       useDMStore.getState().setConversations([
         makeConv({
@@ -276,7 +297,10 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     });
     expect(allText(tree)).toContain('Hey there');
     expect(allText(tree)).toContain('Encrypted message');
+  });
 
+  it('opens both creation dialogs and switches to the hydrated Friends tab', async () => {
+    const { tree } = await renderMessages();
     await pressByText(tree, '+ DM');
     await pressByLabel(tree, 'Close new message modal');
 
@@ -471,6 +495,264 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     await pressByLabel(tree, 'Block alice');
     expect(api.blockUser).toHaveBeenCalledWith(ALICE_ID);
   });
+
+  async function renderPagedMessages() {
+    const api = makeApi();
+    let page = 0;
+    const fetchImpl = jest.fn(async (url: string) => {
+      if (url.endsWith('/server/capabilities')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ features: { collectionPagesV1: true } }),
+        };
+      }
+      page = url.endsWith('page=v1') ? 1 : page + 1;
+      const row = page;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          conversations: [{ id: String(row), name: 'Loaded ' + row }],
+          next_cursor: row < 5 ? 'p' + (row + 1) : null,
+        }),
+      };
+    });
+    const reader = new ConcordApi(
+      api.apiOrigin,
+      SELF_ID,
+      fetchImpl as unknown as Fetch,
+    );
+    api.listDmConversationSnapshot =
+      reader.listDmConversationSnapshot.bind(reader);
+    Object.defineProperty(api, 'collectionGeneration', {
+      get: () => reader.collectionGeneration,
+    });
+    api.setDmPagePrompt = reader.setDmPagePrompt.bind(reader);
+    useDMStore.getState().setConversations([makeGroup()]);
+    useSession.setState({ stage: { kind: 'signed_in', userId: SELF_ID }, api });
+    const tree = await renderNode(<MessagesTab onOpenConversation={jest.fn()} />);
+    return { api, tree, reader, fetchImpl, page: () => page };
+  }
+
+  it('discards a superseded prompt without showing a retry after reconnect', async () => {
+    const { api, reader, tree } = await renderPagedMessages();
+    expect(allText(tree)).toContain('Continue loading');
+    await ReactTestRenderer.act(async () => {
+      reader.invalidateCollectionCapabilities();
+      api.listDmConversationSnapshot = jest.fn().mockResolvedValue({
+        conversations: [makeConv()],
+        serverOrdered: true,
+      });
+      await dmService.hydrateConversations(api);
+    });
+    expect(allText(tree)).toContain('Alice');
+    expect(allText(tree)).not.toContain('Continue loading');
+    expect(allText(tree)).not.toContain('Retry loading');
+  });
+
+  it('keeps complete conversations visible through pause, cancel and retry, then continues from the staged cursor', async () => {
+    const { tree, fetchImpl, page } = await renderPagedMessages();
+    expect(allText(tree)).toContain('Core Team');
+    expect(allText(tree)).not.toContain('Loaded 1');
+    expect(page()).toBe(4);
+    await pressByText(tree, 'Cancel');
+    expect(allText(tree)).toContain('Core Team');
+    expect(allText(tree)).toContain('Conversation refresh cancelled.');
+    expect(page()).toBe(4);
+    await pressByText(tree, 'Retry loading');
+    expect(allText(tree)).toContain('Continue loading');
+    expect(allText(tree)).toContain('Core Team');
+    await pressByText(tree, 'Continue loading');
+    expect(page()).toBe(5);
+    expect(fetchImpl.mock.calls.at(-1)?.[0]).toContain('cursor=p5');
+    expect(allText(tree)).not.toContain('Core Team');
+    expect(allText(tree)).not.toContain('Continue loading');
+    expect(useDMStore.getState().conversations.map(row => row.id)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+      '5',
+    ]);
+  });
+
+  it('keeps deferred conversations in server order and opens them without preloading history', async () => {
+    const deferred = makeGroup({
+      lastMessageDeferred: true,
+      createdAt: '2024-01-01T00:00:00Z',
+    });
+    const api = makeApi();
+    api.listDmConversationSnapshot = jest.fn().mockResolvedValue({
+      conversations: [deferred, makeConv()],
+      serverOrdered: true,
+    });
+    const preview = jest.spyOn(dmPreviewCache, 'request');
+    useSession.setState({ stage: { kind: 'signed_in', userId: SELF_ID }, api });
+    const onOpen = jest.fn();
+
+    const tree = await renderNode(<MessagesTab onOpenConversation={onOpen} />);
+    const rows: DMConversation[] = tree.root.findByType(FlatList).props.data;
+    expect(rows.map(row => row.id)).toEqual([GROUP_ID, CONV_ID]);
+    expect(allText(tree)).toContain('Open to view latest message');
+    expect(allText(tree)).toContain('No messages yet');
+    expect(preview).not.toHaveBeenCalled();
+    await pressByText(tree, 'Core Team');
+    expect(onOpen).toHaveBeenCalledWith(deferred);
+  });
+
+  async function renderReactionChat(legacy = false) {
+    const api = makeApi();
+    api.getMessageReactionUsers = jest.fn().mockResolvedValue({
+      users: [{ user_id: ALICE_ID, username: 'alice', display_name: 'Alice' }],
+      nextCursor: null,
+    });
+    useSession.setState({
+      stage: { kind: 'signed_in', userId: SELF_ID },
+      identity: 'fixture' as KeyHandle,
+      api,
+    });
+    const lines: ChatLine[] = [
+      {
+        id: 'message-1',
+        userId: SELF_ID,
+        sender: 'Me',
+        text: 'A message',
+        reactions: [
+          { emoji: '👍', count: 2, me: true },
+          {
+            emoji: 'custom:123',
+            custom_emoji: { name: 'wave' },
+            count: 1,
+            me: false,
+          },
+        ],
+      },
+    ];
+    if (legacy) delete lines[0].reactions;
+    const conversation = {
+      lines,
+      dropped: false,
+      onChange: null as (() => void) | null,
+      start: jest.fn().mockResolvedValue(undefined),
+      send: jest.fn(),
+      close: jest.fn(),
+      openAttachment: jest.fn(),
+      toggleReaction: jest.fn().mockResolvedValue(undefined),
+    };
+    const tree = await renderNode(
+      <SafeAreaProvider>
+        <Chat
+          dm={{ id: CONV_ID, title: 'Chat', unreadCount: 0, lastActivity: '' }}
+          onBack={jest.fn()}
+          open={() => conversation}
+        />
+      </SafeAreaProvider>,
+    );
+    return { tree, api, conversation };
+  }
+
+  it('hides controls and never fetches people or toggles for legacy lines', async () => {
+    const { tree, api, conversation } = await renderReactionChat(true);
+    expect(allText(tree)).toContain('A message');
+    expect(allText(tree)).not.toContain('View reactions');
+    expect(allText(tree)).not.toContain(':wave:');
+    expect(api.getMessageReactionUsers).not.toHaveBeenCalled();
+    expect(conversation.toggleReaction).not.toHaveBeenCalled();
+  });
+
+  it('keeps chip toggles separate from opening and selecting in the reaction sheet', async () => {
+    const { tree, api, conversation } = await renderReactionChat();
+    expect(allText(tree)).toContain(':wave: 1');
+    expect(allText(tree)).not.toContain('Alice');
+    await pressByLabel(tree, '👍, 2 reactions, you reacted');
+    expect(conversation.toggleReaction).toHaveBeenCalledWith('message-1', '👍');
+    await pressByLabel(tree, 'View reactions');
+    expect(allText(tree)).toContain('Select an emoji to see who reacted');
+    expect(api.getMessageReactionUsers).not.toHaveBeenCalled();
+    await pressByLabel(tree, ':wave:, 1 reactions');
+    expect(api.getMessageReactionUsers).toHaveBeenCalledWith(
+      'message-1',
+      'custom:123',
+      undefined,
+      expect.objectContaining({ aborted: false }),
+    );
+    expect(allText(tree)).toContain('Alice');
+    expect(conversation.toggleReaction).toHaveBeenCalledTimes(1);
+    await pressByLabel(tree, 'Close reactions');
+    expect(allText(tree)).not.toContain('Alice');
+  });
+
+  it('keeps the sheet and trigger when only older symbols remain', async () => {
+    const { tree, api, conversation } = await renderReactionChat();
+    api.getMessageReactionPage = jest.fn().mockResolvedValue({
+      reactions: [{ emoji: '👀', count: 3, me: false }],
+      nextCursor: null,
+    });
+    await pressByLabel(tree, 'View reactions');
+    await ReactTestRenderer.act(async () => {
+      conversation.lines = [
+        {
+          ...conversation.lines[0],
+          reactions: [],
+          reactionsNextCursor: 'older',
+        },
+      ];
+      conversation.onChange?.();
+    });
+    expect(tree.root.findAllByType(Modal)).toHaveLength(1);
+    await pressByLabel(tree, 'More emoji');
+    expect(allText(tree)).toContain('👀 3');
+    await pressByLabel(tree, 'Close reactions');
+    await pressByLabel(tree, 'View reactions');
+    expect(allText(tree)).toContain('More emoji');
+    expect(api.getMessageReactionUsers).not.toHaveBeenCalled();
+    expect(conversation.toggleReaction).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a refused toggle once and allows another symbol', async () => {
+    const { tree, conversation } = await renderReactionChat();
+    conversation.toggleReaction.mockRejectedValueOnce(
+      new Error('untrusted detail'),
+    );
+    await pressByLabel(tree, 'wave, 1 reactions');
+    expect(allText(tree)).toContain('Could not reach the server');
+    expect(allText(tree)).not.toContain('untrusted detail');
+    expect(conversation.toggleReaction).toHaveBeenCalledTimes(1);
+    await pressByLabel(tree, '👍, 2 reactions, you reacted');
+    expect(allText(tree)).not.toContain('Could not reach the server');
+    expect(conversation.toggleReaction).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['locking', 'message deletion', 'last reaction removal'])(
+    'dismisses the sheet and cancels a people read on %s',
+    async reason => {
+      const { tree, api, conversation } = await renderReactionChat();
+      const read = jest.mocked(api.getMessageReactionUsers);
+      read.mockImplementation(() => new Promise(() => {}));
+      await pressByLabel(tree, 'View reactions');
+      await pressByLabel(tree, ':wave:, 1 reactions');
+      const signal = read.mock.calls[0][3];
+      expect(signal?.aborted).toBe(false);
+      await ReactTestRenderer.act(async () => {
+        if (reason === 'locking') useSecurityStore.setState({ locked: true });
+        else {
+          conversation.lines =
+            reason === 'message deletion'
+              ? []
+              : [{ ...conversation.lines[0], reactions: [] }];
+          conversation.onChange?.();
+        }
+      });
+      expect(signal?.aborted).toBe(true);
+      expect(tree.root.findAllByType(Modal)).toHaveLength(0);
+      await ReactTestRenderer.act(async () => {
+        useSecurityStore.setState({ locked: false });
+      });
+      expect(tree.root.findAllByType(Modal)).toHaveLength(0);
+    },
+  );
 
   it('Chat renders Group info button only when conversation is a group', async () => {
     const onOpenGroupInfo = jest.fn();
