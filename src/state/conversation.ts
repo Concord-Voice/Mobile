@@ -20,9 +20,17 @@ import {
   type DmMessage,
   type DmReactionEvent,
   type DmSocketOpenOptions,
+  type DmTypingEvent,
 } from '../core/DmSocket';
 import { createSocket } from '../core/socket';
 import type { ReactionSummary } from '../types/chat';
+import {
+  type DeleteRefusalView,
+  toDeleteRefusalView,
+} from '../utils/deleteRefusal';
+import { wrapGifEnvelope } from '../utils/gifEnvelope';
+
+const TYPING_TTL_MS = 6_000;
 
 /** One decrypted line of a conversation. */
 export type ChatLine = {
@@ -191,6 +199,72 @@ export class Conversation {
   private readonly deletedMessageIds = new Set<string>();
   private readonly reactionMutations = new Map<string, Promise<void>>();
   private readonly reactionReconciliations = new Map<string, ReactionRead>();
+  private readonly typingUsers = new Map<
+    string,
+    { label: string; expiresAt: number }
+  >();
+  private typingTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Display names of peers currently typing in this conversation. */
+  get activeTypers(): string[] {
+    const now = Date.now();
+    const active: string[] = [];
+    for (const [id, entry] of this.typingUsers) {
+      if (entry.expiresAt > now) {
+        active.push(entry.label);
+      } else {
+        this.typingUsers.delete(id);
+      }
+    }
+    return active;
+  }
+
+  private scheduleTypingExpiry(): void {
+    if (this.typingTimer) {
+      clearTimeout(this.typingTimer);
+      this.typingTimer = null;
+    }
+    if (this.typingUsers.size === 0 || this.closed) return;
+    let soonest = Infinity;
+    for (const entry of this.typingUsers.values()) {
+      soonest = Math.min(soonest, entry.expiresAt);
+    }
+    const delay = Math.max(50, soonest - Date.now());
+    this.typingTimer = setTimeout(() => {
+      this.typingTimer = null;
+      if (!this.isCurrent()) return;
+      const before = this.typingUsers.size;
+      const remaining = this.activeTypers.length;
+      if (remaining !== before) {
+        this.onChange?.();
+      }
+      this.scheduleTypingExpiry();
+    }, delay);
+  }
+
+  private receiveTyping(event: DmTypingEvent): void {
+    if (
+      !this.isCurrent() ||
+      event.conversationId !== this.id ||
+      event.userId === this.me
+    ) {
+      return;
+    }
+    if (event.isTyping) {
+      this.typingUsers.set(event.userId, {
+        label: event.username ?? 'Someone',
+        expiresAt: Date.now() + TYPING_TTL_MS,
+      });
+    } else {
+      this.typingUsers.delete(event.userId);
+    }
+    this.scheduleTypingExpiry();
+    this.onChange?.();
+  }
+
+  sendTyping(isTyping: boolean): void {
+    this.socket?.sendTyping(this.id, isTyping);
+  }
 
   private reactionKey(messageId: string, emoji: string): string {
     return `${messageId}\u0000${emoji}`;
@@ -663,6 +737,7 @@ export class Conversation {
     if (this.reactionsEnabled)
       socket.onReaction = event => this.receiveReaction(event);
     socket.onMessageDeleted = event => this.receiveDeletion(event);
+    socket.onTyping = event => this.receiveTyping(event);
     socket.onMessage = (m: DmMessage) => {
       if (!this.isCurrent() || m.conversationId !== this.id) return;
       const next: Promise<void> = this.live
@@ -807,21 +882,42 @@ export class Conversation {
   }
 
   /** Encrypts under the current key and sends; resolves once the server stores it. */
-  async send(text: string): Promise<void> {
+  async send(
+    text: string,
+    options?: { replyToId?: string; gifSlug?: string },
+  ): Promise<void> {
     const socket = this.socket;
     if (!socket) throw new Error('Not connected');
     const version = await this.currentEpoch();
+    const plaintext = options?.gifSlug
+      ? wrapGifEnvelope(text, options.gifSlug)
+      : text;
     let id: string;
     try {
-      const ciphertext = await encryptMessage(text, await this.keyFor(version));
-      id = await socket.send(this.id, ciphertext, version, randomNonce());
+      const ciphertext = await encryptMessage(
+        plaintext,
+        await this.keyFor(version),
+      );
+      const nonce = randomNonce();
+      id = options?.replyToId
+        ? await socket.send(this.id, ciphertext, version, nonce, {
+            replyToId: options.replyToId,
+          })
+        : await socket.send(this.id, ciphertext, version, nonce);
     } catch (error) {
       // Perhaps a rotated key: look the current epoch up again next time.
       this.current = null;
       throw error;
     }
     // Queued behind live messages still decrypting, so an earlier arrival stays above it.
-    const line = { id, userId: this.me, sender: 'You', text };
+    const line: ChatLine = {
+      id,
+      userId: this.me,
+      sender: 'You',
+      text: options?.gifSlug && !text.trim() ? '' : text,
+      ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
+      ...(options?.gifSlug ? { gifSlug: options.gifSlug } : {}),
+    };
     const next: Promise<void> = this.live.then(() => {
       this.add(line);
       this.settle(next);
@@ -830,8 +926,121 @@ export class Conversation {
     await next;
   }
 
+  /** Edits an existing message, preserving any GIF envelope and retrying once on epoch_revoked. */
+  async editMessage(messageId: string, newText: string): Promise<void> {
+    const existing = this.lines.find(l => l.id === messageId);
+    const gifSlug = existing?.gifSlug;
+    const plaintext = gifSlug ? wrapGifEnvelope(newText, gifSlug) : newText;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const version = await this.currentEpoch();
+      const ciphertext = await encryptMessage(
+        plaintext,
+        await this.keyFor(version),
+      );
+      try {
+        const res = await this.api.editDmMessage(
+          this.id,
+          messageId,
+          ciphertext,
+          version,
+        );
+        if (!this.isCurrent()) return;
+        this.lines = this.lines.map(l =>
+          l.id === messageId
+            ? {
+                ...l,
+                text: newText,
+                editedAt: res.editedAt ?? new Date().toISOString(),
+                unreadable: undefined,
+              }
+            : l,
+        );
+        this.onChange?.();
+        return;
+      } catch (error) {
+        if (
+          attempt === 0 &&
+          error instanceof ApiError &&
+          error.status === 409 &&
+          error.code === 'epoch_revoked'
+        ) {
+          this.current = null;
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  /** Deletes a message via REST, mapping server refusals onto DeleteRefusalView. */
+  async deleteMessage(
+    messageId: string,
+    stepUp?: { mfaCode?: string; stepUpToken?: string },
+  ): Promise<{ ok: true } | { ok: false; refusal: DeleteRefusalView }> {
+    try {
+      await this.api.deleteDmMessage(this.id, messageId, stepUp);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        // Already deleted elsewhere.
+      } else if (error instanceof ApiError) {
+        return {
+          ok: false,
+          refusal: toDeleteRefusalView(
+            error.status,
+            { code: error.code },
+            error.retryAfter,
+          ),
+        };
+      } else {
+        throw error;
+      }
+    }
+    this.deletedMessageIds.add(messageId);
+    this.lines = this.lines.filter(l => l.id !== messageId);
+    this.onChange?.();
+    return { ok: true };
+  }
+
+  /** Pins or unpins a message and updates local state. */
+  async togglePin(messageId: string): Promise<boolean> {
+    const existing = this.lines.find(l => l.id === messageId);
+    const shouldUnpin = Boolean(existing?.pinnedAt);
+    if (shouldUnpin) {
+      await this.api.unpinMessage(messageId);
+    } else {
+      const res = await this.api.pinMessage(messageId);
+      if (this.isCurrent()) {
+        this.lines = this.lines.map(l =>
+          l.id === messageId ? { ...l, pinnedAt: res.pinnedAt } : l,
+        );
+        this.onChange?.();
+      }
+      return true;
+    }
+    if (this.isCurrent()) {
+      this.lines = this.lines.map(l =>
+        l.id === messageId ? { ...l, pinnedAt: undefined } : l,
+      );
+      this.onChange?.();
+    }
+    return false;
+  }
+
+  /** Loads and decrypts all pinned messages for this conversation. */
+  async loadPins(): Promise<ChatLine[]> {
+    const rows = await this.api.listPins(this.id);
+    if (!this.isCurrent()) return [];
+    const decrypted = await Promise.all(rows.map(m => this.decrypt(m)));
+    return decrypted.filter(l => !this.deletedMessageIds.has(l.id));
+  }
+
   close(): void {
     this.closed = true;
+    if (this.typingTimer) {
+      clearTimeout(this.typingTimer);
+      this.typingTimer = null;
+    }
+    this.typingUsers.clear();
     this.opening.abort();
     this.socket?.close();
     this.socket = null;
