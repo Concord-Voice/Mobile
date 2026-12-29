@@ -17,10 +17,10 @@
     "react-native-safe-area-context": "^5.11.1",
     "react-native-video": "6.20.0",
     "zod": "^4.6.7",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.20",
+    "@babel/core": "^7.29.21",
     "@babel/preset-env": "^7.29.20",
     "@babel/runtime": "^7.29.20",
     "@react-native-community/cli": "21.1.2",
