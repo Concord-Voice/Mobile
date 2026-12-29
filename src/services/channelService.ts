@@ -1,0 +1,212 @@
+/**
+ * Server channel hydration, E2EE send/edit/delete orchestration, and drawer
+ * data loading for server text channels.
+ */
+import { ApiError, type ConcordApi, type DmEncrypted } from '../core/ConcordApi';
+import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
+import { e2eeService } from '../e2ee/e2eeService';
+import { useChannelStore } from '../stores/channelStore';
+import { useChatStore } from '../stores/chatStore';
+import { useMemberStore } from '../stores/memberStore';
+import { usePermissionStore } from '../stores/permissionStore';
+import type { MessageWithStatus } from '../types/chat';
+import type { DeleteRefusalView } from '../utils/deleteRefusal';
+import { unwrapGifEnvelope, wrapGifEnvelope } from '../utils/gifEnvelope';
+
+export const CHANNEL_HISTORY_PAGE_SIZE = 50;
+
+function randomNonce(): string {
+  let out = '';
+  for (let i = 0; i < 32; i += 1) {
+    out += Math.floor(Math.random() * 16).toString(16);
+  }
+  return out;
+}
+
+/**
+ * Fetches channels, members, and (if uncached) effective server permissions
+ * on demand for a single opened server.
+ */
+export async function hydrateServerDrawerData(
+  api: ConcordApi,
+  serverId: string,
+): Promise<void> {
+  const tasks: Array<Promise<unknown>> = [];
+  if (typeof api.listServerChannels === 'function') {
+    tasks.push(
+      api.listServerChannels(serverId).then(channels => {
+        useChannelStore.getState().setChannels(serverId, channels);
+      }),
+    );
+  }
+  if (typeof api.listServerMembers === 'function') {
+    tasks.push(
+      api.listServerMembers(serverId).then(members => {
+        useMemberStore.getState().setMembers(serverId, members);
+      }),
+    );
+  }
+  if (
+    !usePermissionStore.getState().serverPermissions.has(serverId) &&
+    typeof api.getServerPermissions === 'function'
+  ) {
+    tasks.push(
+      api.getServerPermissions(serverId).then(bits => {
+        usePermissionStore.getState().setServerPermissions(serverId, bits);
+      }),
+    );
+  }
+  await Promise.allSettled(tasks);
+}
+
+async function decryptChannelRow(
+  channelId: string,
+  row: DmEncrypted,
+): Promise<MessageWithStatus> {
+  const base: MessageWithStatus = {
+    id: row.id,
+    channel_id: channelId,
+    user_id: row.userId,
+    username: row.sender,
+    content: '',
+    key_version: row.keyVersion || 1,
+    created_at: row.createdAt,
+    updated_at: row.editedAt ?? row.createdAt,
+    ...(row.editedAt ? { edited_at: row.editedAt } : {}),
+    ...(row.replyToId ? { reply_to_id: row.replyToId } : {}),
+    ...(row.pinnedAt ? { pinned_at: row.pinnedAt } : {}),
+    ...(row.embedsSuppressed ? { embeds_suppressed: true } : {}),
+  };
+  try {
+    const plaintext = await e2eeService.decryptForChannelWithVersion(
+      channelId,
+      row.content,
+      row.keyVersion || 1,
+    );
+    const unwrapped = unwrapGifEnvelope(plaintext);
+    return {
+      ...base,
+      content: unwrapped.text,
+      ...(unwrapped.gifSlug ? { gif_slug: unwrapped.gifSlug } : {}),
+    };
+  } catch {
+    return {
+      ...base,
+      content: 'Unable to decrypt message',
+      decryptFailed: true,
+    };
+  }
+}
+
+export async function hydrateChannelMessages(
+  api: ConcordApi,
+  channelId: string,
+  options?: { before?: string; limit?: number },
+): Promise<{ hasOlder: boolean; oldestRawId?: string }> {
+  const page = await api.listChannelMessagesPage(channelId, {
+    before: options?.before,
+    limit: options?.limit ?? CHANNEL_HISTORY_PAGE_SIZE,
+  });
+  const decrypted = await Promise.all(
+    page.messages.map(m => decryptChannelRow(channelId, m)),
+  );
+  if (options?.before) {
+    useChatStore.getState().prependMessages(channelId, decrypted);
+  } else {
+    useChatStore.getState().setMessages(channelId, decrypted);
+  }
+  const hasOlder =
+    page.rawCount >= (options?.limit ?? CHANNEL_HISTORY_PAGE_SIZE) &&
+    Boolean(page.oldestRawId) &&
+    page.oldestRawId !== options?.before;
+  return { hasOlder, oldestRawId: page.oldestRawId };
+}
+
+export async function sendChannelTextMessage(
+  ws: MobileWebSocketClient,
+  channelId: string,
+  text: string,
+  options?: { replyToId?: string; gifSlug?: string },
+): Promise<string> {
+  const plaintext = options?.gifSlug
+    ? wrapGifEnvelope(text, options.gifSlug)
+    : text;
+  const { ciphertext, keyVersion } =
+    await e2eeService.encryptForChannelWithVersion(channelId, plaintext);
+  const extras = options?.replyToId
+    ? { reply_to_id: options.replyToId }
+    : undefined;
+  return ws.sendMessage(
+    channelId,
+    ciphertext,
+    keyVersion,
+    randomNonce(),
+    extras,
+  );
+}
+
+export async function editChannelTextMessage(
+  api: ConcordApi,
+  channelId: string,
+  messageId: string,
+  newText: string,
+): Promise<void> {
+  const existing = useChatStore
+    .getState()
+    .messagesByScope.get(channelId)
+    ?.find(m => m.id === messageId);
+  const gifSlug = existing?.gif_slug;
+  const plaintext = gifSlug ? wrapGifEnvelope(newText, gifSlug) : newText;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { ciphertext, keyVersion } =
+      await e2eeService.encryptForChannelWithVersion(channelId, plaintext);
+    try {
+      const res = await api.editChannelMessage(
+        messageId,
+        ciphertext,
+        keyVersion,
+      );
+      useChatStore.getState().updateMessage(channelId, messageId, {
+        content: newText,
+        key_version: keyVersion,
+        edited_at: res.editedAt ?? new Date().toISOString(),
+        decryptFailed: false,
+      });
+      return;
+    } catch (error) {
+      if (
+        attempt === 0 &&
+        error instanceof ApiError &&
+        error.status === 409 &&
+        error.code === 'epoch_revoked'
+      ) {
+        e2eeService.invalidateChannelKey(channelId);
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+export async function deleteChannelTextMessage(
+  api: ConcordApi,
+  channelId: string,
+  messageId: string,
+): Promise<{ ok: true } | { ok: false; refusal: DeleteRefusalView }> {
+  const result = await api.deleteChannelMessageResult(messageId);
+  if (result.ok) {
+    useChatStore.getState().deleteMessage(channelId, messageId);
+  }
+  return result;
+}
+
+export async function loadChannelPins(
+  api: ConcordApi,
+  channelId: string,
+): Promise<MessageWithStatus[]> {
+  if (typeof api.listPins !== 'function') {
+    return [];
+  }
+  const rows = await api.listPins(channelId);
+  return Promise.all(rows.map(row => decryptChannelRow(channelId, row)));
+}

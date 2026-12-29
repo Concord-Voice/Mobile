@@ -5,19 +5,23 @@
 import { useEffect, useState } from 'react';
 import {
   FlatList,
+  Modal,
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
+import { extractInviteCode } from '../core/ConcordApi';
 import { describeError, useSession } from '../state/session';
+import { useSecurityStore } from '../stores/securityStore';
 import { type ServerFolder, useServerStore } from '../stores/serverStore';
 import { useUIStore } from '../stores/uiStore';
 import type { ServerWithRole } from '../types/server';
 import { Avatar } from './components/Avatar';
 import { EmptyState } from './components/EmptyState';
 import { SkeletonList } from './components/SkeletonList';
-import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
+import { bodyFontStyle, displayFontStyle, radii, spacing, useTheme } from './theme';
 
 function FolderCard({
   folder,
@@ -131,10 +135,152 @@ function ServerCard({
   );
 }
 
+function JoinServerModal({
+  visible,
+  onClose,
+  onJoined,
+}: Readonly<{
+  visible: boolean;
+  onClose: () => void;
+  onJoined: () => Promise<void>;
+}>) {
+  const theme = useTheme();
+  const api = useSession(s => s.api);
+  const locked = useSecurityStore(s => s.locked);
+  const [inviteInput, setInviteInput] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!visible || locked) {
+      setInviteInput('');
+      setError(null);
+      setSubmitting(false);
+    }
+  }, [visible, locked]);
+
+  useEffect(() => {
+    if (visible && locked) {
+      onClose();
+    }
+  }, [visible, locked, onClose]);
+
+  if (!visible || locked) return null;
+
+  const handleSubmit = async () => {
+    const code = extractInviteCode(inviteInput);
+    if (!code) {
+      setError('Enter a valid invite code or link.');
+      return;
+    }
+    if (!api || typeof api.joinServerByInvite !== 'function') {
+      setError('Joining servers is unavailable right now.');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      await api.joinServerByInvite(code);
+      await onJoined();
+      onClose();
+    } catch (e) {
+      setError(describeError(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <View style={styles.modalBackdrop}>
+        <View
+          accessibilityViewIsModal
+          style={[
+            styles.modalCard,
+            { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+          ]}
+        >
+          <Text style={[displayFontStyle(18), { color: theme.text }]}>
+            Join a server
+          </Text>
+          <Text style={[bodyFontStyle(13.5), { color: theme.textMuted }]}>
+            Paste an invite code or invite link.
+          </Text>
+          <TextInput
+            accessibilityLabel="Invite code or link"
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="e.g. abc123 or https://..."
+            placeholderTextColor={theme.textMuted}
+            value={inviteInput}
+            onChangeText={setInviteInput}
+            editable={!submitting}
+            style={[
+              styles.input,
+              bodyFontStyle(14.5),
+              {
+                color: theme.text,
+                backgroundColor: theme.bgPrimary,
+                borderColor: theme.border,
+              },
+            ]}
+          />
+          {error ? (
+            <Text
+              accessibilityRole="alert"
+              style={[bodyFontStyle(13), { color: theme.danger }]}
+            >
+              {error}
+            </Text>
+          ) : null}
+          <View style={styles.modalActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cancel join server"
+              style={[styles.modalBtn, { borderColor: theme.border }]}
+              onPress={onClose}
+              disabled={submitting}
+            >
+              <Text style={[bodyFontStyle(14), { color: theme.textMuted }]}>
+                Cancel
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Confirm join server"
+              style={[
+                styles.modalBtn,
+                styles.modalBtnPrimary,
+                { backgroundColor: theme.accent },
+                submitting && styles.modalBtnDisabled,
+              ]}
+              onPress={() => {
+                handleSubmit().catch(() => {});
+              }}
+              disabled={submitting}
+            >
+              <Text style={[bodyFontStyle(14, true), styles.modalBtnPrimaryText]}>
+                {submitting ? 'Joining…' : 'Join'}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 export function ServersTab({
   onSelectServer,
 }: Readonly<{ onSelectServer: (server: ServerWithRole) => void }>) {
+  const theme = useTheme();
   const api = useSession(s => s.api);
+  const locked = useSecurityStore(s => s.locked);
   const servers = useServerStore(s => s.servers);
   const folders = useServerStore(s => s.folders);
   const setServers = useServerStore(s => s.setServers);
@@ -142,6 +288,22 @@ export function ServersTab({
   const toggleFolder = useUIStore(s => s.toggleFolder);
   const [loading, setLoading] = useState(servers.length === 0);
   const [error, setError] = useState<string | null>(null);
+  const [joinOpen, setJoinOpen] = useState(false);
+
+  useEffect(() => {
+    if (locked) {
+      setJoinOpen(false);
+    }
+  }, [locked]);
+
+  const refreshServers = async () => {
+    if (!api || typeof api.listServers !== 'function') {
+      return;
+    }
+    const list = await api.listServers();
+    setServers(list);
+    setError(null);
+  };
 
   useEffect(() => {
     let live = true;
@@ -169,14 +331,38 @@ export function ServersTab({
     };
   }, [api, setServers]);
 
+  const joinButton = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Join Server"
+      style={[
+        styles.joinBtn,
+        { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+      ]}
+      onPress={() => setJoinOpen(true)}
+    >
+      <Text style={[bodyFontStyle(14.5, true), { color: theme.accent }]}>
+        + Join Server
+      </Text>
+    </Pressable>
+  );
+
   if (loading) return <SkeletonList rows={5} />;
   if (error) return <EmptyState title="Couldn't load servers" body={error} />;
   if (servers.length === 0) {
     return (
-      <EmptyState
-        title="No servers yet"
-        body="Join or create a server to browse channels and connect to voice."
-      />
+      <View style={styles.emptyWrap}>
+        {joinButton}
+        <EmptyState
+          title="No servers yet"
+          body="Join or create a server to browse channels and connect to voice."
+        />
+        <JoinServerModal
+          visible={joinOpen && !locked}
+          onClose={() => setJoinOpen(false)}
+          onJoined={refreshServers}
+        />
+      </View>
     );
   }
 
@@ -185,33 +371,41 @@ export function ServersTab({
   const standalone = servers.filter(s => !folderedIds.has(s.id));
 
   return (
-    <FlatList
-      contentContainerStyle={styles.list}
-      data={[
-        ...folders.map(f => ({ kind: 'folder' as const, id: f.id, folder: f })),
-        ...standalone.map(s => ({
-          kind: 'server' as const,
-          id: s.id,
-          server: s,
-        })),
-      ]}
-      keyExtractor={item => `${item.kind}-${item.id}`}
-      renderItem={({ item }) =>
-        item.kind === 'folder' ? (
-          <FolderCard
-            folder={item.folder}
-            members={item.folder.serverIds
-              .map(id => byId.get(id))
-              .filter((s): s is ServerWithRole => Boolean(s))}
-            expanded={Boolean(expandedFolderIds[item.folder.id])}
-            onToggle={() => toggleFolder(item.folder.id)}
-            onSelectServer={onSelectServer}
-          />
-        ) : (
-          <ServerCard server={item.server} onSelectServer={onSelectServer} />
-        )
-      }
-    />
+    <View style={styles.flex}>
+      <FlatList
+        contentContainerStyle={styles.list}
+        ListHeaderComponent={joinButton}
+        data={[
+          ...folders.map(f => ({ kind: 'folder' as const, id: f.id, folder: f })),
+          ...standalone.map(s => ({
+            kind: 'server' as const,
+            id: s.id,
+            server: s,
+          })),
+        ]}
+        keyExtractor={item => `${item.kind}-${item.id}`}
+        renderItem={({ item }) =>
+          item.kind === 'folder' ? (
+            <FolderCard
+              folder={item.folder}
+              members={item.folder.serverIds
+                .map(id => byId.get(id))
+                .filter((s): s is ServerWithRole => Boolean(s))}
+              expanded={Boolean(expandedFolderIds[item.folder.id])}
+              onToggle={() => toggleFolder(item.folder.id)}
+              onSelectServer={onSelectServer}
+            />
+          ) : (
+            <ServerCard server={item.server} onSelectServer={onSelectServer} />
+          )
+        }
+      />
+      <JoinServerModal
+        visible={joinOpen && !locked}
+        onClose={() => setJoinOpen(false)}
+        onJoined={refreshServers}
+      />
+    </View>
   );
 }
 
@@ -264,4 +458,53 @@ const styles = StyleSheet.create({
   },
   meta: { flex: 1, minWidth: 0, gap: 2 },
   flex: { flex: 1 },
+  emptyWrap: { flex: 1, padding: 12, gap: 12 },
+  joinBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: radii.xl,
+    borderWidth: 1,
+    marginBottom: 4,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  modalCard: {
+    borderRadius: radii.xl,
+    borderWidth: 1,
+    padding: spacing.lg,
+    gap: spacing.sm,
+  },
+  input: {
+    borderWidth: 1,
+    borderRadius: radii.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+    marginTop: 4,
+  },
+  modalBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: radii.md,
+    borderWidth: 1,
+  },
+  modalBtnPrimary: {
+    borderWidth: 0,
+  },
+  modalBtnDisabled: {
+    opacity: 0.6,
+  },
+  modalBtnPrimaryText: {
+    color: '#ffffff',
+  },
 });

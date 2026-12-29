@@ -367,6 +367,16 @@ export class MobileWebSocketClient {
     }
   }
 
+  sendChannelTyping(channelId: string, isTyping: boolean): void {
+    if (this.ws && this.state === 'connected') {
+      try {
+        this.sendRaw('typing', { channel_id: channelId, is_typing: isTyping });
+      } catch {
+        // Typing indicators are best-effort.
+      }
+    }
+  }
+
   sendMessage(
     channelId: string,
     ciphertext: string,

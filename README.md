@@ -44,7 +44,7 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
 
 ### Layout
 
-- `App.tsx`: the app shell: sign-in, registration, recovery, MFA, and Home (`Messages`, `Servers` with collapsible folders and `ServerDrawer`, `Alerts`, and `You` tabs). Screens follow the internal design prototype's dark themes.
+- `App.tsx`: the app shell: sign-in, registration, recovery, MFA, and Home (`Messages`, `Servers` with invite join, collapsible folders, `ServerDrawer` with member roles/presence, and live E2EE `ChannelChatScreen`, `Alerts`, `You`, and in-memory `GlobalSearchModal`). Screens follow the internal design prototype's dark themes.
 - `native/ConcordCrypto/`: the native message-crypto module for both platforms. Its iOS pod uses CryptoKit
   AES-256-GCM, Security.framework RSA-OAEP-4096, vendored reference Argon2id, and a
   biometry-bound Keychain. Keys stay native, and JS holds only opaque handles. JS can

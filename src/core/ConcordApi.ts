@@ -12,12 +12,14 @@ import type {
   DMParticipant,
 } from '../stores/dmStore';
 import type { Friend, FriendRequest } from '../stores/friendStore';
+import type { ServerMember } from '../stores/memberStore';
 import {
   type CurrentUserProfile,
   sanitizeProfileImageUrl,
 } from '../stores/profileStore';
-import type { ServerTag, ServerWithRole } from '../types/server';
+import type { MemberRoleInfo, ServerTag, ServerWithRole } from '../types/server';
 import type {
+  Channel,
   CustomEmojiReaction,
   ReactionSummary,
   ReactionUser,
@@ -523,6 +525,100 @@ function parseKlipySingleGif(raw: unknown, base: string): Gif | null {
 function clampPerPage(perPage: number): number {
   if (!Number.isFinite(perPage)) return 20;
   return Math.max(1, Math.min(50, Math.floor(perPage)));
+}
+
+const INVITE_CODE_RE = /^[A-Za-z0-9_-]{4,64}$/;
+
+/** Extracts a validated invite code from a raw code or `https://.../invite/<code>` URL. */
+export function extractInviteCode(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (INVITE_CODE_RE.test(trimmed)) {
+    return trimmed;
+  }
+  const marker = '/invite/';
+  const idx = trimmed.lastIndexOf(marker);
+  if (idx === -1) return null;
+  const rest = trimmed.slice(idx + marker.length);
+  const code = rest.split(/[/?#]/)[0] ?? '';
+  return INVITE_CODE_RE.test(code) ? code : null;
+}
+
+function parseChannelRow(raw: unknown, fallbackServerId: string): Channel | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== 'string' || typeof r.name !== 'string') {
+    return null;
+  }
+  const type = r.type === 'voice' || r.type === 'bulletin' ? r.type : 'text';
+  return {
+    id: r.id,
+    server_id: typeof r.server_id === 'string' ? r.server_id : fallbackServerId,
+    name: r.name,
+    type,
+    position: typeof r.position === 'number' && Number.isFinite(r.position) ? r.position : 0,
+    group_id: optionalString(r.group_id) ?? null,
+    description: optionalString(r.description),
+    created_at: typeof r.created_at === 'string' ? r.created_at : '',
+    updated_at: typeof r.updated_at === 'string' ? r.updated_at : '',
+  };
+}
+
+function parseMemberRoles(raw: unknown): MemberRoleInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const roles: MemberRoleInfo[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      continue;
+    }
+    const r = item as Record<string, unknown>;
+    const roleId = optionalString(r.role_id) ?? optionalString(r.id);
+    const roleName = optionalString(r.role_name) ?? optionalString(r.name);
+    if (!roleId || !roleName) {
+      continue;
+    }
+    const roleColor = optionalString(r.role_color) ?? optionalString(r.color);
+    const roleEmoji = optionalString(r.role_emoji) ?? optionalString(r.emoji);
+    roles.push({
+      role_id: roleId,
+      role_name: roleName,
+      ...(roleColor ? { role_color: roleColor } : {}),
+      ...(roleEmoji ? { role_emoji: roleEmoji } : {}),
+      position:
+        typeof r.position === 'number' && Number.isFinite(r.position)
+          ? r.position
+          : 0,
+      ...(typeof r.display_separately === 'boolean'
+        ? { display_separately: r.display_separately }
+        : {}),
+    });
+  }
+  return roles;
+}
+
+function parseServerMemberRow(raw: unknown, origin: string): ServerMember | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  const userId = optionalString(r.user_id) ?? optionalString(r.id);
+  const username = optionalString(r.username);
+  if (!userId || !username) return null;
+  const statusRaw = r.status;
+  const status: ServerMember['status'] =
+    statusRaw === 'online' || statusRaw === 'dnd' ? statusRaw : 'offline';
+  return {
+    userId,
+    username,
+    displayName: optionalString(r.display_name),
+    avatarUrl: sanitizeProfileImageUrl(optionalString(r.avatar_url), origin),
+    colorScheme: optionalString(r.color_scheme),
+    serverTag: (r.server_tag as ServerTag | null | undefined) ?? undefined,
+    status,
+    roles: parseMemberRoles(r.roles),
+  };
 }
 
 export class ApiError extends Error {
@@ -2830,6 +2926,114 @@ export class ConcordApi {
     return parseEffectivePermissions(
       result.permissions as string | number | undefined,
     );
+  }
+
+  async listServerChannels(serverId: string): Promise<Channel[]> {
+    const id = assertUuid(serverId, 'server id');
+    const result = await this.call('GET', `/servers/${id}/channels`);
+    const list = Array.isArray(result.channels) ? result.channels : [];
+    return list
+      .map(item => parseChannelRow(item, id))
+      .filter((ch): ch is Channel => ch !== null)
+      .sort((a, b) => a.position - b.position);
+  }
+
+  async listServerMembers(serverId: string): Promise<ServerMember[]> {
+    const id = assertUuid(serverId, 'server id');
+    const result = await this.call('GET', `/servers/${id}/members`);
+    const list = Array.isArray(result.members) ? result.members : [];
+    return list
+      .map(item => parseServerMemberRow(item, this.origin))
+      .filter((m): m is ServerMember => m !== null);
+  }
+
+  async joinServerByInvite(codeOrUrl: string): Promise<ServerWithRole> {
+    const code = extractInviteCode(codeOrUrl);
+    if (!code) {
+      throw new Error('Enter a valid invite code or link.');
+    }
+    const result = await this.call('POST', '/invites/join', { code });
+    const raw =
+      typeof result.server === 'object' &&
+      result.server !== null &&
+      !Array.isArray(result.server)
+        ? (result.server as Record<string, unknown>)
+        : result;
+    if (typeof raw.id !== 'string' || typeof raw.name !== 'string') {
+      throw new Error('Invalid server response from invite.');
+    }
+    return raw as unknown as ServerWithRole;
+  }
+
+  async listChannelMessagesPage(
+    channelId: string,
+    options?: { before?: string; limit?: number },
+  ): Promise<DmHistoryPage> {
+    const id = assertUuid(channelId, 'channel id');
+    const params = new URLSearchParams();
+    if (options?.before) {
+      params.set('before', assertUuid(options.before, 'cursor id'));
+    }
+    if (options?.limit !== undefined) {
+      params.set('limit', String(clampPerPage(options.limit)));
+    }
+    const qs = params.toString();
+    const path = qs
+      ? `/channels/${id}/messages?${qs}`
+      : `/channels/${id}/messages`;
+    const result = await this.call('GET', path);
+    const rows = (Array.isArray(result.messages) ? result.messages : []).filter(
+      (m): m is Record<string, unknown> =>
+        typeof m === 'object' && m !== null && !Array.isArray(m),
+    );
+    const rawCount = rows.length;
+    const oldestRawId =
+      rawCount > 0 ? optionalString(rows[rawCount - 1]?.id) : undefined;
+    const messages = rows
+      .filter(m => (m.type ?? 'user') === 'user')
+      .map(m => parseDmEncryptedRow(m))
+      .reverse();
+    return { messages, rawCount, oldestRawId };
+  }
+
+  async editChannelMessage(
+    messageId: string,
+    ciphertext: string,
+    keyVersion: number,
+  ): Promise<{ editedAt?: string }> {
+    const mid = assertUuid(messageId, 'message id');
+    const result = await this.call('PATCH', `/messages/${mid}`, {
+      content: ciphertext,
+      key_version: keyVersion,
+    });
+    const msg =
+      typeof result.message === 'object' &&
+      result.message !== null &&
+      !Array.isArray(result.message)
+        ? (result.message as Record<string, unknown>)
+        : result;
+    return { editedAt: optionalString(msg.edited_at) };
+  }
+
+  async deleteChannelMessageResult(
+    messageId: string,
+    stepUp?: { mfaCode?: string; stepUpToken?: string },
+  ): Promise<{ ok: true } | { ok: false; refusal: DeleteRefusalView }> {
+    const mid = assertUuid(messageId, 'message id');
+    let body: Record<string, string> | undefined;
+    if (stepUp?.stepUpToken) {
+      body = { step_up_token: stepUp.stepUpToken };
+    } else if (stepUp?.mfaCode) {
+      body = { mfa_code: stepUp.mfaCode };
+    }
+    const res = await this.e2eeRawRequest('DELETE', `/messages/${mid}`, body);
+    if (res.ok || res.status === 404) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      refusal: toDeleteRefusalView(res.status, res.data, res.retryAfter),
+    };
   }
 
   async wsTicket(): Promise<string> {

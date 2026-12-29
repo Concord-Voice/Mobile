@@ -12,18 +12,21 @@ import { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import { attachRealtimeBridge } from '../services/realtimeBridge';
 import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
-import { useChatStore } from '../stores/chatStore';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
 import { useProfileStore } from '../stores/profileStore';
+import { useSecurityStore } from '../stores/securityStore';
+import { useServerStore } from '../stores/serverStore';
 import { useUIStore } from '../stores/uiStore';
 import { useUnreadStore } from '../stores/unreadStore';
-import type { Channel, MessageWithStatus } from '../types/chat';
+import type { Channel } from '../types/chat';
 import type { ServerWithRole } from '../types/server';
+import type { LocalSearchHit } from '../utils/localSearch';
 import { AlertsTab } from './AlertsTab';
+import { ChannelChatScreen } from './ChannelChatScreen';
 import { Chat } from './Chat';
 import { Avatar } from './components/Avatar';
 import { ConnectionBanner } from './components/ConnectionBanner';
-import { EmptyState } from './components/EmptyState';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { GroupInfoSheet } from './GroupInfoSheet';
 import { MessagesTab, resolveConversationTitle } from './MessagesTab';
 import {
@@ -36,7 +39,6 @@ import { bodyFontStyle, displayFontStyle, useTheme } from './theme';
 import { YouTab } from './YouTab';
 
 const TABS = ['Messages', 'Servers', 'Alerts', 'You'] as const;
-const EMPTY_MESSAGES: MessageWithStatus[] = [];
 type Tab = (typeof TABS)[number];
 
 function toDmSummary(conv: DMConversation, selfId: string | null): DmSummary {
@@ -123,12 +125,10 @@ export function Home() {
     channel: Channel;
   } | null>(null);
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const openDmInStoreRef = useRef(false);
-  const channelMessages = useChatStore(s =>
-    openChannel
-      ? s.messagesByScope.get(openChannel.channel.id) ?? EMPTY_MESSAGES
-      : EMPTY_MESSAGES,
-  );
+  const wsClientRef = useRef<MobileWebSocketClient | null>(null);
+  const locked = useSecurityStore(s => s.locked);
   const [drawerServer, setDrawerServer] = useState<ServerWithRole | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const api = useSession(s => s.api);
@@ -152,6 +152,7 @@ export function Home() {
       return;
     }
     const ws = new MobileWebSocketClient(api);
+    wsClientRef.current = ws;
     const detach = attachRealtimeBridge(ws, api);
     const prevRenew = api.onTokenRefreshed;
     const nextRenew = (accessToken: string, authGeneration: number) => {
@@ -166,8 +167,17 @@ export function Home() {
       }
       detach();
       ws.disconnect();
+      if (wsClientRef.current === ws) {
+        wsClientRef.current = null;
+      }
     };
   }, [api]);
+
+  useEffect(() => {
+    if (locked) {
+      setSearchOpen(false);
+    }
+  }, [locked]);
 
   const edgeResponder = useMemo(
     () =>
@@ -263,62 +273,72 @@ export function Home() {
     return { ok: true };
   };
 
+  const openChannelIfAllowed = (server: ServerWithRole, channel: Channel) => {
+    setDrawerServer(server);
+    if (channelUnavailableReason(server, channel)) {
+      setTab('Servers');
+      setDrawerOpen(true);
+      return;
+    }
+    closeConversation();
+    setDrawerOpen(false);
+    setOpenChannel({ server, channel });
+  };
+
+  const handleSelectSearchHit = (hit: LocalSearchHit) => {
+    setSearchOpen(false);
+    if (hit.kind === 'server') {
+      setTab('Servers');
+      setDrawerServer(hit.server);
+      setDrawerOpen(true);
+      return;
+    }
+    if (hit.kind === 'channel') {
+      openChannelIfAllowed(hit.server, hit.channel);
+      return;
+    }
+    if (hit.kind === 'person') {
+      const conv = useDMStore
+        .getState()
+        .conversations.find(c =>
+          c.participants.some(p => p.userId === hit.userId),
+        );
+      if (conv) {
+        openConversation(conv);
+      } else {
+        setTab('Messages');
+      }
+      return;
+    }
+    const dmConv = useDMStore
+      .getState()
+      .conversations.find(c => c.id === hit.scopeId);
+    if (dmConv) {
+      openConversation(dmConv);
+      return;
+    }
+    const servers = useServerStore.getState().servers;
+    for (const [serverId, chs] of useChannelStore.getState().channelsByServer) {
+      const ch = chs.find(c => c.id === hit.scopeId);
+      if (ch) {
+        const srv = servers.find(s => s.id === serverId);
+        if (srv) {
+          openChannelIfAllowed(srv, ch);
+        }
+        return;
+      }
+    }
+  };
+
   if (openChannel) {
     return (
-      <View
-        style={[
-          styles.screen,
-          { backgroundColor: theme.bgPrimary, paddingTop: insets.top },
-        ]}
-      >
-        <View
-          style={[
-            styles.headerRow,
-            styles.channelHeaderBorder,
-            { borderBottomColor: theme.border },
-          ]}
-        >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Back to server"
-            style={styles.hamburger}
-            onPress={() => setOpenChannel(null)}
-          >
-            <Text style={[bodyFontStyle(18), { color: theme.accent }]}>‹</Text>
-          </Pressable>
-          <View style={styles.pane}>
-            <Text
-              numberOfLines={1}
-              style={[displayFontStyle(18), { color: theme.text }]}
-            >
-              # {openChannel.channel.name}
-            </Text>
-            <Text
-              numberOfLines={1}
-              style={[bodyFontStyle(12), { color: theme.textMuted }]}
-            >
-              {openChannel.server.name}
-            </Text>
-          </View>
-        </View>
-        {channelMessages.length === 0 ? (
-          <EmptyState
-            title={`#${openChannel.channel.name}`}
-            body="No messages loaded for this channel yet."
-          />
-        ) : (
-          <View style={styles.pane}>
-            {channelMessages.map(msg => (
-              <Text
-                key={msg.id}
-                style={[bodyFontStyle(14), styles.note, { color: theme.text }]}
-              >
-                {msg.username}: {msg.content}
-              </Text>
-            ))}
-          </View>
-        )}
-      </View>
+      <ChannelChatScreen
+        server={openChannel.server}
+        channel={openChannel.channel}
+        api={api}
+        ws={wsClientRef.current}
+        onBack={() => setOpenChannel(null)}
+      />
     );
   }
 
@@ -353,9 +373,21 @@ export function Home() {
             </Text>
           </Pressable>
         ) : null}
-        <Text style={[displayFontStyle(23), { color: theme.text }]}>
+        <Text
+          style={[displayFontStyle(23), styles.pane, { color: theme.text }]}
+        >
           {tab}
         </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Search"
+          style={styles.searchBtn}
+          onPress={() => setSearchOpen(true)}
+        >
+          <Text style={[bodyFontStyle(18), { color: theme.textSecondary }]}>
+            🔍
+          </Text>
+        </Pressable>
       </View>
       {notice ? (
         <Text style={[bodyFontStyle(13.5), styles.note, { color: theme.textMuted }]}>
@@ -389,6 +421,11 @@ export function Home() {
         onClose={() => setDrawerOpen(false)}
         onSelectChannel={handleSelectChannel}
       />
+      <GlobalSearchModal
+        visible={searchOpen && !locked}
+        onClose={() => setSearchOpen(false)}
+        onSelectHit={handleSelectSearchHit}
+      />
     </View>
   );
 }
@@ -409,6 +446,10 @@ const styles = StyleSheet.create({
   },
   hamburger: {
     paddingRight: 4,
+    paddingVertical: 2,
+  },
+  searchBtn: {
+    paddingHorizontal: 6,
     paddingVertical: 2,
   },
   pane: { flex: 1 },
