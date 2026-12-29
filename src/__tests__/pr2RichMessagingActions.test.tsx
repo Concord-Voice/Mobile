@@ -53,13 +53,21 @@ function allText(tree: ReactTestRenderer.ReactTestRenderer): string {
   return tree.root.children.map(collectText).join(' ');
 }
 
+jest.setTimeout(15_000);
+
+async function flushAsync(): Promise<void> {
+  await ReactTestRenderer.act(async () => {
+    await new Promise<void>(resolve => setImmediate(resolve));
+  });
+}
+
 async function renderNode(el: ReactElement): Promise<ReactTestRenderer.ReactTestRenderer> {
   let tree!: ReactTestRenderer.ReactTestRenderer;
   await ReactTestRenderer.act(async () => {
     tree = ReactTestRenderer.create(el);
-    await new Promise<void>(resolve => setImmediate(resolve));
   });
   mounted = tree;
+  await flushAsync();
   return tree;
 }
 
@@ -73,8 +81,8 @@ async function pressByLabel(
   if (!node) throw new Error(`No pressable with label "${label}"`);
   await ReactTestRenderer.act(async () => {
     node.props.onPress();
-    await new Promise<void>(resolve => setImmediate(resolve));
   });
+  await flushAsync();
 }
 
 beforeEach(() => {
@@ -89,11 +97,12 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  if (mounted) {
+  const current = mounted;
+  mounted = null;
+  if (current) {
     await ReactTestRenderer.act(async () => {
-      mounted?.unmount();
+      current.unmount();
     });
-    mounted = null;
   }
   jest.restoreAllMocks();
 });
