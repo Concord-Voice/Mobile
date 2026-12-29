@@ -423,7 +423,7 @@ function parseReactionsField(
 ): { reactions?: ReactionSummary[] } {
   if (raw === undefined) return {};
   if (!Array.isArray(raw)) {
-    throw new Error('Invalid message reactions');
+    throw new TypeError('Invalid message reactions');
   }
   return { reactions: raw.map(parseReactionSummary) };
 }

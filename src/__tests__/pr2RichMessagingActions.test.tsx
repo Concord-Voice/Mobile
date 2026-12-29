@@ -141,6 +141,11 @@ describe('#199 PR 2 — deleteRefusal', () => {
     expect(
       toDeleteRefusalView(500, { error: 'boom' }, null),
     ).toEqual({ view: 'failed', message: 'boom', retryAfterSeconds: undefined });
+    expect(describeDeleteRefusal({ view: 'confirm', methods: ['totp'] })).toContain('verification');
+    expect(describeDeleteRefusal({ view: 'password' })).toContain('password');
+    expect(describeDeleteRefusal({ view: 'enroll' })).toContain('authenticator');
+    expect(describeDeleteRefusal({ view: 'wait', reason: 'requests' })).toContain('moment');
+    expect(describeDeleteRefusal({ view: 'failed' })).toContain("Couldn't delete");
   });
 });
 
@@ -353,6 +358,76 @@ describe('#199 PR 2 — Action, Pins, Emoji, and GIF UI sheets', () => {
     expect(onEdit).toHaveBeenCalledWith(msg);
     await pressByLabel(tree, 'Delete message');
     expect(onDelete).toHaveBeenCalledWith(msg);
+
+    const onReact = jest.fn();
+    const onOpenEmojiPicker = jest.fn();
+    const onBlockUser = jest.fn();
+    await ReactTestRenderer.act(async () => {
+      tree.update(
+        <MessageActionSheet
+          visible
+          message={{ ...msg, userId: 'peer', pinnedAt: '2026-12-28T00:00:00.000Z' }}
+          isMine={false}
+          onClose={onClose}
+          onReply={onReply}
+          onReact={onReact}
+          onOpenEmojiPicker={onOpenEmojiPicker}
+          onTogglePin={onTogglePin}
+          onEdit={onEdit}
+          onDelete={onDelete}
+          onBlockUser={onBlockUser}
+        />,
+      );
+    });
+    await pressByLabel(tree, 'React with 👍');
+    expect(onReact).toHaveBeenCalled();
+    await pressByLabel(tree, 'More reactions');
+    expect(onOpenEmojiPicker).toHaveBeenCalled();
+    await pressByLabel(tree, 'Block user');
+    expect(onBlockUser).toHaveBeenCalled();
+  });
+
+  it('shows error + Retry in PinnedMessagesModal and GifPickerSheet', async () => {
+    const loadPins = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([]);
+    const pinsTree = await renderNode(
+      <PinnedMessagesModal
+        visible
+        loadPins={loadPins}
+        onUnpin={jest.fn()}
+        onClose={jest.fn()}
+      />,
+    );
+    expect(allText(pinsTree)).toContain("Couldn't load pins");
+    await pressByLabel(pinsTree, 'Retry loading pins');
+    expect(allText(pinsTree)).toContain('No pinned messages');
+
+    await ReactTestRenderer.act(async () => {
+      mounted?.unmount();
+    });
+    mounted = null;
+
+    const trendingGifs = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('gif down'))
+      .mockResolvedValueOnce([]);
+    const mediaSource = jest.fn(uri => ({ uri, headers: { Authorization: 'Bearer tok' } }));
+    const gifTree = await renderNode(
+      <GifPickerSheet
+        visible
+        api={{ trendingGifs, searchGifs: jest.fn().mockResolvedValue([]), mediaSource } as unknown as ConcordApi}
+        onSelect={jest.fn()}
+        onClose={jest.fn()}
+      />,
+    );
+    await ReactTestRenderer.act(async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    });
+    expect(allText(gifTree)).toContain("Couldn't load GIFs");
+    await pressByLabel(gifTree, 'Retry loading GIFs');
+    expect(allText(gifTree)).toContain('No GIFs found');
   });
 
   it('loads and unpins messages in PinnedMessagesModal', async () => {

@@ -62,6 +62,153 @@ const GROUP_WINDOW_MS = 5 * 60 * 1000;
 const TYPING_THROTTLE_MS = 3_000;
 const EMPTY_LINES: ChatLine[] = [];
 
+function formatModeBarLabel(
+  editTarget: ChatLine | null,
+  replyTarget: ChatLine | null,
+  me: string,
+  fallbackTitle: string,
+): string {
+  if (editTarget) return 'Editing message';
+  if (!replyTarget) return '';
+  const author = replyTarget.userId === me ? 'You' : replyTarget.sender || fallbackTitle;
+  return `Replying to ${author}`;
+}
+
+async function dispatchComposerSubmit(
+  conversation: Pick<Conversation, 'send'> & {
+    editMessage?: Conversation['editMessage'];
+  },
+  text: string,
+  activeEdit: ChatLine | null,
+  activeReply: ChatLine | null,
+): Promise<void> {
+  if (activeEdit) {
+    if (!conversation.editMessage) {
+      throw new Error('Editing is unavailable right now.');
+    }
+    await conversation.editMessage(activeEdit.id, text);
+    return;
+  }
+  if (activeReply) {
+    await conversation.send(text, { replyToId: activeReply.id });
+    return;
+  }
+  await conversation.send(text);
+}
+
+function ChatStatusBanners({
+  error,
+  dropped,
+  loading,
+  empty,
+  theme,
+}: Readonly<{
+  error: string | null;
+  dropped: boolean;
+  loading: boolean;
+  empty: boolean;
+  theme: ReturnType<typeof useTheme>;
+}>) {
+  return (
+    <>
+      {error ? (
+        <Text style={[styles.error, { color: theme.danger }]}>{error}</Text>
+      ) : null}
+      {dropped ? (
+        <Text style={[styles.error, { color: theme.danger }]}>
+          Disconnected. Go back and reopen the conversation to reconnect.
+        </Text>
+      ) : null}
+      {loading ? (
+        <Text style={[styles.note, { color: theme.textMuted }]}>
+          Decrypting messages…
+        </Text>
+      ) : null}
+      {empty ? (
+        <Text style={[styles.note, { color: theme.textMuted }]}>
+          No messages yet. Say hello.
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+function ChatComposerBar({
+  draft,
+  sending,
+  loading,
+  isEditing,
+  bottomPad,
+  theme,
+  onOpenEmoji,
+  onOpenGif,
+  onChangeText,
+  onSubmit,
+}: Readonly<{
+  draft: string;
+  sending: boolean;
+  loading: boolean;
+  isEditing: boolean;
+  bottomPad: number;
+  theme: ReturnType<typeof useTheme>;
+  onOpenEmoji: () => void;
+  onOpenGif: () => void;
+  onChangeText: (text: string) => void;
+  onSubmit: () => void;
+}>) {
+  return (
+    <View
+      style={[
+        styles.composer,
+        {
+          backgroundColor: theme.bgSecondary,
+          borderTopColor: theme.border,
+          paddingBottom: bottomPad,
+        },
+      ]}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Open emoji picker"
+        onPress={onOpenEmoji}
+        style={styles.toolBtn}
+      >
+        <Text style={styles.toolIcon}>😊</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Open GIF picker"
+        disabled={sending || loading}
+        onPress={onOpenGif}
+        style={styles.toolBtn}
+      >
+        <Text style={[styles.gifBtnText, { color: theme.accent }]}>GIFs</Text>
+      </Pressable>
+      <TextInput
+        accessibilityLabel="Message"
+        style={[
+          styles.input,
+          { color: theme.text, backgroundColor: theme.bgPrimary },
+        ]}
+        value={draft}
+        onChangeText={onChangeText}
+        placeholder={isEditing ? 'Edit message' : 'Message'}
+        placeholderTextColor={theme.textMuted}
+        multiline
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={isEditing ? 'Save edit' : 'Send'}
+        disabled={sending || loading || !draft.trim()}
+        onPress={onSubmit}
+        style={styles.send}
+      >
+        <Text style={styles.sendText}>{isEditing ? 'Save' : 'Send'}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function formatTypingBanner(typers: readonly string[]): string {
   if (typers.length === 0) return '';
   if (typers.length === 1) return `${typers[0]} is typing…`;
@@ -1223,16 +1370,7 @@ export function Chat({
       setReplyTarget(null);
     }
     try {
-      if (activeEdit) {
-        if (!conversation.editMessage) {
-          throw new Error('Editing is unavailable right now.');
-        }
-        await conversation.editMessage(activeEdit.id, text);
-      } else if (activeReply) {
-        await conversation.send(text, { replyToId: activeReply.id });
-      } else {
-        await conversation.send(text);
-      }
+      await dispatchComposerSubmit(conversation, text, activeEdit, activeReply);
     } catch (e) {
       if (liveConversation.current === conversation) {
         if (activeEdit) setEditTarget(activeEdit);
@@ -1382,14 +1520,7 @@ export function Chat({
     );
   };
 
-  let modeBarLabel = '';
-  if (editTarget) {
-    modeBarLabel = 'Editing message';
-  } else if (replyTarget) {
-    const author =
-      replyTarget.userId === me ? 'You' : replyTarget.sender || dm.title;
-    modeBarLabel = `Replying to ${author}`;
-  }
+  const modeBarLabel = formatModeBarLabel(editTarget, replyTarget, me, dm.title);
 
   const renderMessageItem = ({
     item,
@@ -1534,18 +1665,13 @@ export function Chat({
           </Pressable>
         ) : null}
       </View>
-      {error ? <Text style={[styles.error, { color: theme.danger }]}>{error}</Text> : null}
-      {conversation?.dropped ? (
-        <Text style={[styles.error, { color: theme.danger }]}>
-          Disconnected. Go back and reopen the conversation to reconnect.
-        </Text>
-      ) : null}
-      {loading && lines.length === 0 ? (
-        <Text style={[styles.note, { color: theme.textMuted }]}>Decrypting messages…</Text>
-      ) : null}
-      {!loading && lines.length === 0 && !error ? (
-        <Text style={[styles.note, { color: theme.textMuted }]}>No messages yet. Say hello.</Text>
-      ) : null}
+      <ChatStatusBanners
+        error={error}
+        dropped={Boolean(conversation?.dropped)}
+        loading={loading && lines.length === 0}
+        empty={!loading && lines.length === 0 && !error}
+        theme={theme}
+      />
       <FlatList
         style={styles.list}
         // Inverted, so the newest message sits above the composer.
@@ -1646,59 +1772,22 @@ export function Chat({
           </Pressable>
         </View>
       ) : null}
-      <View
-        style={[
-          styles.composer,
-          {
-            backgroundColor: theme.bgSecondary,
-            borderTopColor: theme.border,
-            paddingBottom: (keyboardOpen ? 0 : insets.bottom) + 8,
-          },
-        ]}
-      >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Open emoji picker"
-          onPress={() => setEmojiPicker({ mode: 'compose' })}
-          style={styles.toolBtn}
-        >
-          <Text style={styles.toolIcon}>😊</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Open GIF picker"
-          disabled={sending || loading}
-          onPress={() => setGifPickerOpen(true)}
-          style={styles.toolBtn}
-        >
-          <Text style={[styles.gifBtnText, { color: theme.accent }]}>GIFs</Text>
-        </Pressable>
-        <TextInput
-          accessibilityLabel="Message"
-          style={[
-            styles.input,
-            { color: theme.text, backgroundColor: theme.bgPrimary },
-          ]}
-          value={draft}
-          onChangeText={text => {
-            recordUserActivity();
-            updateDraft(text);
-            emitTyping(text.length > 0);
-          }}
-          placeholder={editTarget ? 'Edit message' : 'Message'}
-          placeholderTextColor={theme.textMuted}
-          multiline
-        />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={editTarget ? 'Save edit' : 'Send'}
-          disabled={sending || loading || !draft.trim()}
-          onPress={send}
-          style={styles.send}
-        >
-          <Text style={styles.sendText}>{editTarget ? 'Save' : 'Send'}</Text>
-        </Pressable>
-      </View>
+      <ChatComposerBar
+        draft={draft}
+        sending={sending}
+        loading={loading}
+        isEditing={editTarget !== null}
+        bottomPad={(keyboardOpen ? 0 : insets.bottom) + 8}
+        theme={theme}
+        onOpenEmoji={() => setEmojiPicker({ mode: 'compose' })}
+        onOpenGif={() => setGifPickerOpen(true)}
+        onChangeText={text => {
+          recordUserActivity();
+          updateDraft(text);
+          emitTyping(text.length > 0);
+        }}
+        onSubmit={send}
+      />
     </KeyboardAvoidingView>
   );
 }
