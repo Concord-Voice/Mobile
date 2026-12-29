@@ -543,6 +543,36 @@ describe('#199 PR 1 — ServerDrawer RBAC and Home channel selection', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('fetches channel overrides and allows a channel granted over a server-level deny', async () => {
+    useChannelStore.getState().setChannels('srv-1', [TEXT_CHANNEL]);
+    usePermissionStore.getState().setServerPermissions('srv-1', 0n);
+    const getChannelPermissions = jest
+      .fn()
+      .mockResolvedValue(VIEW_TEXT_CHANNELS + READ_MESSAGE_HISTORY);
+    useSession.setState({
+      stage: { kind: 'signed_in', userId: 'me' },
+      api: { getChannelPermissions } as unknown as ConcordApi,
+    });
+    const onClose = jest.fn();
+    const onSelectChannel = jest.fn(() => ({ ok: true as const }));
+
+    const tree = await renderNode(
+      <ServerDrawer
+        visible
+        server={TEST_SERVER}
+        onClose={onClose}
+        onSelectChannel={onSelectChannel}
+      />,
+    );
+    await pressByLabel(tree, 'Text channel general');
+    await ReactTestRenderer.act(async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    });
+    expect(getChannelPermissions).toHaveBeenCalledWith('ch-text');
+    expect(onSelectChannel).toHaveBeenCalledWith('ch-text');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('opens a permitted text channel from Home via ServerDrawer', async () => {
     useServerStore.getState().setServers([TEST_SERVER]);
     useChannelStore.getState().setChannels('srv-1', [TEXT_CHANNEL]);

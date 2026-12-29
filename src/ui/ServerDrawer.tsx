@@ -273,13 +273,12 @@ export function ServerDrawer({
   };
 
   const handleSelectChannel = (channel: Channel) => {
-    if (permsLoading && !hasServerPerms) {
-      setChannelNotice('Loading permissions for this server…');
+    if (channel.type === 'voice') {
+      setChannelNotice('Voice channels are not available on mobile yet.');
       return;
     }
-    const blocked = channelUnavailableReason(server, channel);
-    if (blocked) {
-      setChannelNotice(blocked);
+    if (permsLoading && !hasServerPerms) {
+      setChannelNotice('Loading permissions for this server…');
       return;
     }
     const hasChannelPerms = usePermissionStore
