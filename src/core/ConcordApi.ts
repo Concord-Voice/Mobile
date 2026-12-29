@@ -22,6 +22,10 @@ import type {
   ReactionSummary,
   ReactionUser,
 } from '../types/chat';
+import {
+  type DeleteRefusalView,
+  toDeleteRefusalView,
+} from '../utils/deleteRefusal';
 import { parseEffectivePermissions } from '../utils/permissions';
 import { utf8ByteLength } from '../utils/utf8';
 import { confirmed, type RegistrationConsent } from './registration';
@@ -414,6 +418,16 @@ export type DmPagePrompt = { answer: (proceed: boolean) => void };
 export class DmRefreshCancelled extends Error {}
 export class DmScopeChanged extends Error {}
 
+function parseReactionsField(
+  raw: unknown,
+): { reactions?: ReactionSummary[] } {
+  if (raw === undefined) return {};
+  if (!Array.isArray(raw)) {
+    throw new Error('Invalid message reactions');
+  }
+  return { reactions: raw.map(parseReactionSummary) };
+}
+
 function parseDmEncryptedRow(m: Record<string, unknown>): DmEncrypted {
   const editedAt = optionalString(m.edited_at);
   const replyToId = optionalString(m.reply_to_id);
@@ -437,15 +451,7 @@ function parseDmEncryptedRow(m: Record<string, unknown>): DmEncrypted {
     ...(pinnedAt ? { pinnedAt } : {}),
     ...(m.embeds_suppressed === true ? { embedsSuppressed: true } : {}),
     attachments: attachments(m.attachments),
-    ...(m.reactions === undefined
-      ? {}
-      : {
-          reactions: Array.isArray(m.reactions)
-            ? m.reactions.map(parseReactionSummary)
-            : (() => {
-                throw new Error('Invalid message reactions');
-              })(),
-        }),
+    ...parseReactionsField(m.reactions),
     ...(m.reactions_next_cursor === undefined
       ? {}
       : {
@@ -2098,10 +2104,43 @@ export class ConcordApi {
       { content: ciphertext, key_version: keyVersion },
     );
     const msg =
-      typeof result.message === 'object' && result.message !== null
+      typeof result.message === 'object' &&
+      result.message !== null &&
+      !Array.isArray(result.message)
         ? (result.message as Record<string, unknown>)
         : result;
     return { editedAt: optionalString(msg.edited_at) };
+  }
+
+  /**
+   * Deletes a DM message and classifies non-2xx refusals inside the API layer
+   * so raw error bodies never leak into `ApiError` or logs.
+   */
+  async deleteDmMessageResult(
+    conversationId: string,
+    messageId: string,
+    stepUp?: { mfaCode?: string; stepUpToken?: string },
+  ): Promise<{ ok: true } | { ok: false; refusal: DeleteRefusalView }> {
+    const cid = assertUuid(conversationId, 'conversation id');
+    const mid = assertUuid(messageId, 'message id');
+    let body: Record<string, string> | undefined;
+    if (stepUp?.stepUpToken) {
+      body = { step_up_token: stepUp.stepUpToken };
+    } else if (stepUp?.mfaCode) {
+      body = { mfa_code: stepUp.mfaCode };
+    }
+    const res = await this.e2eeRawRequest(
+      'DELETE',
+      `/dm/conversations/${cid}/messages/${mid}`,
+      body,
+    );
+    if (res.ok || res.status === 404) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      refusal: toDeleteRefusalView(res.status, res.data, res.retryAfter),
+    };
   }
 
   async deleteDmMessage(

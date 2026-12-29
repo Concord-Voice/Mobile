@@ -244,7 +244,10 @@ describe('#199 PR 2 — Conversation edit, delete, pin, and typing', () => {
       .fn()
       .mockRejectedValueOnce(new ApiError(429, 'step_up_budget_exhausted', undefined, '45'))
       .mockResolvedValueOnce(undefined);
-    const api = { deleteDmMessage } as unknown as ConcordApi;
+    const api = {
+      wsReconnect: { active: true },
+      deleteDmMessage,
+    } as unknown as ConcordApi;
     const conv = new Conversation(api, 'id' as never, CID, 'me');
     conv.lines = [{ id: MID, userId: 'me', sender: 'You', text: 'hello' }];
 
@@ -302,6 +305,13 @@ describe('#199 PR 2 — Conversation edit, delete, pin, and typing', () => {
 
     expect(await conv.togglePin(MID)).toBe(false);
     expect(conv.lines[0].pinnedAt).toBeUndefined();
+
+    // Unpinning a message outside loaded `lines` must call unpinMessage, never pinMessage.
+    unpinMessage.mockClear();
+    pinMessage.mockClear();
+    await conv.unpinMessage(MID2);
+    expect(unpinMessage).toHaveBeenCalledWith(MID2);
+    expect(pinMessage).not.toHaveBeenCalled();
   });
 });
 
@@ -535,6 +545,20 @@ describe('#199 PR 2 — ConcordApi message actions & KLIPY search', () => {
     });
     await api.unpinMessage(MID);
     expect(await api.listPins(CID)).toEqual([]);
+
+    mockFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: 'Too many verification attempts',
+          step_up_budget_exhausted: true,
+        }),
+        { status: 429, headers: { 'Retry-After': '45' } },
+      ),
+    );
+    expect(await api.deleteDmMessageResult(CID, MID)).toEqual({
+      ok: false,
+      refusal: { view: 'wait', reason: 'verification', retryAfterSeconds: 45 },
+    });
   });
 
   it('proxies trendingGifs/searchGifs URLs and filters invalid slugs', async () => {

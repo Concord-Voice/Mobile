@@ -37,6 +37,8 @@ export function PinnedMessagesModal({
   const [busyId, setBusyId] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const genRef = useRef(0);
+  const loadPinsRef = useRef(loadPins);
+  loadPinsRef.current = loadPins;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -51,7 +53,7 @@ export function PinnedMessagesModal({
     setError(null);
     const execute = async () => {
       try {
-        const items = await loadPins();
+        const items = await loadPinsRef.current();
         if (mountedRef.current && genRef.current === gen) {
           setPins(items);
         }
@@ -66,11 +68,17 @@ export function PinnedMessagesModal({
       }
     };
     execute().catch(() => {});
-  }, [loadPins]);
+  }, []);
 
   useEffect(() => {
     if (visible) {
       refresh();
+    } else {
+      genRef.current += 1;
+      setPins([]);
+      setError(null);
+      setLoading(false);
+      setBusyId(null);
     }
   }, [visible, refresh]);
 

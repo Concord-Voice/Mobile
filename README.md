@@ -145,7 +145,8 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   order. Open a conversation to read a deferred preview. Tap an existing reaction
   to add or remove yours. Choose **View reactions**, then an emoji to see who
   reacted without changing your own reaction. Older servers keep the previous DM
-  experience. A general emoji picker is outside this update.
+  experience. Replies, edit/delete/pin message actions, pinned messages, typing
+  indicators, a general emoji picker, and a proxied KLIPY GIF picker are built.
 - Persisted sessions (`src/state/session.ts`): after sign-in, the unlocked identity key
   is stored behind Face ID / Touch ID, and the session record (server, machine id,
   refresh token, session id, user id) in a device-only Keychain item readable after

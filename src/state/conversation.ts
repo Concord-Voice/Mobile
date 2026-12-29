@@ -977,53 +977,69 @@ export class Conversation {
     messageId: string,
     stepUp?: { mfaCode?: string; stepUpToken?: string },
   ): Promise<{ ok: true } | { ok: false; refusal: DeleteRefusalView }> {
-    try {
-      await this.api.deleteDmMessage(this.id, messageId, stepUp);
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) {
-        // Already deleted elsewhere.
-      } else if (error instanceof ApiError) {
-        return {
-          ok: false,
-          refusal: toDeleteRefusalView(
-            error.status,
-            { code: error.code },
-            error.retryAfter,
-          ),
-        };
-      } else {
-        throw error;
+    if (typeof this.api.deleteDmMessageResult === 'function') {
+      const result = await this.api.deleteDmMessageResult(
+        this.id,
+        messageId,
+        stepUp,
+      );
+      if (!result.ok) {
+        return result;
+      }
+    } else {
+      try {
+        await this.api.deleteDmMessage(this.id, messageId, stepUp);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          // Already deleted elsewhere.
+        } else if (error instanceof ApiError) {
+          return {
+            ok: false,
+            refusal: toDeleteRefusalView(
+              error.status,
+              { code: error.code },
+              error.retryAfter,
+            ),
+          };
+        } else {
+          throw error;
+        }
       }
     }
     this.deletedMessageIds.add(messageId);
-    this.lines = this.lines.filter(l => l.id !== messageId);
-    this.onChange?.();
+    if (this.isCurrent()) {
+      this.lines = this.lines.filter(l => l.id !== messageId);
+      this.onChange?.();
+    }
     return { ok: true };
   }
 
-  /** Pins or unpins a message and updates local state. */
-  async togglePin(messageId: string): Promise<boolean> {
-    const existing = this.lines.find(l => l.id === messageId);
-    const shouldUnpin = Boolean(existing?.pinnedAt);
-    if (shouldUnpin) {
-      await this.api.unpinMessage(messageId);
-    } else {
-      const res = await this.api.pinMessage(messageId);
-      if (this.isCurrent()) {
-        this.lines = this.lines.map(l =>
-          l.id === messageId ? { ...l, pinnedAt: res.pinnedAt } : l,
-        );
-        this.onChange?.();
-      }
-      return true;
-    }
+  /** Explicitly unpins a message even if it is not in the currently loaded page. */
+  async unpinMessage(messageId: string): Promise<void> {
+    await this.api.unpinMessage(messageId);
     if (this.isCurrent()) {
       this.lines = this.lines.map(l =>
         l.id === messageId ? { ...l, pinnedAt: undefined } : l,
       );
       this.onChange?.();
     }
-    return false;
+  }
+
+  /** Pins or unpins a message and updates local state. */
+  async togglePin(messageId: string): Promise<boolean> {
+    const existing = this.lines.find(l => l.id === messageId);
+    if (existing?.pinnedAt) {
+      await this.unpinMessage(messageId);
+      return false;
+    }
+    const res = await this.api.pinMessage(messageId);
+    if (this.isCurrent()) {
+      this.lines = this.lines.map(l =>
+        l.id === messageId ? { ...l, pinnedAt: res.pinnedAt } : l,
+      );
+      this.onChange?.();
+    }
+    return true;
   }
 
   /** Loads and decrypts all pinned messages for this conversation. */

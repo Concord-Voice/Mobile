@@ -159,7 +159,9 @@ function dmTyping(frame: Frame): DmTypingEvent | undefined {
   const d = frame.data;
   if (
     typeof d.conversation_id !== 'string' ||
+    !d.conversation_id ||
     typeof d.user_id !== 'string' ||
+    !d.user_id ||
     typeof d.is_typing !== 'boolean'
   ) {
     return undefined;

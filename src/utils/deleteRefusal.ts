@@ -16,8 +16,10 @@ const TOO_MANY_VERIFICATION_ATTEMPTS = 'Too many verification attempts';
 
 function parseRetryAfter(header: string | null): number | undefined {
   if (header === null) return undefined;
-  const parsed = Number.parseInt(header, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+  const trimmed = header.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

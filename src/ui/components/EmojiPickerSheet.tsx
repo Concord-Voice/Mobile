@@ -2,7 +2,7 @@
  * Pure React Native curated Unicode emoji picker with category tabs and search.
  * Zero extra npm packages or native dependencies.
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
   Modal,
@@ -104,6 +104,13 @@ export function EmojiPickerSheet({
   const theme = useTheme();
   const [tab, setTab] = useState(0);
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (!visible) {
+      setQuery('');
+      setTab(0);
+    }
+  }, [visible]);
 
   const items = useMemo(() => {
     const trimmed = query.trim().toLowerCase();
@@ -262,7 +269,7 @@ const styles = StyleSheet.create({
   },
   grid: { paddingHorizontal: spacing.md, paddingBottom: spacing.md },
   cell: {
-    flex: 1,
+    width: '16.666%',
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',

@@ -58,7 +58,12 @@ export function GifPickerSheet({
       const canFetch = trimmed
         ? typeof api.searchGifs === 'function'
         : typeof api.trendingGifs === 'function';
-      if (!canFetch) return;
+      if (!canFetch || typeof api.mediaSource !== 'function') {
+        setItems([]);
+        setError(null);
+        setLoading(false);
+        return;
+      }
       const gen = ++genRef.current;
       setLoading(true);
       setError(null);
@@ -70,10 +75,7 @@ export function GifPickerSheet({
           const resolved: ResolvedGifItem[] = await Promise.all(
             results.map(async item => ({
               ...item,
-              source:
-                typeof api.mediaSource === 'function'
-                  ? await api.mediaSource(item.uri)
-                  : { uri: item.uri },
+              source: await api.mediaSource(item.uri),
             })),
           );
           if (mountedRef.current && genRef.current === gen) {
@@ -95,7 +97,14 @@ export function GifPickerSheet({
   );
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      genRef.current += 1;
+      setQuery('');
+      setItems([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     if (!query.trim()) {
       load(query);
       return;
@@ -211,6 +220,26 @@ export function GifPickerSheet({
               ]}
             />
           </View>
+          {error && items.length > 0 ? (
+            <View style={styles.inlineError}>
+              <Text
+                accessibilityRole="alert"
+                style={[bodyFontStyle(13), styles.inlineErrorText, { color: theme.danger }]}
+              >
+                {error}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading GIFs"
+                style={[styles.inlineRetryBtn, { borderColor: theme.border }]}
+                onPress={() => load(query)}
+              >
+                <Text style={[bodyFontStyle(12, true), { color: theme.text }]}>
+                  Retry
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
           {renderContent()}
         </View>
       </View>
@@ -263,5 +292,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: radii.md,
+  },
+  inlineError: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: spacing.md,
+    paddingBottom: 6,
+  },
+  inlineErrorText: { flex: 1 },
+  inlineRetryBtn: {
+    borderWidth: 1,
+    borderRadius: radii.sm,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
   },
 });

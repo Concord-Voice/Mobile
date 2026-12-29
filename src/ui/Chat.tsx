@@ -60,6 +60,7 @@ import { ReactionSheet } from './ReactionSheet';
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
 const TYPING_THROTTLE_MS = 3_000;
+const EMPTY_LINES: ChatLine[] = [];
 
 function formatTypingBanner(typers: readonly string[]): string {
   if (typers.length === 0) return '';
@@ -898,6 +899,7 @@ export function Chat({
     editMessage?: Conversation['editMessage'];
     deleteMessage?: Conversation['deleteMessage'];
     togglePin?: Conversation['togglePin'];
+    unpinMessage?: Conversation['unpinMessage'];
     loadPins?: Conversation['loadPins'];
   };
 }>) {
@@ -995,7 +997,7 @@ export function Chat({
     [api, dm.id, conversation],
   );
 
-  const lines = conversation?.lines ?? [];
+  const lines = conversation?.lines ?? EMPTY_LINES;
   // Native modals sit above the app lock. Drop the selection and its pending
   // reads on lock, just as when the message disappears.
   const locked = useSecurityStore(s => s.locked);
@@ -1034,6 +1036,13 @@ export function Chat({
     setLoading(true);
     setSending(false);
     setError(null);
+    setReplyTarget(null);
+    setEditTarget(null);
+    setActionTarget(null);
+    setPinsOpen(false);
+    setEmojiPicker(null);
+    setGifPickerOpen(false);
+    lastTypingSentRef.current = 0;
     conversation.onChange = () => {
       if (live) refresh();
     };
@@ -1047,6 +1056,10 @@ export function Chat({
       });
     return () => {
       live = false;
+      if (lastTypingSentRef.current > 0) {
+        conversation.sendTyping?.(false);
+        lastTypingSentRef.current = 0;
+      }
       liveConversation.current = null;
       conversation.onChange = null;
       conversation.close();
@@ -1169,7 +1182,14 @@ export function Chat({
   };
 
   const handleSendGif = (slug: string) => {
-    if (!conversation || liveConversation.current !== conversation) return;
+    if (
+      !conversation ||
+      liveConversation.current !== conversation ||
+      sending ||
+      loading
+    ) {
+      return;
+    }
     const activeReplyId = replyTarget?.id;
     setSending(true);
     setError(null);
@@ -1203,7 +1223,10 @@ export function Chat({
       setReplyTarget(null);
     }
     try {
-      if (activeEdit && conversation.editMessage) {
+      if (activeEdit) {
+        if (!conversation.editMessage) {
+          throw new Error('Editing is unavailable right now.');
+        }
         await conversation.editMessage(activeEdit.id, text);
       } else if (activeReply) {
         await conversation.send(text, { replyToId: activeReply.id });
@@ -1316,11 +1339,37 @@ export function Chat({
     );
   };
 
+  const loadPins = useCallback(
+    () => (conversation?.loadPins ? conversation.loadPins() : Promise.resolve([])),
+    [conversation],
+  );
+
+  const handleUnpin = useCallback(
+    async (id: string) => {
+      if (conversation?.unpinMessage) {
+        await conversation.unpinMessage(id);
+      } else if (conversation?.togglePin) {
+        await conversation.togglePin(id);
+      }
+    },
+    [conversation],
+  );
+
+  const linesById = useMemo(() => {
+    const map = new Map<string, ChatLine>();
+    for (const l of lines) {
+      map.set(l.id, l);
+    }
+    return map;
+  }, [lines]);
+
   const renderReplyPreview = (replyToId: string) => {
-    const target = lines.find(l => l.id === replyToId);
-    const quote = target
-      ? `${target.userId === me ? 'You' : target.sender || dm.title}: ${target.text || '(Attachment or GIF)'}`
-      : 'Original message unavailable';
+    const target = linesById.get(replyToId);
+    let quote = 'Original message unavailable';
+    if (target) {
+      const author = target.userId === me ? 'You' : target.sender || dm.title;
+      quote = `${author}: ${target.text || '(Attachment or GIF)'}`;
+    }
     return (
       <View style={[styles.replyQuote, { borderLeftColor: theme.accent }]}>
         <Text
@@ -1332,6 +1381,15 @@ export function Chat({
       </View>
     );
   };
+
+  let modeBarLabel = '';
+  if (editTarget) {
+    modeBarLabel = 'Editing message';
+  } else if (replyTarget) {
+    const author =
+      replyTarget.userId === me ? 'You' : replyTarget.sender || dm.title;
+    modeBarLabel = `Replying to ${author}`;
+  }
 
   const renderMessageItem = ({
     item,
@@ -1529,14 +1587,8 @@ export function Chat({
       />
       <PinnedMessagesModal
         visible={pinsOpen && !locked}
-        loadPins={() =>
-          conversation?.loadPins ? conversation.loadPins() : Promise.resolve([])
-        }
-        onUnpin={async id => {
-          if (conversation?.togglePin) {
-            await conversation.togglePin(id);
-          }
-        }}
+        loadPins={loadPins}
+        onUnpin={handleUnpin}
         onClose={() => setPinsOpen(false)}
       />
       <EmojiPickerSheet
@@ -1580,9 +1632,7 @@ export function Chat({
             numberOfLines={1}
             style={[styles.modeBarText, { color: theme.text }]}
           >
-            {editTarget
-              ? 'Editing message'
-              : `Replying to ${replyTarget?.userId === me ? 'You' : replyTarget?.sender || dm.title}`}
+            {modeBarLabel}
           </Text>
           <Pressable
             accessibilityRole="button"
@@ -1617,6 +1667,7 @@ export function Chat({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Open GIF picker"
+          disabled={sending || loading}
           onPress={() => setGifPickerOpen(true)}
           style={styles.toolBtn}
         >
