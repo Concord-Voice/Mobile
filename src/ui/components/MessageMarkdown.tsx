@@ -99,8 +99,7 @@ function parseSafeHttpsUrl(raw: string): { url: string; hostname: string } | nul
   }
   const parsed = parseStrictUri(raw);
   if (
-    !parsed ||
-    parsed.scheme !== 'https' ||
+    parsed?.scheme !== 'https' ||
     !parsed.host ||
     parsed.hasUserinfo
   ) {

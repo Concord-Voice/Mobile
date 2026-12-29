@@ -13,6 +13,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
 import { type ServerMember, useMemberStore } from '../stores/memberStore';
 import { usePermissionStore } from '../stores/permissionStore';
@@ -46,6 +47,12 @@ export function channelUnavailableReason(
     return 'Voice channels are not available on mobile yet.';
   }
   const perms = usePermissionStore.getState();
+  const hasKnownPerms =
+    perms.serverPermissions.has(server.id) ||
+    perms.channelPermissions.has(channel.id);
+  if (!hasKnownPerms) {
+    return "Permissions for this server haven't loaded yet.";
+  }
   const canView = perms.hasChannelPermission(
     server.id,
     channel.id,
@@ -149,9 +156,16 @@ export function ServerDrawer({
   onSelectChannel,
 }: Readonly<ServerDrawerProps>) {
   const theme = useTheme();
+  const api = useSession(s => s.api);
   const [tab, setTab] = useState<'channels' | 'members'>('channels');
   const [channelNotice, setChannelNotice] = useState<string | null>(null);
+  const [permsLoading, setPermsLoading] = useState(false);
+  const loadGenRef = useRef(0);
   const translateX = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
+  const serverId = server?.id ?? null;
+  const hasServerPerms = usePermissionStore(s =>
+    serverId ? s.serverPermissions.has(serverId) : false,
+  );
   const channels = useChannelStore(s =>
     server ? s.channelsByServer.get(server.id) ?? EMPTY_CHANNELS : EMPTY_CHANNELS,
   );
@@ -161,7 +175,42 @@ export function ServerDrawer({
 
   useEffect(() => {
     setChannelNotice(null);
-  }, [visible, server?.id, tab]);
+  }, [visible, serverId, tab]);
+
+  useEffect(() => {
+    if (
+      !visible ||
+      !serverId ||
+      hasServerPerms ||
+      typeof api?.getServerPermissions !== 'function'
+    ) {
+      setPermsLoading(false);
+      return;
+    }
+    let active = true;
+    const gen = ++loadGenRef.current;
+    setPermsLoading(true);
+    const execute = async () => {
+      try {
+        const bits = await api.getServerPermissions(serverId);
+        if (active && loadGenRef.current === gen) {
+          usePermissionStore.getState().setServerPermissions(serverId, bits);
+        }
+      } catch {
+        if (active && loadGenRef.current === gen) {
+          setChannelNotice("Couldn't load permissions for this server.");
+        }
+      } finally {
+        if (active && loadGenRef.current === gen) {
+          setPermsLoading(false);
+        }
+      }
+    };
+    execute().catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [visible, serverId, api, hasServerPerms]);
 
   useEffect(() => {
     if (!visible) return;
@@ -194,6 +243,10 @@ export function ServerDrawer({
   if (!visible || !server) return null;
 
   const handleSelectChannel = (channel: Channel) => {
+    if (permsLoading && !hasServerPerms) {
+      setChannelNotice('Loading permissions for this server…');
+      return;
+    }
     const blocked = channelUnavailableReason(server, channel);
     if (blocked) {
       setChannelNotice(blocked);

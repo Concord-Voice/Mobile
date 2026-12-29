@@ -22,6 +22,7 @@ import type {
   ReactionSummary,
   ReactionUser,
 } from '../types/chat';
+import { parseEffectivePermissions } from '../utils/permissions';
 import { utf8ByteLength } from '../utils/utf8';
 import { confirmed, type RegistrationConsent } from './registration';
 import { WsReconnectGate } from './wsEventBudget';
@@ -301,6 +302,14 @@ export type DmEncrypted = {
   attachments: Attachment[];
   reactions?: ReactionSummary[];
   reactionsNextCursor?: string | null;
+};
+
+export type DmHistoryPage = {
+  messages: DmEncrypted[];
+  /** Number of raw server rows returned before filtering server-authored entries. */
+  rawCount: number;
+  /** ID of the oldest raw server row (newest-first raw page tail), used as the next `before` cursor. */
+  oldestRawId?: string;
 };
 
 export type ReactionPage = {
@@ -1938,17 +1947,23 @@ export class ConcordApi {
     };
   }
 
-  /** A page of a conversation (newest by default, or older than `options.before`), oldest first, ready to decrypt. */
-  async dmHistory(
+  /** A page of a conversation (newest by default, or older than `options.before`), oldest first, plus raw pagination metadata. */
+  async dmHistoryPage(
     conversationId: string,
     options?: { before?: string; limit?: number },
-  ): Promise<DmEncrypted[]> {
+  ): Promise<DmHistoryPage> {
     const rows = await this.dmMessages(conversationId, options);
-    return (
-      rows
-        // Ordinary messages are type 'user' (or untyped, as on desktop); the rest are server-authored.
-        .filter(m => (m.type ?? 'user') === 'user')
-        .map(m => ({
+    const rawCount = rows.length;
+    const oldestRawId =
+      rawCount > 0 ? optionalString(rows[rawCount - 1]?.id) : undefined;
+    const messages = rows
+      // Ordinary messages are type 'user' (or untyped, as on desktop); the rest are server-authored.
+      .filter(m => (m.type ?? 'user') === 'user')
+      .map(m => {
+        const editedAt = optionalString(m.edited_at);
+        const replyToId = optionalString(m.reply_to_id);
+        const pinnedAt = optionalString(m.pinned_at);
+        return {
           id: text(m.id),
           userId: text(m.user_id),
           sender:
@@ -1963,15 +1978,9 @@ export class ConcordApi {
               ? (m.key_version as number)
               : 0,
           createdAt: text(m.created_at),
-          ...(optionalString(m.edited_at)
-            ? { editedAt: optionalString(m.edited_at) }
-            : {}),
-          ...(optionalString(m.reply_to_id)
-            ? { replyToId: optionalString(m.reply_to_id) }
-            : {}),
-          ...(optionalString(m.pinned_at)
-            ? { pinnedAt: optionalString(m.pinned_at) }
-            : {}),
+          ...(editedAt ? { editedAt } : {}),
+          ...(replyToId ? { replyToId } : {}),
+          ...(pinnedAt ? { pinnedAt } : {}),
           ...(m.embeds_suppressed === true ? { embedsSuppressed: true } : {}),
           attachments: attachments(m.attachments),
           ...(m.reactions === undefined
@@ -1990,9 +1999,18 @@ export class ConcordApi {
                   m.reactions_next_cursor,
                 ),
               }),
-        }))
-        .reverse()
-    );
+        };
+      })
+      .reverse();
+    return { messages, rawCount, oldestRawId };
+  }
+
+  /** A page of a conversation (newest by default, or older than `options.before`), oldest first, ready to decrypt. */
+  async dmHistory(
+    conversationId: string,
+    options?: { before?: string; limit?: number },
+  ): Promise<DmEncrypted[]> {
+    return (await this.dmHistoryPage(conversationId, options)).messages;
   }
 
   /**
@@ -2587,6 +2605,22 @@ export class ConcordApi {
       out.push(r as unknown as ServerWithRole);
     }
     return out;
+  }
+
+  async getServerPermissions(serverId: string): Promise<bigint> {
+    const id = assertUuid(serverId, 'server id');
+    const result = await this.call('GET', `/servers/${id}/permissions`);
+    return parseEffectivePermissions(
+      result.permissions as string | number | undefined,
+    );
+  }
+
+  async getChannelPermissions(channelId: string): Promise<bigint> {
+    const id = assertUuid(channelId, 'channel id');
+    const result = await this.call('GET', `/channels/${id}/permissions`);
+    return parseEffectivePermissions(
+      result.permissions as string | number | undefined,
+    );
   }
 
   async wsTicket(): Promise<string> {

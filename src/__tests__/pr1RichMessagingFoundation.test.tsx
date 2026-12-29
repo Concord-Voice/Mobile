@@ -259,6 +259,73 @@ describe('#199 PR 1 — Conversation.loadOlder()', () => {
     expect(conv.hasOlder).toBe(false);
     expect(markDmRead).not.toHaveBeenCalled();
   });
+
+  it('keeps hasOlder true and advances oldestCursor using rawCount when server-authored rows are filtered', async () => {
+    const markDmRead = jest.fn().mockResolvedValue(undefined);
+    const dmHistoryPage = jest.fn().mockResolvedValueOnce({
+      messages: [
+        {
+          id: 'm-1',
+          userId: 'peer',
+          sender: 'Alice',
+          content: 'cipher-1',
+          keyVersion: 1,
+          createdAt: '2026-12-26T09:00:00.000Z',
+          attachments: [],
+        },
+      ],
+      rawCount: 50,
+      oldestRawId: 'raw-oldest',
+    });
+
+    const api = {
+      wsReconnect: { active: true },
+      markDmRead,
+      dmHistoryPage,
+      dmHistory: jest.fn(),
+      getCollectionCapabilities: jest
+        .fn()
+        .mockResolvedValue({ collectionPagesV1: false }),
+    } as unknown as ConcordApi;
+
+    const conv = new Conversation(api, 'id-handle' as never, 'dm-1', 'me');
+    conv.hasOlder = true;
+    conv.lines = [
+      {
+        id: 'm-2',
+        userId: 'peer',
+        sender: 'Alice',
+        text: 'existing-2',
+        createdAt: '2026-12-26T09:01:00.000Z',
+      },
+    ];
+    (conv as unknown as { decrypt: (m: DmEncrypted) => Promise<ChatLine> }).decrypt =
+      async m => ({
+        id: m.id,
+        userId: m.userId,
+        sender: m.sender,
+        text: `plain-${m.id}`,
+        createdAt: m.createdAt,
+      });
+
+    const loaded = await conv.loadOlder();
+    expect(loaded).toBe(true);
+    expect(conv.hasOlder).toBe(true);
+    expect(markDmRead).not.toHaveBeenCalled();
+
+    dmHistoryPage.mockResolvedValueOnce({
+      messages: [],
+      rawCount: 1,
+      oldestRawId: 'raw-oldest',
+    });
+    const loadedMore = await conv.loadOlder();
+    expect(loadedMore).toBe(false);
+    expect(dmHistoryPage).toHaveBeenLastCalledWith('dm-1', {
+      before: 'raw-oldest',
+      limit: 50,
+    });
+    expect(conv.hasOlder).toBe(false);
+  });
 });
 
 describe('#199 PR 1 — Chat grouping, pagination trigger, and in-memory drafts', () => {
@@ -365,6 +432,67 @@ describe('#199 PR 1 — ServerDrawer RBAC and Home channel selection', () => {
     });
     await pressByLabel(tree, 'Text channel general');
     expect(allText(tree)).toContain('Unable to open #general right now.');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('hydrates server permissions on-demand before allowing channel selection', async () => {
+    useChannelStore.getState().setChannels('srv-1', [TEXT_CHANNEL]);
+    const getServerPermissions = jest
+      .fn()
+      .mockResolvedValue(VIEW_TEXT_CHANNELS + READ_MESSAGE_HISTORY);
+    useSession.setState({
+      stage: { kind: 'signed_in', userId: 'me' },
+      api: { getServerPermissions } as unknown as ConcordApi,
+    });
+    const onClose = jest.fn();
+    const onSelectChannel = jest.fn(() => ({ ok: true as const }));
+
+    const tree = await renderNode(
+      <ServerDrawer
+        visible
+        server={TEST_SERVER}
+        onClose={onClose}
+        onSelectChannel={onSelectChannel}
+      />,
+    );
+    await ReactTestRenderer.act(async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    });
+    expect(getServerPermissions).toHaveBeenCalledWith('srv-1');
+
+    await pressByLabel(tree, 'Text channel general');
+    expect(onSelectChannel).toHaveBeenCalledWith('ch-text');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed with a clear message when server permissions cannot be loaded', async () => {
+    useChannelStore.getState().setChannels('srv-1', [TEXT_CHANNEL]);
+    const getServerPermissions = jest
+      .fn()
+      .mockRejectedValue(new Error('network down'));
+    useSession.setState({
+      stage: { kind: 'signed_in', userId: 'me' },
+      api: { getServerPermissions } as unknown as ConcordApi,
+    });
+    const onClose = jest.fn();
+    const onSelectChannel = jest.fn();
+
+    const tree = await renderNode(
+      <ServerDrawer
+        visible
+        server={TEST_SERVER}
+        onClose={onClose}
+        onSelectChannel={onSelectChannel}
+      />,
+    );
+    await ReactTestRenderer.act(async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    });
+    expect(allText(tree)).toContain("Couldn't load permissions for this server.");
+
+    await pressByLabel(tree, 'Text channel general');
+    expect(allText(tree)).toContain("Permissions for this server haven't loaded yet.");
+    expect(onSelectChannel).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
 
