@@ -217,21 +217,48 @@ describe('MobileWebSocketClient', () => {
       }),
     });
     expect(client.info).toEqual({ clientId: UUID_CLIENT, userId: UUID_USER });
+    expect(sockets[0].sent).toEqual([
+      { type: 'subscribe', data: { channel_id: UUID_CH1 } },
+      { type: 'subscribe_server', data: { server_id: UUID_SRV1 } },
+      { type: 'subscribe_dm', data: { conversation_id: UUID_DM1 } },
+      { type: 'connection_ready_probe', data: {} },
+    ]);
 
     sockets[0].onmessage?.({
       data: JSON.stringify({ type: 'connection_ready', data: {} }),
     });
     expect(client.isReady).toBe(true);
-    expect(sockets[0].sent).toEqual([
-      { type: 'subscribe', data: { channel_id: UUID_CH1 } },
-      { type: 'subscribe_server', data: { server_id: UUID_SRV1 } },
-      { type: 'subscribe_dm', data: { conversation_id: UUID_DM1 } },
-    ]);
 
     jest.advanceTimersByTime(30_000);
     expect(sockets[0].sent.at(-1)).toEqual({ type: 'heartbeat', data: {} });
     jest.advanceTimersByTime(30_000);
     expect(sockets[0].sent.filter(f => f.type === 'heartbeat')).toHaveLength(2);
+
+    client.disconnect();
+  });
+
+  it('subscribes immediately after connected and marks ready on 5s fallback timer', async () => {
+    const { sockets, client } = setup();
+    client.connect();
+    await flushMicrotasks();
+    sockets[0].onopen?.();
+    sockets[0].onmessage?.({
+      data: JSON.stringify({
+        type: 'connected',
+        data: { client_id: UUID_CLIENT, user_id: UUID_USER },
+      }),
+    });
+    // Channel opened before connection_ready arrives must still subscribe.
+    client.subscribeChannel(UUID_CH1);
+    expect(sockets[0].sent).toContainEqual({
+      type: 'subscribe',
+      data: { channel_id: UUID_CH1 },
+    });
+
+    // If connection_ready never arrives, 5s timer flips client.isReady to true.
+    expect(client.isReady).toBe(false);
+    jest.advanceTimersByTime(5_000);
+    expect(client.isReady).toBe(true);
 
     client.disconnect();
   });

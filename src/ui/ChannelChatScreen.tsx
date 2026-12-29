@@ -31,6 +31,7 @@ import { describeError, useSession } from '../state/session';
 import { useChatStore } from '../stores/chatStore';
 import { type ServerMember, useMemberStore } from '../stores/memberStore';
 import { usePermissionStore } from '../stores/permissionStore';
+import { useProfileStore } from '../stores/profileStore';
 import { useSecurityStore } from '../stores/securityStore';
 import type { Channel, MessageWithStatus } from '../types/chat';
 import type { ServerWithRole } from '../types/server';
@@ -666,8 +667,31 @@ export function ChannelChatScreen({
         }
         await editChannelTextMessage(api, channel.id, activeEdit.id, text);
       } else if (ws) {
-        await sendChannelTextMessage(ws, channel.id, text, {
+        const messageId = await sendChannelTextMessage(ws, channel.id, text, {
           replyToId: activeReply?.id,
+        });
+        const selfMember = myUserId
+          ? (
+              useMemberStore.getState().membersByServer.get(server.id) ?? []
+            ).find(m => m.userId === myUserId)
+          : undefined;
+        const profile = useProfileStore.getState().profile;
+        const senderLabel =
+          selfMember?.displayName ??
+          selfMember?.username ??
+          profile?.displayName ??
+          profile?.username ??
+          'You';
+        const nowIso = new Date().toISOString();
+        useChatStore.getState().addMessage(channel.id, {
+          id: messageId,
+          channel_id: channel.id,
+          user_id: myUserId,
+          username: senderLabel,
+          content: text,
+          created_at: nowIso,
+          updated_at: nowIso,
+          ...(activeReply?.id ? { reply_to_id: activeReply.id } : {}),
         });
       } else {
         throw new Error('Not connected to server.');
@@ -806,11 +830,14 @@ export function ChannelChatScreen({
         attachmentIds: [fileId],
         ...(replyId ? { replyToId: replyId } : {}),
       });
+      if (api && typeof api.listChannelMessagesPage === 'function') {
+        hydrateChannelMessages(api, channel.id).catch(() => {});
+      }
       if (mountedRef.current) {
         setReplyTarget(null);
       }
     },
-    [canSend, ws, channel.id, replyTarget],
+    [api, canSend, ws, channel.id, replyTarget],
   );
   const attachmentUpload = useAttachmentUpload({
     api,
