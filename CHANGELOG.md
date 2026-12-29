@@ -35,6 +35,7 @@ encrypted direct messages.
 
 ### Added
 
+- **Servers:** Added end-to-end encrypted server text channel chat (`ChannelChatScreen.tsx`, `channelService.ts`) with live WebSocket updates, cursor pagination, `SEND_MESSAGES` RBAC read-only gating, invite-code/URL joining (`ServersTab.tsx`), on-demand channel/member/permission hydration with highest role badges and presence sorting (`ServerDrawer.tsx`), and strictly in-memory global search (`GlobalSearchModal.tsx`, `localSearch.ts`).
 - **Messages:** Added message replies (with quote previews and reply bar), long-press message action sheet (Reply, React, Pin/Unpin, Edit, Delete with step-up refusal mapping, and Block user), pinned messages modal, DM typing indicators, a curated Unicode emoji picker, and proxied KLIPY GIF trending/search picker (`gifEnvelope.ts`).
 - **Messages:** Added safe pure-RN Markdown, `@mention`, and HTTPS-only link rendering, grouped message layout with theme tokens and `(edited)` indicators, cursor-based older-page DM pagination (preserving read-receipt suppression), in-memory per-conversation drafts, RBAC-gated `ServerDrawer` channel selection with inline unavailable reasons, and live `Alerts` tab states (pending friend requests with Accept/Decline, error retry, and empty state only after successful empty loads).
 - **Messages** — On compatible servers, browse long conversation lists and see who reacted to a message. Tap an existing emoji to add or remove your reaction.

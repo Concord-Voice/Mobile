@@ -3,7 +3,7 @@
  * Triggered by header hamburger button (primary accessible trigger) or 24px
  * left-edge swipe gesture on the Home shell, honoring Reduce Motion.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   Animated,
@@ -13,12 +13,13 @@ import {
   Text,
   View,
 } from 'react-native';
+import { hydrateServerDrawerData } from '../services/channelService';
 import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
 import { type ServerMember, useMemberStore } from '../stores/memberStore';
 import { usePermissionStore } from '../stores/permissionStore';
 import type { Channel } from '../types/chat';
-import type { ServerWithRole } from '../types/server';
+import type { MemberRoleInfo, ServerWithRole } from '../types/server';
 import { READ_MESSAGE_HISTORY, VIEW_TEXT_CHANNELS } from '../utils/permissions';
 import { Avatar } from './components/Avatar';
 import { EmptyState } from './components/EmptyState';
@@ -115,9 +116,44 @@ function ChannelList({
   );
 }
 
+const SAFE_HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+function isSafeHexColor(value: string | undefined): value is string {
+  return Boolean(value && SAFE_HEX_COLOR.test(value));
+}
+
+function getHighestRole(roles: readonly MemberRoleInfo[]): MemberRoleInfo | null {
+  let highest: MemberRoleInfo | null = null;
+  for (const role of roles) {
+    if (!highest || role.position > highest.position) {
+      highest = role;
+    }
+  }
+  return highest;
+}
+
+function presenceRank(status: ServerMember['status']): number {
+  if (status === 'online') return 0;
+  if (status === 'dnd') return 1;
+  return 2;
+}
+
+export function sortMembersByPresence(
+  members: readonly ServerMember[],
+): ServerMember[] {
+  return [...members].sort((a, b) => {
+    const rankDiff = presenceRank(a.status) - presenceRank(b.status);
+    if (rankDiff !== 0) return rankDiff;
+    const nameA = a.displayName ?? a.username;
+    const nameB = b.displayName ?? b.username;
+    return nameA.localeCompare(nameB);
+  });
+}
+
 function MemberList({ members }: Readonly<{ members: ServerMember[] }>) {
   const theme = useTheme();
-  if (members.length === 0) {
+  const sorted = useMemo(() => sortMembersByPresence(members), [members]);
+  if (sorted.length === 0) {
     return (
       <EmptyState
         title="No members loaded"
@@ -127,24 +163,50 @@ function MemberList({ members }: Readonly<{ members: ServerMember[] }>) {
   }
   return (
     <FlatList
-      data={members}
+      data={sorted}
       keyExtractor={m => m.userId}
-      renderItem={({ item }) => (
-        <View style={styles.row}>
-          <Avatar
-            name={item.displayName ?? item.username}
-            size={32}
-            colorScheme={item.colorScheme}
-            status={item.status}
-          />
-          <Text
-            numberOfLines={1}
-            style={[bodyFontStyle(14.5), styles.flex, { color: theme.text }]}
-          >
-            {item.displayName ?? item.username}
-          </Text>
-        </View>
-      )}
+      renderItem={({ item }) => {
+        const topRole = getHighestRole(item.roles);
+        const safeRoleColor = isSafeHexColor(topRole?.role_color)
+          ? topRole?.role_color
+          : undefined;
+        const roleColor = safeRoleColor ?? theme.textMuted;
+        const nameColor = safeRoleColor ?? theme.text;
+        return (
+          <View style={styles.row}>
+            <Avatar
+              name={item.displayName ?? item.username}
+              size={32}
+              colorScheme={item.colorScheme}
+              status={item.status}
+            />
+            <Text
+              numberOfLines={1}
+              style={[bodyFontStyle(14.5), styles.flex, { color: nameColor }]}
+            >
+              {item.displayName ?? item.username}
+            </Text>
+            {topRole ? (
+              <View
+                style={[
+                  styles.roleBadge,
+                  {
+                    borderColor: roleColor,
+                    backgroundColor: theme.bgTertiary,
+                  },
+                ]}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={[bodyFontStyle(10.5, true), { color: roleColor }]}
+                >
+                  {topRole.role_name}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        );
+      }}
     />
   );
 }
@@ -187,6 +249,13 @@ export function ServerDrawer({
     channelCheckGenRef.current += 1;
     setChannelNotice(null);
   }, [visible, serverId, tab]);
+
+  useEffect(() => {
+    if (!visible || !serverId || !api) {
+      return;
+    }
+    hydrateServerDrawerData(api, serverId).catch(() => {});
+  }, [visible, serverId, api]);
 
   useEffect(() => {
     if (
@@ -346,10 +415,12 @@ export function ServerDrawer({
         <View style={[styles.tabBar, { borderBottomColor: theme.border }]}>
           {(['channels', 'members'] as const).map(t => {
             const active = t === tab;
+            const label = t === 'channels' ? 'Channels' : 'Members';
             return (
               <Pressable
                 key={t}
                 accessibilityRole="tab"
+                accessibilityLabel={label}
                 accessibilityState={{ selected: active }}
                 style={[
                   styles.tabBtn,
@@ -366,7 +437,7 @@ export function ServerDrawer({
                     { color: active ? theme.text : theme.textMuted },
                   ]}
                 >
-                  {t === 'channels' ? 'Channels' : 'Members'}
+                  {label}
                 </Text>
               </Pressable>
             );
@@ -456,6 +527,13 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 14,
     paddingVertical: 11,
+  },
+  roleBadge: {
+    maxWidth: 96,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radii.sm,
+    borderWidth: 1,
   },
   flex: { flex: 1 },
 });

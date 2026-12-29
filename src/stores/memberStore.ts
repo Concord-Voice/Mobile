@@ -23,6 +23,10 @@ export interface MemberState {
   upsertMember(serverId: string, member: ServerMember): void;
   removeMember(serverId: string, userId: string): void;
   setMemberPresence(userId: string, status: PresenceStatus): void;
+  applyPresenceSnapshot(
+    statuses: ReadonlyMap<string, PresenceStatus>,
+    resetMissing?: boolean,
+  ): void;
   clearServer(serverId: string): void;
   reset(): void;
 }
@@ -72,6 +76,37 @@ export const useMemberStore = create<MemberState>((set, get) => ({
         if (m.userId === userId && m.status !== status) {
           serverChanged = true;
           return { ...m, status };
+        }
+        return m;
+      });
+      if (serverChanged) {
+        changed = true;
+        next.set(serverId, updated);
+      } else {
+        next.set(serverId, members);
+      }
+    }
+    if (changed) {
+      set({ membersByServer: next });
+    }
+  },
+
+  applyPresenceSnapshot(statuses, resetMissing = false) {
+    let changed = false;
+    const next = new Map<string, ServerMember[]>();
+    for (const [serverId, members] of get().membersByServer) {
+      let serverChanged = false;
+      const updated = members.map(m => {
+        const mapped = statuses.get(m.userId);
+        let target: PresenceStatus = m.status;
+        if (mapped !== undefined) {
+          target = mapped;
+        } else if (resetMissing) {
+          target = 'offline';
+        }
+        if (target !== m.status) {
+          serverChanged = true;
+          return { ...m, status: target };
         }
         return m;
       });
