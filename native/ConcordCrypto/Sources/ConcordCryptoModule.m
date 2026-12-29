@@ -330,5 +330,12 @@ RCT_EXTERN_METHOD(setSecurityPrefs:(BOOL)appLockEnabled
 RCT_EXTERN_METHOD(authenticateAppLock:(NSString *)reason
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(copyToClipboard:(NSString *)text
+                  sensitive:(BOOL)sensitive
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(pickAttachment:(NSString *)mode
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
 
 @end

@@ -15,6 +15,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { copyToClipboard } from '../ConcordCrypto';
 import type { ConcordApi } from '../core/ConcordApi';
 import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import {
@@ -43,6 +44,10 @@ import { MessageActionSheet } from './components/MessageActionSheet';
 import { MessageMarkdown } from './components/MessageMarkdown';
 import { PinnedMessagesModal } from './components/PinnedMessagesModal';
 import { SkeletonList } from './components/SkeletonList';
+import {
+  UploadProgressBar,
+  useAttachmentUpload,
+} from './components/useAttachmentUpload';
 import { bodyFontStyle, displayFontStyle, radii, spacing, useTheme } from './theme';
 
 const EMPTY_MESSAGES: MessageWithStatus[] = [];
@@ -257,9 +262,11 @@ function ChannelComposer({
   channelName,
   draft,
   sending,
+  uploading,
   isEditing,
   bottomPad,
   theme,
+  onAttach,
   onOpenEmoji,
   onOpenGif,
   onChangeText,
@@ -269,9 +276,11 @@ function ChannelComposer({
   channelName: string;
   draft: string;
   sending: boolean;
+  uploading: boolean;
   isEditing: boolean;
   bottomPad: number;
   theme: ReturnType<typeof useTheme>;
+  onAttach: () => void;
   onOpenEmoji: () => void;
   onOpenGif: () => void;
   onChangeText: (text: string) => void;
@@ -306,6 +315,15 @@ function ChannelComposer({
         },
       ]}
     >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Attach file"
+        disabled={sending || uploading}
+        onPress={onAttach}
+        style={styles.toolBtn}
+      >
+        <Text style={styles.toolIcon}>📎</Text>
+      </Pressable>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Open emoji picker"
@@ -670,6 +688,44 @@ export function ChannelChatScreen({
       });
   };
 
+  const handleCopyMessage = useCallback((msg: ChatLine) => {
+    copyToClipboard(msg.text, { sensitive: true }).catch(() => {
+      if (mountedRef.current) {
+        setError("Couldn't copy message to clipboard.");
+      }
+    });
+  }, []);
+
+  const uploadScope = useMemo(
+    () => ({ kind: 'channel' as const, id: channel.id }),
+    [channel.id],
+  );
+  const handleAttachmentUploaded = useCallback(
+    async (fileId: string) => {
+      if (!canSend || !ws) {
+        throw new Error('Not connected to server.');
+      }
+      const replyId = replyTarget?.id;
+      await sendChannelTextMessage(ws, channel.id, '', {
+        attachmentIds: [fileId],
+        ...(replyId ? { replyToId: replyId } : {}),
+      });
+      if (mountedRef.current) {
+        setReplyTarget(null);
+      }
+    },
+    [canSend, ws, channel.id, replyTarget],
+  );
+  const attachmentUpload = useAttachmentUpload({
+    api,
+    scope: uploadScope,
+    locked,
+    onUploaded: handleAttachmentUploaded,
+    onError: msg => {
+      if (mountedRef.current) setError(msg);
+    },
+  });
+
   const modeLabel = formatChannelModeLabel(editTarget, replyTarget);
 
   const renderFooter = () => {
@@ -769,14 +825,21 @@ export function ChannelChatScreen({
         }}
       />
 
+      <UploadProgressBar
+        progress={attachmentUpload.progress}
+        onCancel={attachmentUpload.cancel}
+      />
+
       <ChannelComposer
         canSend={canSend}
         channelName={channel.name}
         draft={draft}
         sending={sending}
+        uploading={attachmentUpload.uploading}
         isEditing={editTarget !== null}
         bottomPad={insets.bottom + 8}
         theme={theme}
+        onAttach={attachmentUpload.openPicker}
         onOpenEmoji={() => {
           setEmojiTarget(null);
           setEmojiOpen(true);
@@ -812,6 +875,7 @@ export function ChannelChatScreen({
         }}
         onDelete={handleDelete}
         onBlockUser={handleBlockUser}
+        onCopy={handleCopyMessage}
       />
       <PinnedMessagesModal
         visible={pinsOpen && !locked}

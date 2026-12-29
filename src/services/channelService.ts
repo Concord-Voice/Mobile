@@ -128,22 +128,30 @@ export async function sendChannelTextMessage(
   ws: MobileWebSocketClient,
   channelId: string,
   text: string,
-  options?: { replyToId?: string; gifSlug?: string },
+  options?: { replyToId?: string; gifSlug?: string; attachmentIds?: string[] },
 ): Promise<string> {
+  const hasAttachments = Boolean(
+    options?.attachmentIds && options.attachmentIds.length > 0,
+  );
+  const bodyText = hasAttachments && !text.trim() ? ' ' : text;
   const plaintext = options?.gifSlug
-    ? wrapGifEnvelope(text, options.gifSlug)
-    : text;
+    ? wrapGifEnvelope(bodyText, options.gifSlug)
+    : bodyText;
   const { ciphertext, keyVersion } =
     await e2eeService.encryptForChannelWithVersion(channelId, plaintext);
-  const extras = options?.replyToId
-    ? { reply_to_id: options.replyToId }
-    : undefined;
+  const extras: Record<string, unknown> = {};
+  if (options?.replyToId) {
+    extras.reply_to_id = options.replyToId;
+  }
+  if (hasAttachments) {
+    extras.attachment_ids = options?.attachmentIds;
+  }
   return ws.sendMessage(
     channelId,
     ciphertext,
     keyVersion,
     randomNonce(),
-    extras,
+    Object.keys(extras).length > 0 ? extras : undefined,
   );
 }
 
