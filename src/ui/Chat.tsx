@@ -662,6 +662,41 @@ function AttachmentView({
  * one asks first, as on desktop. One that cannot be fetched says why and retries on a tap, as
  * photos do; one the phone cannot play says so, naming its format. A hold shares or saves it.
  */
+function VideoShareFallback({
+  label,
+  fmt,
+  sharing,
+  message,
+  failure,
+  holdHint,
+  hold,
+  onPress,
+}: Readonly<{
+  label: string;
+  fmt: string;
+  sharing: boolean;
+  message: string;
+  failure: string | null;
+  holdHint?: string;
+  hold: ReturnType<typeof holdProps>;
+  onPress: () => void;
+}>) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Open or share ${fmt} video`}
+      disabled={sharing}
+      onPress={onPress}
+      {...hold}
+    >
+      <Text style={styles.attachment}>{label}</Text>
+      <Text style={styles.hint}>{sharing ? 'Preparing video…' : message}</Text>
+      {failure !== null ? <Text style={styles.hint}>{failure}</Text> : null}
+      {holdHint ? <Text style={styles.hint}>{holdHint}</Text> : null}
+    </Pressable>
+  );
+}
+
 function VideoView({
   attachment,
   openFile,
@@ -735,44 +770,32 @@ function VideoView({
   if (iosWebmFallback) {
     const fmt = videoFormat(attachment.mimeType);
     return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`Open or share ${fmt} video`}
-        disabled={sharing}
+      <VideoShareFallback
+        label={label}
+        fmt={fmt}
+        sharing={sharing}
+        message={`${fmt} playback isn't supported inline on iOS. Tap to open or share.`}
+        failure={failure}
+        hold={hold}
         onPress={handleOpenOrShare}
-        {...hold}
-      >
-        <Text style={styles.attachment}>{label}</Text>
-        <Text style={styles.hint}>
-          {sharing
-            ? 'Preparing video…'
-            : `${fmt} playback isn't supported inline on iOS. Tap to open or share.`}
-        </Text>
-        {failure !== null ? <Text style={styles.hint}>{failure}</Text> : null}
-      </Pressable>
+      />
     );
   }
-  if (unplayable)
+  if (unplayable) {
+    const fmt = videoFormat(attachment.mimeType);
     return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`Open or share ${videoFormat(attachment.mimeType)} video`}
-        disabled={sharing}
+      <VideoShareFallback
+        label={label}
+        fmt={fmt}
+        sharing={sharing}
+        message={`This phone can't play this video (${fmt}). Tap to open or share.`}
+        failure={failure}
+        holdHint={HOLD_HINT}
+        hold={hold}
         onPress={handleOpenOrShare}
-        {...hold}
-      >
-        <Text style={styles.attachment}>{label}</Text>
-        <Text style={styles.hint}>
-          {sharing
-            ? 'Preparing video…'
-            : `This phone can't play this video (${videoFormat(
-                attachment.mimeType,
-              )}). Tap to open or share.`}
-        </Text>
-        {failure !== null ? <Text style={styles.hint}>{failure}</Text> : null}
-        <Text style={styles.hint}>{HOLD_HINT}</Text>
-      </Pressable>
+      />
     );
+  }
   if (large && !tapped)
     return (
       <Pressable
