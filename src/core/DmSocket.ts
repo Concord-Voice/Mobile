@@ -494,7 +494,7 @@ export class DmSocket {
     if (options?.replyToId) {
       data.reply_to_id = options.replyToId;
     }
-    if (options?.attachmentIds && options.attachmentIds.length > 0) {
+    if (options?.attachmentIds?.length) {
       data.attachment_ids = options.attachmentIds;
     }
     this.sendFrame('dm_message', data);

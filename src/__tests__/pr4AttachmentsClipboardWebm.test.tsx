@@ -9,7 +9,7 @@ import {
 import type { ConcordApi } from '../core/ConcordApi';
 import { DmSocket, type SocketLike } from '../core/DmSocket';
 import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
-import { uploadAttachmentChunked } from '../e2ee/attachmentUploadSession';
+import { uploadAttachmentChunked, UploadAbortedError } from '../e2ee/attachmentUploadSession';
 import { e2eeService } from '../e2ee/e2eeService';
 import {
   classifyAttachmentFileType,
@@ -334,6 +334,72 @@ describe('MessageActionSheet Copy text & UploadProgressBar', () => {
     expect(alertSpy).toHaveBeenCalled();
     expect(onUploaded).toHaveBeenCalledWith(FID);
     expect(onError).not.toHaveBeenCalled();
+
+    // Error path surfaces safe error via onError
+    (uploadAttachmentChunked as jest.Mock).mockRejectedValueOnce(new Error('network down'));
+    await ReactTestRenderer.act(async () => {
+      await hookRef.runPicker('file');
+    });
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // AbortError is ignored silently
+    (uploadAttachmentChunked as jest.Mock).mockRejectedValueOnce(new UploadAbortedError());
+    await ReactTestRenderer.act(async () => {
+      await hookRef.runPicker('media');
+    });
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // Progress bar renders count & cancel button
+    const onCancel = jest.fn();
+    await ReactTestRenderer.act(async () => {
+      tree.update(
+        <SafeAreaProvider
+          initialMetrics={{
+            frame: { x: 0, y: 0, width: 390, height: 844 },
+            insets: { top: 44, left: 0, right: 0, bottom: 34 },
+          }}
+        >
+          <UploadProgressBar
+            progress={{ name: 'doc.pdf', committed: 1, total: 3 }}
+            onCancel={onCancel}
+          />
+        </SafeAreaProvider>,
+      );
+    });
+    expect(allText(tree)).toContain('doc.pdf');
+    expect(allText(tree)).toContain('(1/3)');
+    await ReactTestRenderer.act(async () => {
+      tree.root.findByProps({ accessibilityLabel: 'Cancel upload' }).props.onPress();
+    });
+    expect(onCancel).toHaveBeenCalled();
+
+    alertSpy.mockRestore();
+  });
+
+  it('refuses to open picker when locked', async () => {
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    let hookRef!: ReturnType<typeof useAttachmentUpload>;
+    function LockedHarness() {
+      hookRef = useAttachmentUpload({
+        api: {} as ConcordApi,
+        scope: { kind: 'channel', id: CID },
+        locked: true,
+        onUploaded: async () => {},
+        onError: () => {},
+      });
+      return null;
+    }
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      tree = ReactTestRenderer.create(<LockedHarness />);
+    });
+    mounted = tree;
+    await ReactTestRenderer.act(async () => {
+      hookRef.openPicker();
+      await hookRef.runPicker('file');
+    });
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(nativeMock.pickAttachment).not.toHaveBeenCalled();
     alertSpy.mockRestore();
   });
 });

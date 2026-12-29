@@ -763,10 +763,13 @@ function VideoView({
       >
         <Text style={styles.attachment}>{label}</Text>
         <Text style={styles.hint}>
-          {`This phone can't play this video (${videoFormat(
-            attachment.mimeType,
-          )}). Tap to open or share.`}
+          {sharing
+            ? 'Preparing video…'
+            : `This phone can't play this video (${videoFormat(
+                attachment.mimeType,
+              )}). Tap to open or share.`}
         </Text>
+        {failure !== null ? <Text style={styles.hint}>{failure}</Text> : null}
         <Text style={styles.hint}>{HOLD_HINT}</Text>
       </Pressable>
     );

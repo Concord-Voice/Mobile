@@ -58,6 +58,36 @@ export function UploadProgressBar({
   );
 }
 
+async function performPickedUpload(params: {
+  api: ConcordApi;
+  scope: AttachmentScope;
+  mode: 'media' | 'file';
+  controller: AbortController;
+  isCurrent: () => boolean;
+  onProgress: (next: UploadProgressState) => void;
+  onUploaded: (fileId: string) => Promise<void>;
+}): Promise<void> {
+  const picked = await pickAttachment(params.mode);
+  if (!picked || params.controller.signal.aborted || !params.isCurrent()) {
+    return;
+  }
+  params.onProgress({ name: picked.name, committed: 0, total: 0 });
+  const uploaded = await uploadPickedAttachment(
+    params.api,
+    params.scope,
+    picked,
+    params.controller.signal,
+    (committed, total) => {
+      if (params.isCurrent()) {
+        params.onProgress({ name: picked.name, committed, total });
+      }
+    },
+  );
+  if (!params.controller.signal.aborted && params.isCurrent()) {
+    await params.onUploaded(uploaded.file_id);
+  }
+}
+
 export function useAttachmentUpload({
   api,
   scope,
@@ -74,7 +104,12 @@ export function useAttachmentUpload({
   const [progress, setProgress] = useState<UploadProgressState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const onUploadedRef = useRef(onUploaded);
+  const onErrorRef = useRef(onError);
   const scopeKey = `${scope.kind}:${scope.id}`;
+
+  onUploadedRef.current = onUploaded;
+  onErrorRef.current = onError;
 
   const cancel = useCallback(() => {
     abortRef.current?.abort();
@@ -99,35 +134,27 @@ export function useAttachmentUpload({
 
   const runPicker = useCallback(
     async (mode: 'media' | 'file') => {
-      if (!api || abortRef.current) return;
+      if (!api || locked || abortRef.current) return;
       const controller = new AbortController();
       abortRef.current = controller;
+      const isCurrent = () =>
+        mountedRef.current && abortRef.current === controller;
       try {
-        const picked = await pickAttachment(mode);
-        if (!picked || controller.signal.aborted || !mountedRef.current) {
-          return;
-        }
-        setProgress({ name: picked.name, committed: 0, total: 0 });
-        const uploaded = await uploadPickedAttachment(
+        await performPickedUpload({
           api,
           scope,
-          picked,
-          controller.signal,
-          (committed, total) => {
-            if (mountedRef.current && abortRef.current === controller) {
-              setProgress({ name: picked.name, committed, total });
-            }
-          },
-        );
-        if (!controller.signal.aborted && mountedRef.current) {
-          await onUploaded(uploaded.file_id);
-        }
+          mode,
+          controller,
+          isCurrent,
+          onProgress: setProgress,
+          onUploaded: fileId => onUploadedRef.current(fileId),
+        });
       } catch (err) {
         if (err instanceof UploadAbortedError || controller.signal.aborted) {
           return;
         }
         if (mountedRef.current) {
-          onError(describeError(err));
+          onErrorRef.current(describeError(err));
         }
       } finally {
         if (abortRef.current === controller) {
@@ -138,11 +165,11 @@ export function useAttachmentUpload({
         }
       }
     },
-    [api, scope, onUploaded, onError],
+    [api, locked, scope],
   );
 
   const openPicker = useCallback(() => {
-    if (!api || abortRef.current) return;
+    if (!api || locked || abortRef.current) return;
     Alert.alert('Attach file', 'Choose what to send.', [
       {
         text: 'Photo or video',
@@ -158,7 +185,7 @@ export function useAttachmentUpload({
       },
       { text: 'Cancel', style: 'cancel' },
     ]);
-  }, [api, runPicker]);
+  }, [api, locked, runPicker]);
 
   return {
     uploading: progress !== null,

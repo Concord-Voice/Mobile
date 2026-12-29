@@ -1013,20 +1013,25 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     reject: @escaping RCTPromiseRejectBlock
   ) {
     DispatchQueue.main.async {
-      guard self.shown == nil, self.pickerController == nil, let host = RCTPresentedViewController(),
+      guard self.shown == nil, self.pickerController == nil, self.pickerDelegate == nil,
+        let host = RCTPresentedViewController(),
         host.viewIfLoaded?.window != nil, !host.isBeingDismissed, host.presentedViewController == nil
       else {
         resolve(NSNull())
         return
       }
+      weak var weakDelegate: AttachmentPickerDelegate?
       let delegate = AttachmentPickerDelegate(
         queue: self.attachmentQueue,
         resolve: resolve,
         reject: reject
       ) { [weak self] in
         self?.pickerController = nil
-        self?.pickerDelegate = nil
+        if let d = weakDelegate, self?.pickerDelegate === d {
+          self?.pickerDelegate = nil
+        }
       }
+      weakDelegate = delegate
       self.pickerDelegate = delegate
       if mode == "media" {
         var config = PHPickerConfiguration()
@@ -1119,6 +1124,8 @@ private final class AttachmentPickerDelegate: NSObject, PHPickerViewControllerDe
   private let resolve: RCTPromiseResolveBlock
   private let reject: RCTPromiseRejectBlock
   private let finished: () -> Void
+  private let lock = NSLock()
+  private var cancelled = false
   private var settled = false
 
   init(
@@ -1133,7 +1140,16 @@ private final class AttachmentPickerDelegate: NSObject, PHPickerViewControllerDe
     self.finished = finished
   }
 
+  private func isCancelled() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return cancelled
+  }
+
   func cancelIfPending() {
+    lock.lock()
+    cancelled = true
+    lock.unlock()
     finishWithNil()
   }
 
@@ -1180,27 +1196,48 @@ private final class AttachmentPickerDelegate: NSObject, PHPickerViewControllerDe
   }
 
   private func stageFile(from sourceURL: URL, suggestedName: String?, fallbackType: UTType?) {
+    if isCancelled() {
+      finishWithNil()
+      return
+    }
     let dir = ConcordCryptoModule.pickedDirectory()
+    var destURL: URL?
     do {
-      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      try FileManager.default.createDirectory(
+        at: dir,
+        withIntermediateDirectories: true,
+        attributes: [.protectionKey: FileProtectionType.complete])
       let ext = Self.sanitizedExtension(from: sourceURL)
-      let destURL = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
+      let targetURL = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
       let accessed = sourceURL.startAccessingSecurityScopedResource()
       defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
-      try FileManager.default.copyItem(at: sourceURL, to: destURL)
-      try? FileManager.default.setAttributes(
-        [.protectionKey: FileProtectionType.complete], ofItemAtPath: destURL.path)
-      let attrs = try FileManager.default.attributesOfItem(atPath: destURL.path)
+      let vals = try sourceURL.resourceValues(forKeys: [.isRegularFileKey])
+      guard vals.isRegularFile == true else {
+        throw ConcordCryptoError.invalidInput
+      }
+      try FileManager.default.copyItem(at: sourceURL, to: targetURL)
+      destURL = targetURL
+      try FileManager.default.setAttributes(
+        [.protectionKey: FileProtectionType.complete], ofItemAtPath: targetURL.path)
+      if isCancelled() {
+        try? FileManager.default.removeItem(at: targetURL)
+        finishWithNil()
+        return
+      }
+      let attrs = try FileManager.default.attributesOfItem(atPath: targetURL.path)
       let size = (attrs[.size] as? NSNumber)?.doubleValue ?? 0
       let name = (suggestedName?.isEmpty == false ? suggestedName! : sourceURL.lastPathComponent)
       let mime = Self.mimeType(for: sourceURL, fallbackType: fallbackType)
       finishWithResult([
-        "uri": destURL.absoluteString,
+        "uri": targetURL.absoluteString,
         "name": name.isEmpty ? "attachment.\(ext)" : name,
         "mimeType": mime,
         "size": size,
       ])
     } catch {
+      if let targetURL = destURL {
+        try? FileManager.default.removeItem(at: targetURL)
+      }
       finishWithError("E_CONCORD_CRYPTO_INVALIDINPUT")
     }
   }

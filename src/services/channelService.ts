@@ -130,9 +130,7 @@ export async function sendChannelTextMessage(
   text: string,
   options?: { replyToId?: string; gifSlug?: string; attachmentIds?: string[] },
 ): Promise<string> {
-  const hasAttachments = Boolean(
-    options?.attachmentIds && options.attachmentIds.length > 0,
-  );
+  const hasAttachments = Boolean(options?.attachmentIds?.length);
   const bodyText = hasAttachments && !text.trim() ? ' ' : text;
   const plaintext = options?.gifSlug
     ? wrapGifEnvelope(bodyText, options.gifSlug)

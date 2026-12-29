@@ -1,7 +1,6 @@
 package com.concordvoice.crypto
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -72,77 +71,84 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
 
   private var saving: Pair<File, Promise>? = null
   private var picking: Promise? = null
-
-  init {
-    attachmentExecutor.execute { attachments.clear() }
-    context.addActivityEventListener(
-      object : BaseActivityEventListener() {
-        override fun onActivityResult(
-          activity: Activity,
-          requestCode: Int,
-          resultCode: Int,
-          data: Intent?,
-        ) {
-          if (requestCode == PICK_REQUEST) {
-            val promise = picking ?: return
-            picking = null
-            val target = data?.data
-            if (resultCode != Activity.RESULT_OK || target == null) return promise.resolve(null)
-            val authority = target.authority
-            if (target.scheme != "content" || authority == null || authority.equals("${context.packageName}.concordattachments", ignoreCase = true)) {
-              return promise.reject("E_CONCORD_CRYPTO_INVALIDINPUT", "Crypto operation failed")
-            }
-            run(promise, attachmentExecutor) {
-              var displayName = ""
-              var sizeBytes = 0L
-              context.contentResolver.query(
-                target,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null,
-                null,
-                null,
-              )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                  val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                  if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                    displayName = cursor.getString(nameIdx) ?: ""
-                  }
-                  val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                  if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                    sizeBytes = cursor.getLong(sizeIdx).coerceAtLeast(0L)
-                  }
-                }
-              }
-              val mimeType = context.contentResolver.getType(target) ?: "application/octet-stream"
-              Arguments.createMap().apply {
-                putString("uri", target.toString())
-                putString("name", if (displayName.isNotBlank()) displayName else "attachment")
-                putString("mimeType", mimeType)
-                putDouble("size", sizeBytes.toDouble())
-              }
-            }
-            return
-          }
-          if (requestCode != SAVE_REQUEST) return
-          val (file, promise) = saving ?: return
-          saving = null
+  private val activityListener =
+    object : BaseActivityEventListener() {
+      override fun onActivityResult(
+        activity: Activity,
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+      ) {
+        if (requestCode == PICK_REQUEST) {
+          val promise = picking ?: return
+          picking = null
           val target = data?.data
-          if (resultCode != Activity.RESULT_OK || target == null) return promise.resolve(false)
-          if (!DocumentsContract.isDocumentUri(context, target)) {
+          if (resultCode != Activity.RESULT_OK || target == null) return promise.resolve(null)
+          val cleanAuthority = target.authority?.substringAfterLast('@')
+          if (target.scheme != "content" || cleanAuthority.isNullOrEmpty() || cleanAuthority.equals("${context.packageName}.concordattachments", ignoreCase = true)) {
             return promise.reject("E_CONCORD_CRYPTO_INVALIDINPUT", "Crypto operation failed")
           }
           run(promise, attachmentExecutor) {
-            val output = context.contentResolver.openOutputStream(target) ?: fail(Failure.NOTFOUND)
-            output.use { out -> file.inputStream().use { it.copyTo(out) } }
-            true
+            var displayName = ""
+            var sizeBytes = 0L
+            context.contentResolver.query(
+              target,
+              arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+              null,
+              null,
+              null,
+            )?.use { cursor ->
+              if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                  displayName = cursor.getString(nameIdx) ?: ""
+                }
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                  sizeBytes = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                }
+              }
+            }
+            val safeName =
+              displayName
+                .replace(Regex("[/\\\\\\u0000-\\u001F\\u007F\\u202A-\\u202E\\u2066-\\u2069]"), "")
+                .trim()
+                .take(120)
+            val mimeType = context.contentResolver.getType(target) ?: "application/octet-stream"
+            Arguments.createMap().apply {
+              putString("uri", target.toString())
+              putString("name", if (safeName.isNotEmpty()) safeName else "attachment")
+              putString("mimeType", mimeType)
+              putDouble("size", sizeBytes.toDouble())
+            }
           }
+          return
         }
-      })
+        if (requestCode != SAVE_REQUEST) return
+        val (file, promise) = saving ?: return
+        saving = null
+        val target = data?.data
+        if (resultCode != Activity.RESULT_OK || target == null) return promise.resolve(false)
+        if (!DocumentsContract.isDocumentUri(context, target)) {
+          return promise.reject("E_CONCORD_CRYPTO_INVALIDINPUT", "Crypto operation failed")
+        }
+        run(promise, attachmentExecutor) {
+          val output = context.contentResolver.openOutputStream(target) ?: fail(Failure.NOTFOUND)
+          output.use { out -> file.inputStream().use { it.copyTo(out) } }
+          true
+        }
+      }
+    }
+
+  init {
+    attachmentExecutor.execute { attachments.clear() }
+    context.addActivityEventListener(activityListener)
   }
 
   override fun getName() = "ConcordCryptoModule"
 
   override fun invalidate() {
+    context.removeActivityEventListener(activityListener)
     UiThreadUtil.runOnUiThread {
       saving?.second?.resolve(false)
       saving = null
@@ -1143,11 +1149,15 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
       pick.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
     }
     activity.runOnUiThread {
+      if (activity.isFinishing || activity.isDestroyed) {
+        promise.reject("E_CONCORD_CRYPTO_INTERACTIONNOTALLOWED", "Crypto operation failed")
+        return@runOnUiThread
+      }
       if (picking != null) return@runOnUiThread promise.resolve(null)
       picking = promise
       try {
         activity.startActivityForResult(pick, PICK_REQUEST)
-      } catch (_: ActivityNotFoundException) {
+      } catch (_: Exception) {
         picking = null
         promise.reject("E_CONCORD_CRYPTO_INTERACTIONNOTALLOWED", "Crypto operation failed")
       }

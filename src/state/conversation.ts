@@ -889,9 +889,7 @@ export class Conversation {
     const socket = this.socket;
     if (!socket) throw new Error('Not connected');
     const version = await this.currentEpoch();
-    const hasAttachments = Boolean(
-      options?.attachmentIds && options.attachmentIds.length > 0,
-    );
+    const hasAttachments = Boolean(options?.attachmentIds?.length);
     const bodyText = hasAttachments && !text.trim() ? ' ' : text;
     const plaintext = options?.gifSlug
       ? wrapGifEnvelope(bodyText, options.gifSlug)
