@@ -53,6 +53,7 @@ import { describeDeleteRefusal } from '../utils/deleteRefusal';
 import { Avatar } from './components/Avatar';
 import { EmojiPickerSheet } from './components/EmojiPickerSheet';
 import { GifPickerSheet } from './components/GifPickerSheet';
+import { Icon } from './components/Icon';
 import { MessageActionSheet } from './components/MessageActionSheet';
 import { MessageMarkdown } from './components/MessageMarkdown';
 import { PinnedMessagesModal } from './components/PinnedMessagesModal';
@@ -183,7 +184,7 @@ function ChatComposerBar({
         onPress={onAttach}
         style={styles.toolBtn}
       >
-        <Text style={styles.toolIcon}>📎</Text>
+        <Icon name="paperclip" size={19} color={theme.textSecondary} />
       </Pressable>
       <Pressable
         accessibilityRole="button"
@@ -191,7 +192,7 @@ function ChatComposerBar({
         onPress={onOpenEmoji}
         style={styles.toolBtn}
       >
-        <Text style={styles.toolIcon}>😊</Text>
+        <Icon name="smile" size={19} color={theme.textSecondary} />
       </Pressable>
       <Pressable
         accessibilityRole="button"
@@ -200,7 +201,7 @@ function ChatComposerBar({
         onPress={onOpenGif}
         style={styles.toolBtn}
       >
-        <Text style={[styles.gifBtnText, { color: theme.accent }]}>GIFs</Text>
+        <Icon name="image-play" size={19} color={theme.accent} />
       </Pressable>
       <TextInput
         accessibilityLabel="Message"
@@ -419,7 +420,7 @@ function gifPrompt(auto: boolean | null, still: boolean): string | null {
 }
 
 /** A GIF message, through Concord's proxy. */
-function GifView({
+export function GifView({
   api,
   slug,
   visible,
@@ -591,7 +592,7 @@ function openError(error: unknown): string {
  * a card that downloads only when tapped, then opens in the iOS previewer. A long press on any
  * of them is the only way to share or save it.
  */
-function AttachmentView({
+export function AttachmentView({
   attachment,
   openFile,
   visible,
@@ -1042,7 +1043,7 @@ function holdFile(uri: string): () => void {
   };
 }
 
-function openCached(
+export function openCached(
   api: ConcordApi,
   chat: string,
   conversation: Pick<Conversation, 'openAttachment'>,
@@ -1098,7 +1099,7 @@ function openCached(
 }
 
 /** The phone's reduce-motion setting, live. */
-function useReduceMotion(): boolean {
+export function useReduceMotion(): boolean {
   const [still, setStill] = useState(false);
   useEffect(() => {
     let live = true;
@@ -1667,9 +1668,12 @@ export function Chat({
         >
           {item.replyToId ? renderReplyPreview(item.replyToId) : null}
           {item.pinnedAt ? (
-            <Text style={[styles.pinnedBadge, { color: theme.accent }]}>
-              📌 Pinned
-            </Text>
+            <View style={styles.pinnedBadgeRow}>
+              <Icon name="pin" size={12} color={theme.accent} />
+              <Text style={[styles.pinnedBadge, { color: theme.accent }]}>
+                Pinned
+              </Text>
+            </View>
           ) : null}
           {grouped ? null : renderMessageMeta(item, isMine, displayName)}
           {renderMessageText(item)}
@@ -1774,8 +1778,15 @@ export function Chat({
       ]}
     >
       <View style={[styles.bar, { borderBottomColor: theme.border }]}>
-        <Pressable accessibilityRole="button" onPress={onBack} hitSlop={12}>
-          <Text style={[styles.back, { color: theme.accent }]}>‹ Back</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          onPress={onBack}
+          hitSlop={12}
+          style={styles.backBtnRow}
+        >
+          <Icon name="chevron-left" size={20} color={theme.accent} />
+          <Text style={[styles.back, { color: theme.accent }]}>Back</Text>
         </Pressable>
         <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
           {dm.title}
@@ -1787,7 +1798,7 @@ export function Chat({
           hitSlop={10}
           style={styles.headerAction}
         >
-          <Text style={[styles.back, { color: theme.accent }]}>📌</Text>
+          <Icon name="pin" size={18} color={theme.accent} />
         </Pressable>
         {groupConversation?.isGroup && onOpenGroupInfo ? (
           <Pressable
@@ -2026,13 +2037,20 @@ const styles = StyleSheet.create({
   send: { paddingHorizontal: 14, paddingVertical: 10 },
   sendText: { color: colors.accent, fontSize: 16, fontWeight: '700' },
   headerAction: { marginRight: 10 },
+  backBtnRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   replyQuote: {
     borderLeftWidth: 2,
     paddingLeft: 8,
     marginBottom: 4,
   },
   replyQuoteText: { fontSize: 12 },
-  pinnedBadge: { fontSize: 11, fontWeight: '600', marginBottom: 2 },
+  pinnedBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginBottom: 2,
+  },
+  pinnedBadge: { fontSize: 11, fontWeight: '600' },
   typingBar: {
     paddingHorizontal: 14,
     paddingVertical: 4,

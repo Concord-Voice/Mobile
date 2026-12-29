@@ -1,14 +1,16 @@
 /**
- * Identity avatar using Desktop `schemeColors.ts` palettes and optional presence dot.
+ * Identity avatar using Desktop `schemeColors.ts` palettes, authenticated
+ * identity media loading, fallback-on-error, and optional presence dot.
  */
+import { useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import type { PresenceStatus } from '../../types/auth';
 import {
   identityInitialStyle,
   resolveUserColors,
 } from '../../utils/schemeColors';
-import { sanitizeProfileImageUrl } from '../../stores/profileStore';
 import { bodyFontStyle, useTheme } from '../theme';
+import { useIdentityImageSource } from './useIdentityImageSource';
 
 const PRESENCE_FALLBACK: Record<PresenceStatus, string> = {
   online: '#43b581',
@@ -42,7 +44,10 @@ export function Avatar({
   const initial = (name.trim().charAt(0) || '?').toUpperCase();
   const resolved = resolveUserColors(colorScheme);
   const swatch = identityInitialStyle(resolved);
-  const safeImage = sanitizeProfileImageUrl(imageUrl, serverBase);
+  const imageSource = useIdentityImageSource(imageUrl, serverBase);
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+  const activeSource =
+    imageSource && imageSource.uri !== failedUri ? imageSource : undefined;
   const borderRadius = square ? Math.round(size * 0.32) : size / 2;
   const dotSize = Math.max(10, Math.round(size * 0.3));
   let dotColor: string | undefined;
@@ -67,10 +72,11 @@ export function Avatar({
           },
         ]}
       >
-        {safeImage ? (
+        {activeSource ? (
           <Image
             accessibilityLabel={`${name} avatar`}
-            source={{ uri: safeImage }}
+            source={activeSource}
+            onError={() => setFailedUri(activeSource.uri)}
             style={{ width: size, height: size, borderRadius }}
           />
         ) : (

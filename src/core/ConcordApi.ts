@@ -1383,6 +1383,9 @@ export class ConcordApi {
       await this.refresh();
   }
 
+  private static readonly PROTECTED_IDENTITY_MEDIA_PATH =
+    /^\/api\/v1\/media\/(?:avatars|banners|server-icons|server-banners|dm-icons)\/[0-9a-fA-F-]{36}$/;
+
   /**
    * An image source for a Concord media URL, with the session headers it needs. Only
    * this server's media proxy gets the credentials.
@@ -1392,6 +1395,32 @@ export class ConcordApi {
   ): Promise<{ uri: string; headers: Record<string, string> }> {
     if (!uri.startsWith(`${this.base}/klipy/media?`))
       throw new Error('Not a Concord media URL');
+    await this.fresh();
+    return { uri, headers: await this.headers() };
+  }
+
+  /** True when `uri` targets one of this server's authenticated identity media routes. */
+  isProtectedIdentityMediaUrl(uri: string): boolean {
+    if (!uri.startsWith(`${this.origin}/`)) {
+      return false;
+    }
+    const rest = uri.slice(this.origin.length);
+    if (rest.includes('?') || rest.includes('#')) {
+      return false;
+    }
+    return ConcordApi.PROTECTED_IDENTITY_MEDIA_PATH.test(rest);
+  }
+
+  /**
+   * Returns an `<Image source>` for identity media, attaching session headers
+   * ONLY for this server's protected `/api/v1/media/*` routes.
+   */
+  async identityMediaSource(
+    uri: string,
+  ): Promise<{ uri: string; headers?: Record<string, string> }> {
+    if (!this.isProtectedIdentityMediaUrl(uri)) {
+      return { uri };
+    }
     await this.fresh();
     return { uri, headers: await this.headers() };
   }

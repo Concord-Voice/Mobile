@@ -563,7 +563,7 @@ describe('#199 PR 2 — Action, Pins, Emoji, and GIF UI sheets', () => {
 
     expect(allText(tree)).toContain('Alice is typing…');
     expect(allText(tree)).toContain('Alice: Original');
-    expect(allText(tree)).toContain('📌 Pinned');
+    expect(allText(tree)).toContain('Pinned');
 
     await pressByLabel(tree, 'Open emoji picker');
     expect(allText(tree)).toContain('Emoji');

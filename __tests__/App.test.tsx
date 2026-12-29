@@ -237,7 +237,7 @@ test('opens a conversation from the list and comes back', async () => {
   expect(api.wsTicket).toHaveBeenCalled();
   expect(text(tree)).toContain('Back');
   expect(text(tree)).toContain('Could not reach the server');
-  await press('‹ Back');
+  await press('Back');
   expect(text(tree)).toContain('Messages');
 });
 

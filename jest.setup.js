@@ -4,3 +4,21 @@ jest.mock(
   'react-native-safe-area-context',
   () => require('react-native-safe-area-context/jest/mock').default,
 );
+
+// Lightweight react-native-svg mock so Lucide vector icons render cleanly under Jest.
+jest.mock('react-native-svg', () => {
+  const React = require('react');
+  const host = name => props => React.createElement(name, props, props.children);
+  return {
+    __esModule: true,
+    default: host('Svg'),
+    Svg: host('Svg'),
+    Path: host('Path'),
+    Circle: host('Circle'),
+    Line: host('Line'),
+    Polyline: host('Polyline'),
+    Polygon: host('Polygon'),
+    Rect: host('Rect'),
+    G: host('G'),
+  };
+});

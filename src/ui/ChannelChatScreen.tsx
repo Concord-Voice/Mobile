@@ -3,7 +3,7 @@
  * subscription, cursor pagination, RBAC SEND_MESSAGES gating, and reusable
  * PR 2 messaging sheets (all auto-closing on App Lock).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -16,13 +16,14 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { copyToClipboard } from '../ConcordCrypto';
-import type { ConcordApi } from '../core/ConcordApi';
+import type { Attachment, ConcordApi } from '../core/ConcordApi';
 import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import {
   deleteChannelTextMessage,
   editChannelTextMessage,
   hydrateChannelMessages,
   loadChannelPins,
+  openChannelAttachment,
   sendChannelTextMessage,
 } from '../services/channelService';
 import type { ChatLine } from '../state/conversation';
@@ -36,10 +37,17 @@ import type { ServerWithRole } from '../types/server';
 import { describeDeleteRefusal } from '../utils/deleteRefusal';
 import type { MentionResolveContext } from '../utils/mentions';
 import { SEND_MESSAGES } from '../utils/permissions';
+import {
+  AttachmentView,
+  GifView,
+  openCached,
+  useReduceMotion,
+} from './Chat';
 import { Avatar } from './components/Avatar';
 import { EmojiPickerSheet } from './components/EmojiPickerSheet';
 import { EmptyState } from './components/EmptyState';
 import { GifPickerSheet } from './components/GifPickerSheet';
+import { Icon } from './components/Icon';
 import { MessageActionSheet } from './components/MessageActionSheet';
 import { MessageMarkdown } from './components/MessageMarkdown';
 import { PinnedMessagesModal } from './components/PinnedMessagesModal';
@@ -59,9 +67,18 @@ export interface ChannelChatScreenProps {
   api: ConcordApi | null;
   ws: MobileWebSocketClient | null;
   onBack: () => void;
+  onOpenDrawer?: () => void;
 }
 
 function toChatLine(msg: MessageWithStatus): ChatLine {
+  const mappedAttachments: Attachment[] | undefined = msg.attachments?.length
+    ? msg.attachments.map(a => ({
+        id: a.id,
+        fileType: a.file_type,
+        mimeType: a.mime_type,
+        fileSize: a.file_size,
+      }))
+    : undefined;
   return {
     id: msg.id,
     userId: msg.user_id,
@@ -73,6 +90,7 @@ function toChatLine(msg: MessageWithStatus): ChatLine {
     pinnedAt: msg.pinned_at,
     embedsSuppressed: msg.embeds_suppressed,
     gifSlug: msg.gif_slug,
+    ...(mappedAttachments ? { attachments: mappedAttachments } : {}),
     unreadable: msg.decryptFailed,
   };
 }
@@ -106,6 +124,7 @@ function ChannelHeader({
   topInset,
   theme,
   onBack,
+  onOpenDrawer,
   onOpenPins,
 }: Readonly<{
   channelName: string;
@@ -113,6 +132,7 @@ function ChannelHeader({
   topInset: number;
   theme: ReturnType<typeof useTheme>;
   onBack: () => void;
+  onOpenDrawer?: () => void;
   onOpenPins: () => void;
 }>) {
   return (
@@ -128,8 +148,18 @@ function ChannelHeader({
         style={styles.backBtn}
         onPress={onBack}
       >
-        <Text style={[bodyFontStyle(20), { color: theme.accent }]}>‹</Text>
+        <Icon name="chevron-left" size={22} color={theme.accent} />
       </Pressable>
+      {onOpenDrawer ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open server drawer"
+          style={styles.pinHeaderBtn}
+          onPress={onOpenDrawer}
+        >
+          <Icon name="menu" size={20} color={theme.textSecondary} />
+        </Pressable>
+      ) : null}
       <View style={styles.headerMeta}>
         <Text numberOfLines={1} style={[displayFontStyle(18), { color: theme.text }]}>
           # {channelName}
@@ -144,7 +174,7 @@ function ChannelHeader({
         onPress={onOpenPins}
         style={styles.pinHeaderBtn}
       >
-        <Text style={bodyFontStyle(16)}>📌</Text>
+        <Icon name="pin" size={18} color={theme.accent} />
       </Pressable>
     </View>
   );
@@ -156,6 +186,13 @@ function ChannelMessageBubble({
   isMine,
   theme,
   mentionContext,
+  senderMember,
+  api,
+  visible,
+  autoGifs,
+  still,
+  attachmentCacheGen,
+  openFile,
   onLongPress,
 }: Readonly<{
   item: ChatLine;
@@ -163,6 +200,13 @@ function ChannelMessageBubble({
   isMine: boolean;
   theme: ReturnType<typeof useTheme>;
   mentionContext: MentionResolveContext;
+  senderMember?: ServerMember;
+  api: ConcordApi | null;
+  visible: boolean;
+  autoGifs: boolean | null;
+  still: boolean;
+  attachmentCacheGen: number;
+  openFile: (a: Attachment, limit: number) => Promise<string>;
   onLongPress: (line: ChatLine) => void;
 }>) {
   return (
@@ -174,31 +218,36 @@ function ChannelMessageBubble({
     >
       <Pressable onLongPress={() => onLongPress(item)}>
         {item.pinnedAt ? (
-          <Text style={[styles.pinnedBadge, { color: theme.accent }]}>
-            📌 Pinned
-          </Text>
+          <View style={styles.pinnedBadgeRow}>
+            <Icon name="pin" size={12} color={theme.accent} />
+            <Text style={[styles.pinnedBadge, { color: theme.accent }]}>
+              Pinned
+            </Text>
+          </View>
         ) : null}
         {repliedLine ? (
           <View style={[styles.replyPreview, { borderLeftColor: theme.accent }]}>
+            <Icon name="reply" size={12} color={theme.textMuted} />
             <Text
               numberOfLines={1}
-              style={[bodyFontStyle(12), { color: theme.textMuted }]}
+              style={[bodyFontStyle(12), styles.flex, { color: theme.textMuted }]}
             >
-              ↩ {repliedLine.sender || 'Member'}: {repliedLine.text || 'Attachment'}
+              {repliedLine.sender || 'Member'}: {repliedLine.text || 'Attachment'}
             </Text>
           </View>
         ) : null}
         <View style={styles.metaRow}>
-          <Avatar name={item.sender || 'Member'} size={22} />
+          <Avatar
+            name={senderMember?.displayName ?? item.sender ?? 'Member'}
+            imageUrl={senderMember?.avatarUrl}
+            colorScheme={senderMember?.colorScheme}
+            serverBase={api?.apiOrigin}
+            size={22}
+          />
           <Text style={[bodyFontStyle(13, true), { color: theme.accent }]}>
             {item.sender || 'Member'}
           </Text>
         </View>
-        {item.gifSlug ? (
-          <Text style={[bodyFontStyle(12.5, true), { color: theme.accent }]}>
-            [GIF: {item.gifSlug}]
-          </Text>
-        ) : null}
         {item.unreadable ? (
           <Text style={[bodyFontStyle(14), { color: theme.textMuted }]}>
             {item.text}
@@ -217,6 +266,25 @@ function ChannelMessageBubble({
           </Text>
         ) : null}
       </Pressable>
+      {item.gifSlug && api ? (
+        <GifView
+          api={api}
+          slug={item.gifSlug}
+          visible={visible}
+          auto={autoGifs}
+          still={still}
+        />
+      ) : null}
+      {item.attachments?.map(a => (
+        <AttachmentView
+          key={`${a.id}:${attachmentCacheGen}`}
+          attachment={a}
+          openFile={openFile}
+          visible={visible}
+          auto={autoGifs}
+          still={still}
+        />
+      ))}
     </View>
   );
 }
@@ -322,7 +390,7 @@ function ChannelComposer({
         onPress={onAttach}
         style={styles.toolBtn}
       >
-        <Text style={styles.toolIcon}>📎</Text>
+        <Icon name="paperclip" size={19} color={theme.textSecondary} />
       </Pressable>
       <Pressable
         accessibilityRole="button"
@@ -330,7 +398,7 @@ function ChannelComposer({
         onPress={onOpenEmoji}
         style={styles.toolBtn}
       >
-        <Text style={styles.toolIcon}>😊</Text>
+        <Icon name="smile" size={19} color={theme.textSecondary} />
       </Pressable>
       <Pressable
         accessibilityRole="button"
@@ -339,7 +407,7 @@ function ChannelComposer({
         onPress={onOpenGif}
         style={styles.toolBtn}
       >
-        <Text style={[styles.gifBtnText, { color: theme.accent }]}>GIFs</Text>
+        <Icon name="image-play" size={19} color={theme.accent} />
       </Pressable>
       <TextInput
         accessibilityLabel="Channel message"
@@ -374,6 +442,7 @@ export function ChannelChatScreen({
   api,
   ws,
   onBack,
+  onOpenDrawer,
 }: Readonly<ChannelChatScreenProps>) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -726,6 +795,68 @@ export function ChannelChatScreen({
     },
   });
 
+  const [autoGifs, setAutoGifs] = useState<boolean | null>(null);
+  const [seen, markSeen] = useReducer(
+    (prev: ReadonlySet<string>, ids: string[]) =>
+      ids.every(id => prev.has(id)) ? prev : new Set([...prev, ...ids]),
+    new Set<string>(),
+  );
+  const onViewable = useRef(
+    (info: { viewableItems: Array<{ key: string }> }) =>
+      markSeen(info.viewableItems.map(v => v.key)),
+  ).current;
+  const still = useReduceMotion();
+  const attachmentCacheGen = useSecurityStore(s => s.attachmentCacheGen);
+  const hasGifs = useMemo(
+    () =>
+      lines.some(
+        l => l.gifSlug || l.attachments?.some(a => a.fileType === 'animated'),
+      ),
+    [lines],
+  );
+  const membersById = useMemo(
+    () => new Map(members.map(m => [m.userId, m])),
+    [members],
+  );
+  const listState = useMemo(
+    () => ({ seen, autoGifs, still, attachmentCacheGen, membersById }),
+    [seen, autoGifs, still, attachmentCacheGen, membersById],
+  );
+  const openFile = useCallback(
+    (a: Attachment, limit: number) =>
+      api
+        ? openCached(
+            api,
+            channel.id,
+            {
+              openAttachment: (att, max) =>
+                openChannelAttachment(api, channel.id, att, max),
+            },
+            a,
+            limit,
+          )
+        : Promise.reject(new Error('Not signed in')),
+    [api, channel.id],
+  );
+
+  useEffect(() => {
+    if (!api || !hasGifs || typeof api.loadGifsAutomatically !== 'function') {
+      return;
+    }
+    let live = true;
+    api.loadGifsAutomatically().then(
+      on => {
+        if (live) setAutoGifs(on);
+      },
+      () => {
+        if (live) setAutoGifs(false);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, hasGifs]);
+
   const modeLabel = formatChannelModeLabel(editTarget, replyTarget);
 
   const renderFooter = () => {
@@ -770,7 +901,9 @@ export function ChannelChatScreen({
         inverted
         data={reversedLines}
         keyExtractor={item => item.id}
+        extraData={listState}
         contentContainerStyle={styles.list}
+        onViewableItemsChanged={onViewable}
         onEndReached={handleLoadOlder}
         onEndReachedThreshold={0.2}
         ListFooterComponent={renderFooter}
@@ -783,6 +916,13 @@ export function ChannelChatScreen({
             isMine={item.userId === myUserId}
             theme={theme}
             mentionContext={mentionContext}
+            senderMember={membersById.get(item.userId)}
+            api={api}
+            visible={seen.has(item.id)}
+            autoGifs={autoGifs}
+            still={still}
+            attachmentCacheGen={attachmentCacheGen}
+            openFile={openFile}
             onLongPress={setActionTarget}
           />
         )}
@@ -801,6 +941,7 @@ export function ChannelChatScreen({
         topInset={insets.top}
         theme={theme}
         onBack={onBack}
+        onOpenDrawer={onOpenDrawer}
         onOpenPins={() => setPinsOpen(true)}
       />
 
@@ -931,11 +1072,20 @@ const styles = StyleSheet.create({
   },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 },
   replyPreview: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
     borderLeftWidth: 2,
     paddingLeft: 6,
     marginBottom: 4,
   },
-  pinnedBadge: { fontSize: 11, fontWeight: '600', marginBottom: 2 },
+  pinnedBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginBottom: 2,
+  },
+  pinnedBadge: { fontSize: 11, fontWeight: '600' },
   editedTag: { fontSize: 11, marginTop: 2 },
   footerBtn: { alignSelf: 'center', paddingVertical: 10 },
   footerText: { fontSize: 13, fontWeight: '600', textAlign: 'center', paddingVertical: 6 },

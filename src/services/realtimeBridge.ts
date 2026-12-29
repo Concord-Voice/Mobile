@@ -218,6 +218,16 @@ async function handleChannelMessage(
     // Keep safe decryptFailed placeholder.
   }
   if (!isActive()) return;
+  const mappedAttachments = d.attachments?.length
+    ? d.attachments.map(a => ({
+        id: a.id,
+        file_type: a.file_type,
+        mime_type: a.mime_type,
+        file_size: a.file_size,
+        width: a.width,
+        height: a.height,
+      }))
+    : undefined;
   useChatStore.getState().addMessage(d.channel_id, {
     id: d.id,
     channel_id: d.channel_id,
@@ -229,6 +239,7 @@ async function handleChannelMessage(
     updated_at: d.updated_at,
     ...(d.reply_to_id ? { reply_to_id: d.reply_to_id } : {}),
     ...(gifSlug ? { gif_slug: gifSlug } : {}),
+    ...(mappedAttachments ? { attachments: mappedAttachments } : {}),
     ...(d.embeds_suppressed ? { embeds_suppressed: true } : {}),
     ...(decryptFailed ? { decryptFailed: true } : {}),
   });
