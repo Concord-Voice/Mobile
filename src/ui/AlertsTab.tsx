@@ -22,6 +22,7 @@ import { type FriendRequest, useFriendStore } from '../stores/friendStore';
 import { Avatar } from './components/Avatar';
 import { EmptyState } from './components/EmptyState';
 import { SkeletonList } from './components/SkeletonList';
+import { resolveConversationTitle } from './MessagesTab';
 import { bodyFontStyle, radii, spacing, useTheme } from './theme';
 
 const FILTERS = ['All', 'Mentions', 'Unread'] as const;
@@ -138,6 +139,8 @@ function UnreadDmRow({
 export function AlertsTab() {
   const theme = useTheme();
   const api = useSession(s => s.api);
+  const stage = useSession(s => s.stage);
+  const selfId = stage.kind === 'signed_in' ? stage.userId : null;
   const incomingRequests = useFriendStore(s => s.incomingRequests);
   const conversations = useDMStore(s => s.conversations);
   const [filter, setFilter] = useState<AlertFilter>('All');
@@ -212,7 +215,7 @@ export function AlertsTab() {
     .map(c => ({
       kind: 'unread_dm' as const,
       id: `dm:${c.id}`,
-      title: c.name ?? (c.isPersonal ? 'Notes to Self' : 'Direct Message'),
+      title: resolveConversationTitle(c, selfId),
       count: c.unreadCount,
     }));
 
@@ -328,10 +331,24 @@ export function AlertsTab() {
         <View style={styles.inlineError}>
           <Text
             accessibilityRole="alert"
-            style={[bodyFontStyle(13), { color: theme.danger }]}
+            style={[
+              bodyFontStyle(13),
+              styles.inlineErrorText,
+              { color: theme.danger },
+            ]}
           >
             {error}
           </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Retry loading alerts"
+            style={[styles.inlineRetryBtn, { borderColor: theme.border }]}
+            onPress={loadAlerts}
+          >
+            <Text style={[bodyFontStyle(12, true), { color: theme.text }]}>
+              Retry
+            </Text>
+          </Pressable>
         </View>
       ) : null}
       {renderContent()}
@@ -390,7 +407,20 @@ const styles = StyleSheet.create({
     borderRadius: radii.md,
   },
   inlineError: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
     paddingHorizontal: 16,
     paddingBottom: 6,
+  },
+  inlineErrorText: {
+    flex: 1,
+  },
+  inlineRetryBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radii.sm,
+    borderWidth: 1,
   },
 });

@@ -112,10 +112,19 @@ function parseSafeHttpsUrl(raw: string): { url: string; hostname: string } | nul
 }
 
 function trimUrlTrailingPunctuation(raw: string): { url: string; tail: string } {
+  let openParens = 0;
+  let closeParens = 0;
+  for (const ch of raw) {
+    if (ch === '(') openParens += 1;
+    else if (ch === ')') closeParens += 1;
+  }
   let end = raw.length;
   while (end > 0) {
     const ch = raw[end - 1];
-    if (ch === '.' || ch === ',' || ch === '!' || ch === '?' || ch === ';' || ch === ')') {
+    if (ch === '.' || ch === ',' || ch === '!' || ch === '?' || ch === ';') {
+      end -= 1;
+    } else if (ch === ')' && closeParens > openParens) {
+      closeParens -= 1;
       end -= 1;
     } else {
       break;
@@ -124,42 +133,83 @@ function trimUrlTrailingPunctuation(raw: string): { url: string; tail: string } 
   return { url: raw.slice(0, end), tail: raw.slice(end) };
 }
 
-function tryDelimited(
-  input: string,
-  pos: number,
-  marker: string,
-  kind: 'code' | 'bold' | 'italic' | 'strike',
-): { token: InlineToken; next: number } | null {
-  if (!input.startsWith(marker, pos)) {
-    return null;
-  }
-  const close = input.indexOf(marker, pos + marker.length);
-  if (close === -1 || close === pos + marker.length) {
-    return null;
-  }
-  const value = input.slice(pos + marker.length, close);
-  if (kind === 'italic' && value.includes('\n')) {
-    return null;
-  }
-  return { token: { kind, value, start: pos }, next: close + marker.length };
-}
+type DelimKind = 'code' | 'bold' | 'italic' | 'strike';
 
-const INLINE_DELIMITERS: ReadonlyArray<{
-  marker: string;
-  kind: 'code' | 'bold' | 'italic' | 'strike';
-}> = [
+const INLINE_DELIMITERS: ReadonlyArray<{ marker: string; kind: DelimKind }> = [
   { marker: '`', kind: 'code' },
   { marker: '**', kind: 'bold' },
   { marker: '~~', kind: 'strike' },
   { marker: '*', kind: 'italic' },
 ];
 
+type DelimIndex = Record<DelimKind, number[]> & { newlines: number[] };
+
+/** Single O(n) pass to collect delimiter and newline offsets so matching never rescans suffixes. */
+function buildDelimiterIndex(input: string): DelimIndex {
+  const idx: DelimIndex = {
+    code: [],
+    bold: [],
+    italic: [],
+    strike: [],
+    newlines: [],
+  };
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === '`') idx.code.push(i);
+    else if (ch === '\n') idx.newlines.push(i);
+    else if (ch === '*') {
+      idx.italic.push(i);
+      if (input[i + 1] === '*') idx.bold.push(i);
+    } else if (ch === '~' && input[i + 1] === '~') {
+      idx.strike.push(i);
+    }
+  }
+  return idx;
+}
+
+function findFirstAtLeast(sorted: readonly number[], minPos: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (sorted[mid] < minPos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < sorted.length ? sorted[lo] : -1;
+}
+
+function tryDelimitedIndexed(
+  input: string,
+  pos: number,
+  marker: string,
+  kind: DelimKind,
+  index: DelimIndex,
+): { token: InlineToken; next: number } | null {
+  if (!input.startsWith(marker, pos)) {
+    return null;
+  }
+  const minClose = pos + marker.length;
+  const close = findFirstAtLeast(index[kind], minClose);
+  if (close === -1 || close === minClose) {
+    return null;
+  }
+  if (kind === 'italic') {
+    const nl = findFirstAtLeast(index.newlines, minClose);
+    if (nl !== -1 && nl < close) {
+      return null;
+    }
+  }
+  const value = input.slice(minClose, close);
+  return { token: { kind, value, start: pos }, next: close + marker.length };
+}
+
 function tryConsumeDelimiter(
   input: string,
   pos: number,
+  index: DelimIndex,
 ): { token: InlineToken; next: number } | null {
   for (const { marker, kind } of INLINE_DELIMITERS) {
-    const hit = tryDelimited(input, pos, marker, kind);
+    const hit = tryDelimitedIndexed(input, pos, marker, kind, index);
     if (hit) {
       return hit;
     }
@@ -246,8 +296,9 @@ function tokenizeInline(
     }
   };
 
+  const delimIndex = buildDelimiterIndex(input);
   while (i < input.length) {
-    const delimited = tryConsumeDelimiter(input, i);
+    const delimited = tryConsumeDelimiter(input, i, delimIndex);
     if (delimited) {
       flushPlain();
       tokens.push(delimited.token);

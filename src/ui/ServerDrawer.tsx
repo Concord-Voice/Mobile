@@ -161,7 +161,17 @@ export function ServerDrawer({
   const [channelNotice, setChannelNotice] = useState<string | null>(null);
   const [permsLoading, setPermsLoading] = useState(false);
   const loadGenRef = useRef(0);
+  const channelCheckGenRef = useRef(0);
+  const mountedRef = useRef(true);
   const translateX = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      channelCheckGenRef.current += 1;
+    };
+  }, []);
   const serverId = server?.id ?? null;
   const hasServerPerms = usePermissionStore(s =>
     serverId ? s.serverPermissions.has(serverId) : false,
@@ -174,6 +184,7 @@ export function ServerDrawer({
   );
 
   useEffect(() => {
+    channelCheckGenRef.current += 1;
     setChannelNotice(null);
   }, [visible, serverId, tab]);
 
@@ -242,11 +253,7 @@ export function ServerDrawer({
 
   if (!visible || !server) return null;
 
-  const handleSelectChannel = (channel: Channel) => {
-    if (permsLoading && !hasServerPerms) {
-      setChannelNotice('Loading permissions for this server…');
-      return;
-    }
+  const commitChannelOpen = (channel: Channel) => {
     const blocked = channelUnavailableReason(server, channel);
     if (blocked) {
       setChannelNotice(blocked);
@@ -263,6 +270,45 @@ export function ServerDrawer({
     }
     setChannelNotice(null);
     onClose();
+  };
+
+  const handleSelectChannel = (channel: Channel) => {
+    if (permsLoading && !hasServerPerms) {
+      setChannelNotice('Loading permissions for this server…');
+      return;
+    }
+    const blocked = channelUnavailableReason(server, channel);
+    if (blocked) {
+      setChannelNotice(blocked);
+      return;
+    }
+    const hasChannelPerms = usePermissionStore
+      .getState()
+      .channelPermissions.has(channel.id);
+    if (
+      !hasChannelPerms &&
+      typeof api?.getChannelPermissions === 'function'
+    ) {
+      const checkGen = ++channelCheckGenRef.current;
+      const execute = async () => {
+        try {
+          const bits = await api.getChannelPermissions(channel.id);
+          if (mountedRef.current && channelCheckGenRef.current === checkGen) {
+            usePermissionStore
+              .getState()
+              .setChannelPermissions(channel.id, bits, server.id);
+            commitChannelOpen(channel);
+          }
+        } catch {
+          if (mountedRef.current && channelCheckGenRef.current === checkGen) {
+            setChannelNotice(`Couldn't load permissions for #${channel.name}.`);
+          }
+        }
+      };
+      execute().catch(() => {});
+      return;
+    }
+    commitChannelOpen(channel);
   };
 
   return (

@@ -168,6 +168,22 @@ describe('#199 PR 1 — MessageMarkdown', () => {
     expect(links[0].props.children).toBe('https://youtube.com/@handle');
   });
 
+  it('preserves balanced parens in HTTPS URLs and handles unmatched * markers in linear time', async () => {
+    const unmatched = 'a * b '.repeat(500);
+    const tree = await renderNode(
+      <MessageMarkdown
+        text={`(see https://en.wikipedia.org/wiki/Function_(mathematics)) ${unmatched}`}
+      />,
+    );
+    const links = tree.root.findAll(
+      n => typeof n.type === 'string' && n.props.accessibilityRole === 'link',
+    );
+    expect(links).toHaveLength(1);
+    expect(links[0].props.children).toBe(
+      'https://en.wikipedia.org/wiki/Function_(mathematics)',
+    );
+  });
+
   it('does not linkify non-HTTPS URLs and falls back safely for control characters', async () => {
     const tree = await renderNode(
       <MessageMarkdown text="http://insecure.example javascript:alert(1)" />,
@@ -496,6 +512,37 @@ describe('#199 PR 1 — ServerDrawer RBAC and Home channel selection', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('fetches channel overrides and blocks a channel denied at channel level', async () => {
+    useChannelStore.getState().setChannels('srv-1', [TEXT_CHANNEL]);
+    usePermissionStore
+      .getState()
+      .setServerPermissions('srv-1', VIEW_TEXT_CHANNELS + READ_MESSAGE_HISTORY);
+    const getChannelPermissions = jest.fn().mockResolvedValue(0n);
+    useSession.setState({
+      stage: { kind: 'signed_in', userId: 'me' },
+      api: { getChannelPermissions } as unknown as ConcordApi,
+    });
+    const onClose = jest.fn();
+    const onSelectChannel = jest.fn();
+
+    const tree = await renderNode(
+      <ServerDrawer
+        visible
+        server={TEST_SERVER}
+        onClose={onClose}
+        onSelectChannel={onSelectChannel}
+      />,
+    );
+    await pressByLabel(tree, 'Text channel general');
+    await ReactTestRenderer.act(async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    });
+    expect(getChannelPermissions).toHaveBeenCalledWith('ch-text');
+    expect(allText(tree)).toContain("You don't have permission to view #general.");
+    expect(onSelectChannel).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('opens a permitted text channel from Home via ServerDrawer', async () => {
     useServerStore.getState().setServers([TEST_SERVER]);
     useChannelStore.getState().setChannels('srv-1', [TEXT_CHANNEL]);
@@ -636,5 +683,40 @@ describe('#199 PR 1 — AlertsTab states across All, Mentions, and Unread', () =
     listFriends.mockResolvedValueOnce([]);
     await pressByLabel(tree, 'Retry loading alerts');
     expect(allText(tree)).toContain("You're all caught up");
+  });
+
+  it('resolves unread 1:1 DM participant name and keeps Retry beside stale alerts', async () => {
+    useDMStore.getState().setConversations([
+      {
+        id: 'dm-1',
+        name: null,
+        isGroup: false,
+        isPersonal: false,
+        unreadCount: 2,
+        lastMessage: null,
+        participants: [
+          { userId: 'me', username: 'me', displayName: 'Me' },
+          { userId: 'peer-1', username: 'carol', displayName: 'Carol' },
+        ],
+        createdAt: '2026-12-26T09:00:00.000Z',
+      },
+    ]);
+    const listFriends = jest.fn().mockRejectedValueOnce(new Error('network down'));
+    const listFriendRequests = jest.fn().mockResolvedValue({
+      incoming: [],
+      outgoing: [],
+    });
+    useSession.setState({
+      stage: { kind: 'signed_in', userId: 'me' },
+      api: { listFriends, listFriendRequests } as unknown as ConcordApi,
+    });
+
+    const tree = await renderNode(<AlertsTab />);
+    expect(allText(tree)).toContain('Carol');
+    expect(allText(tree)).not.toContain('Direct Message');
+
+    listFriends.mockResolvedValueOnce([]);
+    await pressByLabel(tree, 'Retry loading alerts');
+    expect(listFriends).toHaveBeenCalledTimes(2);
   });
 });

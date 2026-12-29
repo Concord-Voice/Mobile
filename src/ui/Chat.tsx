@@ -46,7 +46,8 @@ import { describeError, useSession } from '../state/session';
 import { useDraftMessageStore } from '../stores/draftMessageStore';
 import { useSecurityStore } from '../stores/securityStore';
 import { useUIStore } from '../stores/uiStore';
-import type { DMConversation } from '../stores/dmStore';
+import { type DMConversation, useDMStore } from '../stores/dmStore';
+import type { MentionResolveContext } from '../utils/mentions';
 import { Avatar } from './components/Avatar';
 import { MessageMarkdown } from './components/MessageMarkdown';
 import { colors, useTheme } from './theme';
@@ -1108,6 +1109,23 @@ export function Chat({
     return undefined;
   };
 
+  const dmConversation = useDMStore(s =>
+    s.conversations.find(c => c.id === dm.id),
+  );
+  const mentionContext = useMemo<MentionResolveContext>(() => {
+    const members = new Map<string, string>();
+    const displayNames = new Map<string, string>();
+    for (const p of dmConversation?.participants ?? []) {
+      if (p.username) {
+        members.set(p.username.toLowerCase(), p.userId);
+      }
+      if (p.displayName) {
+        displayNames.set(p.displayName.toLowerCase(), p.userId);
+      }
+    }
+    return { members, displayNames, roles: new Map() };
+  }, [dmConversation?.participants]);
+
   const renderMessageText = (item: ChatLine) => {
     if (!item.text) return null;
     if (item.unreadable) {
@@ -1121,6 +1139,7 @@ export function Chat({
       <MessageMarkdown
         text={item.text}
         embedsSuppressed={item.embedsSuppressed}
+        mentionContext={mentionContext}
       />
     );
   };
