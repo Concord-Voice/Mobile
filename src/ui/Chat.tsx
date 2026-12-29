@@ -48,12 +48,173 @@ import { useSecurityStore } from '../stores/securityStore';
 import { useUIStore } from '../stores/uiStore';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
 import type { MentionResolveContext } from '../utils/mentions';
+import { describeDeleteRefusal } from '../utils/deleteRefusal';
 import { Avatar } from './components/Avatar';
+import { EmojiPickerSheet } from './components/EmojiPickerSheet';
+import { GifPickerSheet } from './components/GifPickerSheet';
+import { MessageActionSheet } from './components/MessageActionSheet';
 import { MessageMarkdown } from './components/MessageMarkdown';
+import { PinnedMessagesModal } from './components/PinnedMessagesModal';
 import { colors, useTheme } from './theme';
 import { ReactionSheet } from './ReactionSheet';
 
 const GROUP_WINDOW_MS = 5 * 60 * 1000;
+const TYPING_THROTTLE_MS = 3_000;
+const EMPTY_LINES: ChatLine[] = [];
+
+function formatModeBarLabel(
+  editTarget: ChatLine | null,
+  replyTarget: ChatLine | null,
+  me: string,
+  fallbackTitle: string,
+): string {
+  if (editTarget) return 'Editing message';
+  if (!replyTarget) return '';
+  const author = replyTarget.userId === me ? 'You' : replyTarget.sender || fallbackTitle;
+  return `Replying to ${author}`;
+}
+
+async function dispatchComposerSubmit(
+  conversation: Pick<Conversation, 'send'> & {
+    editMessage?: Conversation['editMessage'];
+  },
+  text: string,
+  activeEdit: ChatLine | null,
+  activeReply: ChatLine | null,
+): Promise<void> {
+  if (activeEdit) {
+    if (!conversation.editMessage) {
+      throw new Error('Editing is unavailable right now.');
+    }
+    await conversation.editMessage(activeEdit.id, text);
+    return;
+  }
+  if (activeReply) {
+    await conversation.send(text, { replyToId: activeReply.id });
+    return;
+  }
+  await conversation.send(text);
+}
+
+function ChatStatusBanners({
+  error,
+  dropped,
+  loading,
+  empty,
+  theme,
+}: Readonly<{
+  error: string | null;
+  dropped: boolean;
+  loading: boolean;
+  empty: boolean;
+  theme: ReturnType<typeof useTheme>;
+}>) {
+  return (
+    <>
+      {error ? (
+        <Text style={[styles.error, { color: theme.danger }]}>{error}</Text>
+      ) : null}
+      {dropped ? (
+        <Text style={[styles.error, { color: theme.danger }]}>
+          Disconnected. Go back and reopen the conversation to reconnect.
+        </Text>
+      ) : null}
+      {loading ? (
+        <Text style={[styles.note, { color: theme.textMuted }]}>
+          Decrypting messages…
+        </Text>
+      ) : null}
+      {empty ? (
+        <Text style={[styles.note, { color: theme.textMuted }]}>
+          No messages yet. Say hello.
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+function ChatComposerBar({
+  draft,
+  sending,
+  loading,
+  isEditing,
+  bottomPad,
+  theme,
+  onOpenEmoji,
+  onOpenGif,
+  onChangeText,
+  onSubmit,
+}: Readonly<{
+  draft: string;
+  sending: boolean;
+  loading: boolean;
+  isEditing: boolean;
+  bottomPad: number;
+  theme: ReturnType<typeof useTheme>;
+  onOpenEmoji: () => void;
+  onOpenGif: () => void;
+  onChangeText: (text: string) => void;
+  onSubmit: () => void;
+}>) {
+  return (
+    <View
+      style={[
+        styles.composer,
+        {
+          backgroundColor: theme.bgSecondary,
+          borderTopColor: theme.border,
+          paddingBottom: bottomPad,
+        },
+      ]}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Open emoji picker"
+        onPress={onOpenEmoji}
+        style={styles.toolBtn}
+      >
+        <Text style={styles.toolIcon}>😊</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Open GIF picker"
+        disabled={sending || loading}
+        onPress={onOpenGif}
+        style={styles.toolBtn}
+      >
+        <Text style={[styles.gifBtnText, { color: theme.accent }]}>GIFs</Text>
+      </Pressable>
+      <TextInput
+        accessibilityLabel="Message"
+        style={[
+          styles.input,
+          { color: theme.text, backgroundColor: theme.bgPrimary },
+        ]}
+        value={draft}
+        onChangeText={onChangeText}
+        placeholder={isEditing ? 'Edit message' : 'Message'}
+        placeholderTextColor={theme.textMuted}
+        multiline
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={isEditing ? 'Save edit' : 'Send'}
+        disabled={sending || loading || !draft.trim()}
+        onPress={onSubmit}
+        style={styles.send}
+      >
+        <Text style={styles.sendText}>{isEditing ? 'Save' : 'Send'}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function formatTypingBanner(typers: readonly string[]): string {
+  if (typers.length === 0) return '';
+  if (typers.length === 1) return `${typers[0]} is typing…`;
+  if (typers.length === 2) return `${typers[0]} and ${typers[1]} are typing…`;
+  return `${typers[0]}, ${typers[1]}, and ${typers.length - 2} more are typing…`;
+}
 
 function formatMessageTime(iso?: string): string {
   if (!iso) return '';
@@ -880,6 +1041,13 @@ export function Chat({
     loadOlder?: Conversation['loadOlder'];
     hasOlder?: boolean;
     loadingOlder?: boolean;
+    sendTyping?: Conversation['sendTyping'];
+    activeTypers?: string[];
+    editMessage?: Conversation['editMessage'];
+    deleteMessage?: Conversation['deleteMessage'];
+    togglePin?: Conversation['togglePin'];
+    unpinMessage?: Conversation['unpinMessage'];
+    loadPins?: Conversation['loadPins'];
   };
 }>) {
   const theme = useTheme();
@@ -917,6 +1085,15 @@ export function Chat({
   const [reactionMessageId, setReactionMessageId] = useState<string | null>(
     null,
   );
+  const [replyTarget, setReplyTarget] = useState<ChatLine | null>(null);
+  const [editTarget, setEditTarget] = useState<ChatLine | null>(null);
+  const [actionTarget, setActionTarget] = useState<ChatLine | null>(null);
+  const [pinsOpen, setPinsOpen] = useState(false);
+  const [emojiPicker, setEmojiPicker] = useState<
+    { mode: 'compose' } | { mode: 'react'; messageId: string } | null
+  >(null);
+  const [gifPickerOpen, setGifPickerOpen] = useState(false);
+  const lastTypingSentRef = useRef(0);
   const [draft, setDraft] = useState(() =>
     useDraftMessageStore.getState().getDraft(dm.id),
   );
@@ -967,7 +1144,7 @@ export function Chat({
     [api, dm.id, conversation],
   );
 
-  const lines = conversation?.lines ?? [];
+  const lines = conversation?.lines ?? EMPTY_LINES;
   // Native modals sit above the app lock. Drop the selection and its pending
   // reads on lock, just as when the message disappears.
   const locked = useSecurityStore(s => s.locked);
@@ -1006,6 +1183,13 @@ export function Chat({
     setLoading(true);
     setSending(false);
     setError(null);
+    setReplyTarget(null);
+    setEditTarget(null);
+    setActionTarget(null);
+    setPinsOpen(false);
+    setEmojiPicker(null);
+    setGifPickerOpen(false);
+    lastTypingSentRef.current = 0;
     conversation.onChange = () => {
       if (live) refresh();
     };
@@ -1019,6 +1203,10 @@ export function Chat({
       });
     return () => {
       live = false;
+      if (lastTypingSentRef.current > 0) {
+        conversation.sendTyping?.(false);
+        lastTypingSentRef.current = 0;
+      }
       liveConversation.current = null;
       conversation.onChange = null;
       conversation.close();
@@ -1028,6 +1216,30 @@ export function Chat({
   useEffect(() => {
     if (reactionMessageId && !reactionMessage) setReactionMessageId(null);
   }, [reactionMessage, reactionMessageId]);
+
+  useEffect(() => {
+    if (locked) {
+      setActionTarget(null);
+      setPinsOpen(false);
+      setEmojiPicker(null);
+      setGifPickerOpen(false);
+    }
+  }, [locked]);
+
+  const emitTyping = useCallback(
+    (active: boolean) => {
+      if (!conversation?.sendTyping) return;
+      if (active) {
+        const now = Date.now();
+        if (now - lastTypingSentRef.current < TYPING_THROTTLE_MS) return;
+        lastTypingSentRef.current = now;
+      } else {
+        lastTypingSentRef.current = 0;
+      }
+      conversation.sendTyping(active);
+    },
+    [conversation],
+  );
 
   const toggleReaction = async (
     messageId: string,
@@ -1047,18 +1259,122 @@ export function Chat({
     }
   };
 
+  const handleStartEdit = (line: ChatLine) => {
+    setReplyTarget(null);
+    setEditTarget(line);
+    updateDraft(line.text);
+  };
+
+  const handleCancelComposerMode = () => {
+    if (editTarget) {
+      setEditTarget(null);
+      updateDraft('');
+    }
+    setReplyTarget(null);
+  };
+
+  const handleTogglePin = (line: ChatLine) => {
+    if (!conversation?.togglePin) return;
+    setError(null);
+    conversation.togglePin(line.id).catch(err => {
+      if (liveConversation.current === conversation) {
+        setError(describeError(err));
+      }
+    });
+  };
+
+  const handleConfirmDelete = (line: ChatLine) => {
+    const deleteFn = conversation?.deleteMessage;
+    if (!conversation || !deleteFn) return;
+    Alert.alert('Delete message?', 'This cannot be undone.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => {
+          deleteFn
+            .call(conversation, line.id)
+            .then(res => {
+              if (!res.ok && liveConversation.current === conversation) {
+                setError(describeDeleteRefusal(res.refusal));
+              }
+            })
+            .catch(err => {
+              if (liveConversation.current === conversation) {
+                setError(describeError(err));
+              }
+            });
+        },
+      },
+    ]);
+  };
+
+  const handleBlockUser = (line: ChatLine) => {
+    if (!api || typeof api.blockUser !== 'function' || !line.userId) return;
+    const label = line.sender || 'this user';
+    Alert.alert(`Block ${label}?`, 'They will no longer be able to message you.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Block',
+        style: 'destructive',
+        onPress: () => {
+          api.blockUser(line.userId).catch(err => {
+            if (liveConversation.current === conversation) {
+              setError(describeError(err));
+            }
+          });
+        },
+      },
+    ]);
+  };
+
+  const handleSendGif = (slug: string) => {
+    if (
+      !conversation ||
+      liveConversation.current !== conversation ||
+      sending ||
+      loading
+    ) {
+      return;
+    }
+    const activeReplyId = replyTarget?.id;
+    setSending(true);
+    setError(null);
+    setReplyTarget(null);
+    conversation
+      .send('', { gifSlug: slug, replyToId: activeReplyId })
+      .catch(e => {
+        if (liveConversation.current === conversation) {
+          setError(describeError(e));
+        }
+      })
+      .finally(() => {
+        if (liveConversation.current === conversation) setSending(false);
+      });
+  };
+
   const send = async () => {
     const text = draft.trim();
     if (!conversation || liveConversation.current !== conversation || !text)
       return;
+    emitTyping(false);
     setSending(true);
     setError(null);
+    const activeEdit = editTarget;
+    const activeReply = replyTarget;
     // Cleared now, so edits made while sending are kept; restored if the send fails.
     updateDraft('');
+    if (activeEdit) {
+      setEditTarget(null);
+    } else if (activeReply) {
+      setReplyTarget(null);
+    }
     try {
-      await conversation.send(text);
+      await dispatchComposerSubmit(conversation, text, activeEdit, activeReply);
     } catch (e) {
       if (liveConversation.current === conversation) {
+        if (activeEdit) setEditTarget(activeEdit);
+        else if (activeReply) setReplyTarget(activeReply);
         updateDraft(draftRef.current || text);
         setError(describeError(e));
       }
@@ -1161,6 +1477,51 @@ export function Chat({
     );
   };
 
+  const loadPins = useCallback(
+    () => (conversation?.loadPins ? conversation.loadPins() : Promise.resolve([])),
+    [conversation],
+  );
+
+  const handleUnpin = useCallback(
+    async (id: string) => {
+      if (conversation?.unpinMessage) {
+        await conversation.unpinMessage(id);
+      } else if (conversation?.togglePin) {
+        await conversation.togglePin(id);
+      }
+    },
+    [conversation],
+  );
+
+  const linesById = useMemo(() => {
+    const map = new Map<string, ChatLine>();
+    for (const l of lines) {
+      map.set(l.id, l);
+    }
+    return map;
+  }, [lines]);
+
+  const renderReplyPreview = (replyToId: string) => {
+    const target = linesById.get(replyToId);
+    let quote = 'Original message unavailable';
+    if (target) {
+      const author = target.userId === me ? 'You' : target.sender || dm.title;
+      quote = `${author}: ${target.text || '(Attachment or GIF)'}`;
+    }
+    return (
+      <View style={[styles.replyQuote, { borderLeftColor: theme.accent }]}>
+        <Text
+          numberOfLines={1}
+          style={[styles.replyQuoteText, { color: theme.textMuted }]}
+        >
+          {quote}
+        </Text>
+      </View>
+    );
+  };
+
+  const modeBarLabel = formatModeBarLabel(editTarget, replyTarget, me, dm.title);
+
   const renderMessageItem = ({
     item,
     index,
@@ -1184,13 +1545,35 @@ export function Chat({
           isMine ? styles.mine : null,
         ]}
       >
-        {grouped ? null : renderMessageMeta(item, isMine, displayName)}
-        {renderMessageText(item)}
-        {item.editedAt ? (
-          <Text style={[styles.editedTag, { color: theme.textTertiary }]}>
-            (edited)
-          </Text>
-        ) : null}
+        <Pressable
+          onLongPress={() => setActionTarget(item)}
+          accessibilityActions={[
+            { name: 'reply', label: 'Reply' },
+            { name: 'actions', label: 'Message actions' },
+          ]}
+          onAccessibilityAction={e => {
+            if (e.nativeEvent.actionName === 'reply') {
+              setEditTarget(null);
+              setReplyTarget(item);
+            } else if (e.nativeEvent.actionName === 'actions') {
+              setActionTarget(item);
+            }
+          }}
+        >
+          {item.replyToId ? renderReplyPreview(item.replyToId) : null}
+          {item.pinnedAt ? (
+            <Text style={[styles.pinnedBadge, { color: theme.accent }]}>
+              📌 Pinned
+            </Text>
+          ) : null}
+          {grouped ? null : renderMessageMeta(item, isMine, displayName)}
+          {renderMessageText(item)}
+          {item.editedAt ? (
+            <Text style={[styles.editedTag, { color: theme.textTertiary }]}>
+              (edited)
+            </Text>
+          ) : null}
+        </Pressable>
         {item.gifSlug && api ? (
           <GifView
             api={api}
@@ -1262,6 +1645,15 @@ export function Chat({
         <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
           {dm.title}
         </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Pinned messages"
+          onPress={() => setPinsOpen(true)}
+          hitSlop={10}
+          style={styles.headerAction}
+        >
+          <Text style={[styles.back, { color: theme.accent }]}>📌</Text>
+        </Pressable>
         {groupConversation?.isGroup && onOpenGroupInfo ? (
           <Pressable
             accessibilityRole="button"
@@ -1273,18 +1665,13 @@ export function Chat({
           </Pressable>
         ) : null}
       </View>
-      {error ? <Text style={[styles.error, { color: theme.danger }]}>{error}</Text> : null}
-      {conversation?.dropped ? (
-        <Text style={[styles.error, { color: theme.danger }]}>
-          Disconnected. Go back and reopen the conversation to reconnect.
-        </Text>
-      ) : null}
-      {loading && lines.length === 0 ? (
-        <Text style={[styles.note, { color: theme.textMuted }]}>Decrypting messages…</Text>
-      ) : null}
-      {!loading && lines.length === 0 && !error ? (
-        <Text style={[styles.note, { color: theme.textMuted }]}>No messages yet. Say hello.</Text>
-      ) : null}
+      <ChatStatusBanners
+        error={error}
+        dropped={Boolean(conversation?.dropped)}
+        loading={loading && lines.length === 0}
+        empty={!loading && lines.length === 0 && !error}
+        theme={theme}
+      />
       <FlatList
         style={styles.list}
         // Inverted, so the newest message sits above the composer.
@@ -1304,41 +1691,103 @@ export function Chat({
         message={reactionMessage}
         onClose={() => setReactionMessageId(null)}
       />
-      <View
-        style={[
-          styles.composer,
-          {
-            backgroundColor: theme.bgSecondary,
-            borderTopColor: theme.border,
-            paddingBottom: (keyboardOpen ? 0 : insets.bottom) + 8,
-          },
-        ]}
-      >
-        <TextInput
-          accessibilityLabel="Message"
+      <MessageActionSheet
+        visible={actionTarget !== null && !locked}
+        message={actionTarget}
+        isMine={actionTarget?.userId === me}
+        onClose={() => setActionTarget(null)}
+        onReply={msg => {
+          setEditTarget(null);
+          setReplyTarget(msg);
+        }}
+        onReact={(msg, emoji) => {
+          toggleReaction(msg.id, emoji).catch(() => {});
+        }}
+        onOpenEmojiPicker={msg =>
+          setEmojiPicker({ mode: 'react', messageId: msg.id })
+        }
+        onTogglePin={handleTogglePin}
+        onEdit={handleStartEdit}
+        onDelete={handleConfirmDelete}
+        onBlockUser={handleBlockUser}
+      />
+      <PinnedMessagesModal
+        visible={pinsOpen && !locked}
+        loadPins={loadPins}
+        onUnpin={handleUnpin}
+        onClose={() => setPinsOpen(false)}
+      />
+      <EmojiPickerSheet
+        visible={emojiPicker !== null && !locked}
+        title={emojiPicker?.mode === 'react' ? 'Add reaction' : 'Emoji'}
+        onSelect={emoji => {
+          if (emojiPicker?.mode === 'react') {
+            toggleReaction(emojiPicker.messageId, emoji).catch(() => {});
+          } else {
+            updateDraft(`${draftRef.current}${emoji}`);
+          }
+        }}
+        onClose={() => setEmojiPicker(null)}
+      />
+      <GifPickerSheet
+        visible={gifPickerOpen && !locked}
+        api={api}
+        onSelect={handleSendGif}
+        onClose={() => setGifPickerOpen(false)}
+      />
+      {conversation?.activeTypers?.length ? (
+        <View
           style={[
-            styles.input,
-            { color: theme.text, backgroundColor: theme.bgPrimary },
+            styles.typingBar,
+            { backgroundColor: theme.bgSecondary, borderTopColor: theme.border },
           ]}
-          value={draft}
-          onChangeText={text => {
-            recordUserActivity();
-            updateDraft(text);
-          }}
-          placeholder="Message"
-          placeholderTextColor={theme.textMuted}
-          multiline
-        />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Send"
-          disabled={sending || loading || !draft.trim()}
-          onPress={send}
-          style={styles.send}
         >
-          <Text style={styles.sendText}>Send</Text>
-        </Pressable>
-      </View>
+          <Text style={[styles.typingText, { color: theme.textMuted }]}>
+            {formatTypingBanner(conversation.activeTypers)}
+          </Text>
+        </View>
+      ) : null}
+      {editTarget || replyTarget ? (
+        <View
+          style={[
+            styles.modeBar,
+            { backgroundColor: theme.bgTertiary, borderTopColor: theme.border },
+          ]}
+        >
+          <Text
+            numberOfLines={1}
+            style={[styles.modeBarText, { color: theme.text }]}
+          >
+            {modeBarLabel}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancel reply or edit"
+            onPress={handleCancelComposerMode}
+            hitSlop={8}
+          >
+            <Text style={[styles.modeBarCancel, { color: theme.linkColor }]}>
+              Cancel
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+      <ChatComposerBar
+        draft={draft}
+        sending={sending}
+        loading={loading}
+        isEditing={editTarget !== null}
+        bottomPad={(keyboardOpen ? 0 : insets.bottom) + 8}
+        theme={theme}
+        onOpenEmoji={() => setEmojiPicker({ mode: 'compose' })}
+        onOpenGif={() => setGifPickerOpen(true)}
+        onChangeText={text => {
+          recordUserActivity();
+          updateDraft(text);
+          emitTyping(text.length > 0);
+        }}
+        onSubmit={send}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -1434,4 +1883,31 @@ const styles = StyleSheet.create({
   },
   send: { paddingHorizontal: 14, paddingVertical: 10 },
   sendText: { color: colors.accent, fontSize: 16, fontWeight: '700' },
+  headerAction: { marginRight: 10 },
+  replyQuote: {
+    borderLeftWidth: 2,
+    paddingLeft: 8,
+    marginBottom: 4,
+  },
+  replyQuoteText: { fontSize: 12 },
+  pinnedBadge: { fontSize: 11, fontWeight: '600', marginBottom: 2 },
+  typingBar: {
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  typingText: { fontSize: 12, fontStyle: 'italic' },
+  modeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  modeBarText: { flex: 1, fontSize: 13, fontWeight: '600' },
+  modeBarCancel: { fontSize: 13, fontWeight: '600', marginLeft: 12 },
+  toolBtn: { paddingHorizontal: 6, paddingVertical: 8 },
+  toolIcon: { fontSize: 20 },
+  gifBtnText: { fontSize: 12, fontWeight: '800' },
 });

@@ -22,6 +22,10 @@ import type {
   ReactionSummary,
   ReactionUser,
 } from '../types/chat';
+import {
+  type DeleteRefusalView,
+  toDeleteRefusalView,
+} from '../utils/deleteRefusal';
 import { parseEffectivePermissions } from '../utils/permissions';
 import { utf8ByteLength } from '../utils/utf8';
 import { confirmed, type RegistrationConsent } from './registration';
@@ -330,8 +334,15 @@ export type ToggleReactionResult = {
 /** A GIF's proxied URL and size. Load it through `mediaSource()`: the proxy needs the session. */
 export type Gif = { uri: string; width?: number; height?: number };
 
+export type KlipyGifItem = Gif & {
+  slug: string;
+  title: string;
+};
+
 type KlipyRendition = { url?: unknown; width?: number; height?: number };
 type KlipyItem = {
+  slug?: unknown;
+  title?: unknown;
   file?: Partial<Record<'hd' | 'md' | 'sm', { gif?: KlipyRendition }>> & {
     gif?: KlipyRendition;
   };
@@ -406,6 +417,113 @@ export type DmConversationSnapshot = {
 export type DmPagePrompt = { answer: (proceed: boolean) => void };
 export class DmRefreshCancelled extends Error {}
 export class DmScopeChanged extends Error {}
+
+function parseReactionsField(
+  raw: unknown,
+): { reactions?: ReactionSummary[] } {
+  if (raw === undefined) return {};
+  if (!Array.isArray(raw)) {
+    throw new TypeError('Invalid message reactions');
+  }
+  return { reactions: raw.map(parseReactionSummary) };
+}
+
+function parseDmEncryptedRow(m: Record<string, unknown>): DmEncrypted {
+  const editedAt = optionalString(m.edited_at);
+  const replyToId = optionalString(m.reply_to_id);
+  const pinnedAt = optionalString(m.pinned_at);
+  return {
+    id: text(m.id),
+    userId: text(m.user_id),
+    sender:
+      typeof m.display_name === 'string' && m.display_name
+        ? m.display_name
+        : text(m.username),
+    content: text(m.content),
+    // Unlabelled (or garbled) rows predate epochs: 0 means the current key, as on desktop.
+    keyVersion:
+      Number.isSafeInteger(m.key_version) && (m.key_version as number) >= 1
+        ? (m.key_version as number)
+        : 0,
+    createdAt: text(m.created_at),
+    ...(editedAt ? { editedAt } : {}),
+    ...(replyToId ? { replyToId } : {}),
+    ...(pinnedAt ? { pinnedAt } : {}),
+    ...(m.embeds_suppressed === true ? { embedsSuppressed: true } : {}),
+    attachments: attachments(m.attachments),
+    ...parseReactionsField(m.reactions),
+    ...(m.reactions_next_cursor === undefined
+      ? {}
+      : {
+          reactionsNextCursor: parseReactionCursor(m.reactions_next_cursor),
+        }),
+  };
+}
+
+function extractKlipyList(result: Record<string, unknown>): unknown[] {
+  // KLIPY nests the list differently by endpoint; desktop accepts the same shapes.
+  const data = result.data as
+    | { data?: unknown; result?: unknown }
+    | unknown[]
+    | undefined;
+  const list = Array.isArray(data)
+    ? data
+    : (data?.data ?? data?.result ?? result.result);
+  return Array.isArray(list) ? list : [];
+}
+
+function parseKlipyGif(raw: unknown, base: string): KlipyGifItem | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const item = raw as KlipyItem;
+  const slug = typeof item.slug === 'string' ? item.slug : '';
+  if (!GIF_SLUG.test(slug)) return null;
+  const file = item.file;
+  const gif =
+    file?.sm?.gif ??
+    file?.md?.gif ??
+    file?.hd?.gif ??
+    file?.gif ??
+    item.preview?.gif;
+  if (typeof gif?.url !== 'string' || !gif.url.startsWith('https://')) {
+    return null;
+  }
+  return {
+    slug,
+    title: typeof item.title === 'string' ? item.title : '',
+    uri: `${base}/klipy/media?url=${encodeURIComponent(gif.url)}`,
+    width: Number.isFinite(gif.width) ? gif.width : undefined,
+    height: Number.isFinite(gif.height) ? gif.height : undefined,
+  };
+}
+
+function parseKlipySingleGif(raw: unknown, base: string): Gif | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const item = raw as KlipyItem;
+  const file = item.file;
+  const gif =
+    file?.hd?.gif ??
+    file?.md?.gif ??
+    file?.sm?.gif ??
+    file?.gif ??
+    item.preview?.gif;
+  if (typeof gif?.url !== 'string' || !gif.url.startsWith('https://')) {
+    return null;
+  }
+  return {
+    uri: `${base}/klipy/media?url=${encodeURIComponent(gif.url)}`,
+    width: Number.isFinite(gif.width) ? gif.width : undefined,
+    height: Number.isFinite(gif.height) ? gif.height : undefined,
+  };
+}
+
+function clampPerPage(perPage: number): number {
+  if (!Number.isFinite(perPage)) return 20;
+  return Math.max(1, Math.min(50, Math.floor(perPage)));
+}
 
 export class ApiError extends Error {
   constructor(
@@ -1959,48 +2077,7 @@ export class ConcordApi {
     const messages = rows
       // Ordinary messages are type 'user' (or untyped, as on desktop); the rest are server-authored.
       .filter(m => (m.type ?? 'user') === 'user')
-      .map(m => {
-        const editedAt = optionalString(m.edited_at);
-        const replyToId = optionalString(m.reply_to_id);
-        const pinnedAt = optionalString(m.pinned_at);
-        return {
-          id: text(m.id),
-          userId: text(m.user_id),
-          sender:
-            typeof m.display_name === 'string' && m.display_name
-              ? m.display_name
-              : text(m.username),
-          content: text(m.content),
-          // Unlabelled (or garbled) rows predate epochs: 0 means the current key, as on desktop.
-          keyVersion:
-            Number.isSafeInteger(m.key_version) &&
-            (m.key_version as number) >= 1
-              ? (m.key_version as number)
-              : 0,
-          createdAt: text(m.created_at),
-          ...(editedAt ? { editedAt } : {}),
-          ...(replyToId ? { replyToId } : {}),
-          ...(pinnedAt ? { pinnedAt } : {}),
-          ...(m.embeds_suppressed === true ? { embedsSuppressed: true } : {}),
-          attachments: attachments(m.attachments),
-          ...(m.reactions === undefined
-            ? {}
-            : {
-                reactions: Array.isArray(m.reactions)
-                  ? m.reactions.map(parseReactionSummary)
-                  : (() => {
-                      throw new Error('Invalid message reactions');
-                    })(),
-              }),
-          ...(m.reactions_next_cursor === undefined
-            ? {}
-            : {
-                reactionsNextCursor: parseReactionCursor(
-                  m.reactions_next_cursor,
-                ),
-              }),
-        };
-      })
+      .map(m => parseDmEncryptedRow(m))
       .reverse();
     return { messages, rawCount, oldestRawId };
   }
@@ -2011,6 +2088,116 @@ export class ConcordApi {
     options?: { before?: string; limit?: number },
   ): Promise<DmEncrypted[]> {
     return (await this.dmHistoryPage(conversationId, options)).messages;
+  }
+
+  async editDmMessage(
+    conversationId: string,
+    messageId: string,
+    ciphertext: string,
+    keyVersion: number,
+  ): Promise<{ editedAt?: string }> {
+    const cid = assertUuid(conversationId, 'conversation id');
+    const mid = assertUuid(messageId, 'message id');
+    const result = await this.call(
+      'PATCH',
+      `/dm/conversations/${cid}/messages/${mid}`,
+      { content: ciphertext, key_version: keyVersion },
+    );
+    const msg =
+      typeof result.message === 'object' &&
+      result.message !== null &&
+      !Array.isArray(result.message)
+        ? (result.message as Record<string, unknown>)
+        : result;
+    return { editedAt: optionalString(msg.edited_at) };
+  }
+
+  /**
+   * Deletes a DM message and classifies non-2xx refusals inside the API layer
+   * so raw error bodies never leak into `ApiError` or logs.
+   */
+  async deleteDmMessageResult(
+    conversationId: string,
+    messageId: string,
+    stepUp?: { mfaCode?: string; stepUpToken?: string },
+  ): Promise<{ ok: true } | { ok: false; refusal: DeleteRefusalView }> {
+    const cid = assertUuid(conversationId, 'conversation id');
+    const mid = assertUuid(messageId, 'message id');
+    let body: Record<string, string> | undefined;
+    if (stepUp?.stepUpToken) {
+      body = { step_up_token: stepUp.stepUpToken };
+    } else if (stepUp?.mfaCode) {
+      body = { mfa_code: stepUp.mfaCode };
+    }
+    const res = await this.e2eeRawRequest(
+      'DELETE',
+      `/dm/conversations/${cid}/messages/${mid}`,
+      body,
+    );
+    if (res.ok || res.status === 404) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      refusal: toDeleteRefusalView(res.status, res.data, res.retryAfter),
+    };
+  }
+
+  async deleteDmMessage(
+    conversationId: string,
+    messageId: string,
+    stepUp?: { mfaCode?: string; stepUpToken?: string },
+  ): Promise<void> {
+    const cid = assertUuid(conversationId, 'conversation id');
+    const mid = assertUuid(messageId, 'message id');
+    let body: Record<string, string> | undefined;
+    if (stepUp?.stepUpToken) {
+      body = { step_up_token: stepUp.stepUpToken };
+    } else if (stepUp?.mfaCode) {
+      body = { mfa_code: stepUp.mfaCode };
+    }
+    await this.call('DELETE', `/dm/conversations/${cid}/messages/${mid}`, body);
+  }
+
+  async pinMessage(
+    messageId: string,
+  ): Promise<{ messageId: string; pinnedAt: string }> {
+    const mid = assertUuid(messageId, 'message id');
+    const result = await this.call('POST', `/messages/${mid}/pin`);
+    return {
+      messageId: optionalString(result.message_id) ?? mid,
+      pinnedAt:
+        optionalString(result.pinned_at) ?? new Date().toISOString(),
+    };
+  }
+
+  async unpinMessage(messageId: string): Promise<void> {
+    const mid = assertUuid(messageId, 'message id');
+    await this.call('DELETE', `/messages/${mid}/pin`);
+  }
+
+  async listPins(channelOrConversationId: string): Promise<DmEncrypted[]> {
+    const id = assertUuid(channelOrConversationId, 'conversation id');
+    let result: Record<string, unknown>;
+    try {
+      result = await this.call('GET', `/channels/${id}/pins`);
+    } catch (error) {
+      // Backend returns 404 for DMs before the first pin is created.
+      if (error instanceof ApiError && error.status === 404) {
+        return [];
+      }
+      throw error;
+    }
+    const raw = Array.isArray(result.pinned_messages)
+      ? result.pinned_messages
+      : [];
+    return raw
+      .filter(
+        (m): m is Record<string, unknown> =>
+          typeof m === 'object' && m !== null && !Array.isArray(m),
+      )
+      .filter(m => (m.type ?? 'user') === 'user')
+      .map(m => parseDmEncryptedRow(m));
   }
 
   /**
@@ -2036,28 +2223,50 @@ export class ConcordApi {
       if (error instanceof ApiError && error.status === 404) return null;
       throw error;
     }
-    // KLIPY nests the list differently by endpoint; desktop accepts the same shapes.
-    const data = result.data as
-      { data?: unknown; result?: unknown } | unknown[] | undefined;
-    const list = Array.isArray(data)
-      ? data
-      : (data?.data ?? data?.result ?? result.result);
-    const item = (Array.isArray(list) ? list[0] : undefined) as
-      KlipyItem | undefined;
-    const file = item?.file;
-    const gif =
-      file?.hd?.gif ??
-      file?.md?.gif ??
-      file?.sm?.gif ??
-      file?.gif ??
-      item?.preview?.gif;
-    if (typeof gif?.url !== 'string' || !gif.url.startsWith('https://'))
-      return null;
-    return {
-      uri: `${this.base}/klipy/media?url=${encodeURIComponent(gif.url)}`,
-      width: Number.isFinite(gif.width) ? gif.width : undefined,
-      height: Number.isFinite(gif.height) ? gif.height : undefined,
-    };
+    const list = extractKlipyList(result);
+    return parseKlipySingleGif(list[0], this.base);
+  }
+
+  async trendingGifs(perPage = 20): Promise<KlipyGifItem[]> {
+    const limit = clampPerPage(perPage);
+    let result: Record<string, unknown>;
+    try {
+      await this.fresh();
+      result = await this.call(
+        'GET',
+        `/klipy/gifs/trending?per_page=${limit}&format_filter=gif`,
+        undefined,
+        false,
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return [];
+      throw error;
+    }
+    return extractKlipyList(result)
+      .map(item => parseKlipyGif(item, this.base))
+      .filter((g): g is KlipyGifItem => g !== null);
+  }
+
+  async searchGifs(query: string, perPage = 20): Promise<KlipyGifItem[]> {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const limit = clampPerPage(perPage);
+    let result: Record<string, unknown>;
+    try {
+      await this.fresh();
+      result = await this.call(
+        'GET',
+        `/klipy/gifs/search?q=${encodeURIComponent(trimmed)}&per_page=${limit}&format_filter=gif`,
+        undefined,
+        false,
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return [];
+      throw error;
+    }
+    return extractKlipyList(result)
+      .map(item => parseKlipyGif(item, this.base))
+      .filter((g): g is KlipyGifItem => g !== null);
   }
 
   async markDmRead(conversationId: string): Promise<void> {

@@ -26,7 +26,15 @@ export type DmMessage = {
   /** Display name, else username; absent on frames that omit both. */
   sender?: string;
   createdAt?: string;
+  replyToId?: string;
   attachments?: Attachment[];
+};
+
+export type DmTypingEvent = {
+  conversationId: string;
+  userId: string;
+  username?: string;
+  isTyping: boolean;
 };
 
 /** Count-only reaction state carried by negotiated DM events. */
@@ -141,7 +149,28 @@ function dmMessage(frame: Frame): DmMessage | undefined {
     keyVersion: d.key_version as number,
     sender: optionalText(d.display_name) ?? optionalText(d.username),
     createdAt: optionalText(d.created_at),
+    replyToId: optionalText(d.reply_to_id),
     attachments: attachments(d.attachments),
+  };
+}
+
+function dmTyping(frame: Frame): DmTypingEvent | undefined {
+  if (frame.type !== 'dm_typing') return undefined;
+  const d = frame.data;
+  if (
+    typeof d.conversation_id !== 'string' ||
+    !d.conversation_id ||
+    typeof d.user_id !== 'string' ||
+    !d.user_id ||
+    typeof d.is_typing !== 'boolean'
+  ) {
+    return undefined;
+  }
+  return {
+    conversationId: d.conversation_id,
+    userId: d.user_id,
+    username: optionalText(d.display_name) ?? optionalText(d.username),
+    isTyping: d.is_typing,
   };
 }
 
@@ -205,6 +234,8 @@ export class DmSocket {
   onMessageDeleted:
     ((event: { conversationId: string; messageId: string }) => void) | null =
     null;
+  /** Valid typing indicator frame for the subscribed DM. */
+  onTyping: ((event: DmTypingEvent) => void) | null = null;
   /** Called when the server or network drops the socket (not on close()). */
   get onDropped(): (() => void) | null {
     return this.dropListener;
@@ -270,6 +301,8 @@ export class DmSocket {
     if (reaction) this.onReaction?.(reaction);
     const deleted = dmMessageDeleted(frame);
     if (deleted) this.onMessageDeleted?.(deleted);
+    const typing = dmTyping(frame);
+    if (typing) this.onTyping?.(typing);
   }
 
   private notifyDrop(): void {
@@ -431,19 +464,37 @@ export class DmSocket {
     );
   }
 
+  /** Sends a typing indicator frame; silently no-ops if the socket is closed. */
+  sendTyping(conversationId: string, isTyping: boolean): void {
+    if (!this.usable()) return;
+    try {
+      this.sendFrame('dm_typing', {
+        conversation_id: conversationId,
+        is_typing: isTyping,
+      });
+    } catch {
+      // Typing indicators are best-effort.
+    }
+  }
+
   /** Sends ciphertext and resolves with the server-assigned message id. */
   async send(
     conversationId: string,
     ciphertext: string,
     keyVersion: number,
     nonce: string,
+    options?: { replyToId?: string },
   ): Promise<string> {
-    this.sendFrame('dm_message', {
+    const data: Record<string, unknown> = {
       conversation_id: conversationId,
       content: ciphertext,
       key_version: keyVersion,
       nonce,
-    });
+    };
+    if (options?.replyToId) {
+      data.reply_to_id = options.replyToId;
+    }
+    this.sendFrame('dm_message', data);
     return this.wait(
       f =>
         f.type === 'dm_message_ack' &&
@@ -473,6 +524,7 @@ export class DmSocket {
     this.onMessage = null;
     this.onReaction = null;
     this.onMessageDeleted = null;
+    this.onTyping = null;
     this.cleanup();
     this.failAll(new Error('Socket closed'));
     this.socket.close();
