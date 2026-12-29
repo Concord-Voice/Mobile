@@ -57,6 +57,27 @@ function matchesPerson(
   );
 }
 
+function addMatchingParticipant(
+  out: LocalSearchHit[],
+  seen: Set<string>,
+  needle: string,
+  selfUserId: string | null,
+  participant: { userId: string; username: string; displayName?: string },
+): void {
+  if (out.length >= MAX_RESULTS_PER_CATEGORY) return;
+  if (participant.userId === selfUserId || seen.has(participant.userId)) return;
+  const title = participant.displayName ?? participant.username;
+  if (!matchesPerson(needle, title, participant.username)) return;
+  seen.add(participant.userId);
+  out.push({
+    kind: 'person',
+    id: `person:${participant.userId}`,
+    title,
+    subtitle: `@${participant.username}`,
+    userId: participant.userId,
+  });
+}
+
 function searchPeople(
   needle: string,
   friends: readonly Friend[],
@@ -68,33 +89,14 @@ function searchPeople(
 
   for (const friend of friends) {
     if (out.length >= MAX_RESULTS_PER_CATEGORY) break;
-    const title = friend.displayName ?? friend.username;
-    if (!matchesPerson(needle, title, friend.username)) continue;
-    seen.add(friend.userId);
-    out.push({
-      kind: 'person',
-      id: `person:${friend.userId}`,
-      title,
-      subtitle: `@${friend.username}`,
-      userId: friend.userId,
-    });
+    addMatchingParticipant(out, seen, needle, null, friend);
   }
 
   for (const conv of conversations) {
     if (out.length >= MAX_RESULTS_PER_CATEGORY) break;
     for (const p of conv.participants) {
       if (out.length >= MAX_RESULTS_PER_CATEGORY) break;
-      if (p.userId === selfUserId || seen.has(p.userId)) continue;
-      const title = p.displayName ?? p.username;
-      if (!matchesPerson(needle, title, p.username)) continue;
-      seen.add(p.userId);
-      out.push({
-        kind: 'person',
-        id: `person:${p.userId}`,
-        title,
-        subtitle: `@${p.username}`,
-        userId: p.userId,
-      });
+      addMatchingParticipant(out, seen, needle, selfUserId, p);
     }
   }
 
@@ -168,6 +170,28 @@ function searchChannels(
   return { hits, channelNameById, blockedChannelIds };
 }
 
+function collectScopeMessages(
+  hits: LocalSearchHit[],
+  needle: string,
+  scopeId: string,
+  scopeLabel: string,
+  list: readonly MessageWithStatus[],
+): void {
+  for (const msg of list) {
+    if (hits.length >= MAX_RESULTS_PER_CATEGORY) break;
+    if (msg.decryptFailed || !msg.content) continue;
+    if (!msg.content.toLowerCase().includes(needle)) continue;
+    hits.push({
+      kind: 'message',
+      id: `msg:${scopeId}:${msg.id}`,
+      title: `${msg.username} in ${scopeLabel}`,
+      subtitle: msg.content,
+      scopeId,
+      messageId: msg.id,
+    });
+  }
+}
+
 function searchMessages(
   needle: string,
   messagesByScope: ReadonlyMap<string, readonly MessageWithStatus[]>,
@@ -179,19 +203,7 @@ function searchMessages(
     if (hits.length >= MAX_RESULTS_PER_CATEGORY) break;
     if (blockedChannelIds.has(scopeId)) continue;
     const scopeLabel = channelNameById.get(scopeId) ?? 'Conversation';
-    for (const msg of list) {
-      if (hits.length >= MAX_RESULTS_PER_CATEGORY) break;
-      if (msg.decryptFailed || !msg.content) continue;
-      if (!msg.content.toLowerCase().includes(needle)) continue;
-      hits.push({
-        kind: 'message',
-        id: `msg:${scopeId}:${msg.id}`,
-        title: `${msg.username} in ${scopeLabel}`,
-        subtitle: msg.content,
-        scopeId,
-        messageId: msg.id,
-      });
-    }
+    collectScopeMessages(hits, needle, scopeId, scopeLabel, list);
   }
   return hits;
 }
