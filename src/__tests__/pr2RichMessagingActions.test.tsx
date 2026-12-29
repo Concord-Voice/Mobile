@@ -566,6 +566,191 @@ describe('#199 PR 2 — Action, Pins, Emoji, and GIF UI sheets', () => {
     expect(tree.root.findAllByType(EmojiPickerSheet)[0].props.visible).toBe(false);
     expect(alertSpy).not.toHaveBeenCalled();
   });
+
+  it('exercises edit, reply, cancel, pin, delete, block, typing, and GIF send in Chat', async () => {
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const blockUser = jest.fn().mockResolvedValue(undefined);
+    const trendingGifs = jest.fn().mockResolvedValue([
+      {
+        slug: 'wave-gif',
+        title: 'Wave GIF',
+        uri: 'https://api.example/klipy/media?url=https%3A%2F%2Fcdn.example%2Fwave.gif',
+      },
+    ]);
+    const mediaSource = jest.fn(uri => ({
+      uri,
+      headers: { Authorization: 'Bearer tok' },
+    }));
+    const fakeConv = {
+      lines: [
+        { id: MID, userId: 'peer', sender: 'Alice', text: 'Original' },
+        { id: MID2, userId: 'me', sender: 'You', text: 'Mine' },
+      ],
+      dropped: false,
+      hasOlder: false,
+      loadingOlder: false,
+      activeTypers: ['Alice', 'Bob'],
+      onChange: null as (() => void) | null,
+      start: jest.fn().mockResolvedValue(undefined),
+      close: jest.fn(),
+      send: jest.fn().mockResolvedValue(undefined),
+      sendTyping: jest.fn(),
+      loadPins: jest.fn().mockResolvedValue([]),
+      togglePin: jest.fn().mockResolvedValue(true),
+      unpinMessage: jest.fn().mockResolvedValue(undefined),
+      toggleReaction: jest.fn().mockResolvedValue(undefined),
+      editMessage: jest.fn().mockResolvedValue(undefined),
+      deleteMessage: jest.fn().mockResolvedValue({
+        ok: false,
+        refusal: { view: 'unavailable' as const },
+      }),
+    };
+
+    useSession.setState({
+      stage: { kind: 'signed_in', userId: 'me' },
+      api: {
+        gif: jest.fn().mockResolvedValue(null),
+        blockUser,
+        trendingGifs,
+        searchGifs: jest.fn().mockResolvedValue([]),
+        mediaSource,
+      } as unknown as ConcordApi,
+      identity: 'id' as never,
+    });
+    const tree = await renderNode(
+      <SafeAreaProvider>
+        <Chat
+          dm={{ id: CID, title: 'Alice', unreadCount: 0, lastActivity: '' }}
+          onBack={jest.fn()}
+          open={() => fakeConv as unknown as Conversation}
+        />
+      </SafeAreaProvider>,
+    );
+
+    expect(allText(tree)).toContain('Alice and Bob are typing…');
+
+    // Open action sheet via longPress on our own message, edit it, and save
+    const sheet = tree.root.findByType(MessageActionSheet);
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onEdit(fakeConv.lines[1]);
+    });
+    expect(allText(tree)).toContain('Editing message');
+    await pressByLabel(tree, 'Save edit');
+    expect(fakeConv.editMessage).toHaveBeenCalledWith(MID2, 'Mine');
+
+    // Reply + Cancel
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onReply(fakeConv.lines[0]);
+    });
+    expect(allText(tree)).toContain('Replying to Alice');
+    await pressByLabel(tree, 'Cancel reply or edit');
+
+    // Reply + Send
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onReply(fakeConv.lines[0]);
+    });
+    const msgInput = tree.root.findByProps({ accessibilityLabel: 'Message' });
+    await ReactTestRenderer.act(async () => {
+      msgInput.props.onChangeText('hi back');
+    });
+    expect(fakeConv.sendTyping).toHaveBeenCalledWith(true);
+    await pressByLabel(tree, 'Send');
+    expect(fakeConv.send).toHaveBeenCalledWith('hi back', { replyToId: MID });
+
+    // Pin, Delete (confirm alert), Block (confirm alert)
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onTogglePin(fakeConv.lines[1]);
+    });
+    expect(fakeConv.togglePin).toHaveBeenCalledWith(MID2);
+
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onDelete(fakeConv.lines[1]);
+    });
+    const deleteBtns = alertSpy.mock.calls[0]?.[2] ?? [];
+    await ReactTestRenderer.act(async () => {
+      deleteBtns[1]?.onPress?.();
+      await new Promise<void>(resolve => setImmediate(resolve));
+    });
+    expect(fakeConv.deleteMessage).toHaveBeenCalledWith(MID2);
+
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onBlockUser(fakeConv.lines[0]);
+    });
+    const blockBtns = alertSpy.mock.calls[1]?.[2] ?? [];
+    await ReactTestRenderer.act(async () => {
+      blockBtns[1]?.onPress?.();
+      await new Promise<void>(resolve => setImmediate(resolve));
+    });
+    expect(blockUser).toHaveBeenCalledWith('peer');
+
+    // GIF picker -> send GIF
+    await pressByLabel(tree, 'Open GIF picker');
+    await ReactTestRenderer.act(async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    });
+    await pressByLabel(tree, 'Wave GIF');
+    expect(fakeConv.send).toHaveBeenCalledWith('', {
+      gifSlug: 'wave-gif',
+      replyToId: undefined,
+    });
+  });
+
+  it('tracks typing expiry and sends replyToId + gifSlug through Conversation.send', async () => {
+    const socket = {
+      send: jest.fn().mockResolvedValue(MID),
+      sendTyping: jest.fn(),
+      close: jest.fn(),
+    };
+    const api = {
+      wsReconnect: { active: true },
+      dmKey: jest.fn().mockResolvedValue({ wrappedKey: 'w', keyVersion: 1 }),
+      deleteDmMessageResult: jest
+        .fn()
+        .mockResolvedValueOnce({ ok: false, refusal: { view: 'unavailable' } })
+        .mockResolvedValueOnce({ ok: true }),
+    } as unknown as ConcordApi;
+
+    const conv = new Conversation(api, 'id' as never, CID, 'me');
+    (conv as unknown as { socket: typeof socket; current: number; keyFor: () => Promise<string> }).socket = socket;
+    (conv as unknown as { current: number }).current = 1;
+    (conv as unknown as { keyFor: () => Promise<string> }).keyFor = async () => 'k';
+
+    // Typing indicator receive + sendTyping
+    (conv as unknown as { receiveTyping: (e: unknown) => void }).receiveTyping({
+      conversationId: CID,
+      userId: 'peer',
+      username: 'Alice',
+      isTyping: true,
+    });
+    expect(conv.activeTypers).toEqual(['Alice']);
+    (conv as unknown as { receiveTyping: (e: unknown) => void }).receiveTyping({
+      conversationId: CID,
+      userId: 'peer',
+      isTyping: false,
+    });
+    expect(conv.activeTypers).toEqual([]);
+    conv.sendTyping(true);
+    expect(socket.sendTyping).toHaveBeenCalledWith(CID, true);
+
+    // send with replyToId + gifSlug
+    await conv.send('', { replyToId: MID2, gifSlug: 'happy-cat' });
+    expect(socket.send).toHaveBeenCalledWith(
+      CID,
+      expect.stringContaining('happy-cat'),
+      1,
+      expect.any(String),
+      { replyToId: MID2 },
+    );
+
+    // deleteMessage via deleteDmMessageResult
+    conv.lines = [{ id: MID, userId: 'me', sender: 'You', text: 'gone' }];
+    expect((await conv.deleteMessage(MID)).ok).toBe(false);
+    expect(conv.lines).toHaveLength(1);
+    expect((await conv.deleteMessage(MID)).ok).toBe(true);
+    expect(conv.lines).toHaveLength(0);
+
+    conv.close();
+  });
 });
 
 describe('#199 PR 2 — ConcordApi message actions & KLIPY search', () => {
