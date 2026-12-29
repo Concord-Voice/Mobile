@@ -1093,6 +1093,65 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
       reject("E_CONCORD_CRYPTO_AUTHENTICATIONFAILED", "Crypto operation failed", nil)
     }
   }
+
+  @objc(analyzeImageBackdrop:headers:resolve:reject:)
+  func analyzeImageBackdrop(
+    _ uri: String,
+    headers: NSDictionary,
+    resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    var stringHeaders: [String: String] = [:]
+    for (k, v) in headers {
+      if let ks = k as? String, let vs = v as? String {
+        stringHeaders[ks] = vs
+      }
+    }
+    DispatchQueue.global(qos: .utility).async {
+      guard let sample = ConcordImageBackdropAnalyzer.analyze(uri: uri, headers: stringHeaders) else {
+        resolve(NSNull())
+        return
+      }
+      resolve(sample.toDictionary())
+    }
+  }
+
+  @objc(fetchLinkPreviewHop:headers:maxBytes:resolve:reject:)
+  func fetchLinkPreviewHop(
+    _ url: String,
+    headers: NSDictionary,
+    maxBytes: Double,
+    resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    var stringHeaders: [String: String] = [:]
+    for (k, v) in headers {
+      if let ks = k as? String, let vs = v as? String {
+        stringHeaders[ks] = vs
+      }
+    }
+    let limit = maxBytes.isFinite && maxBytes > 0 ? Int(min(maxBytes, 12.0 * 1024.0 * 1024.0)) : 256 * 1024
+    DispatchQueue.global(qos: .utility).async {
+      do {
+        let result = try ConcordHttpFetcher.fetchLinkPreviewHop(
+          rawUrl: url,
+          headers: stringHeaders,
+          maxBytes: limit
+        )
+        resolve(result.toDictionary())
+      } catch ConcordLinkPreviewError.invalidUrl {
+        reject("E_CONCORD_PREVIEW_INVALID_URL", "Invalid URL", nil)
+      } catch ConcordLinkPreviewError.unsupportedScheme {
+        reject("E_CONCORD_PREVIEW_UNSUPPORTED_SCHEME", "Unsupported scheme", nil)
+      } catch ConcordLinkPreviewError.blockedAddress {
+        reject("E_CONCORD_PREVIEW_BLOCKED_ADDRESS", "Blocked address", nil)
+      } catch ConcordLinkPreviewError.timeout {
+        reject("E_CONCORD_PREVIEW_TIMEOUT", "Request timed out", nil)
+      } catch {
+        reject("E_CONCORD_PREVIEW_NETWORK_ERROR", "Network error", nil)
+      }
+    }
+  }
 }
 
 /// The previewer's one item. It drops itself once the previewer closes.

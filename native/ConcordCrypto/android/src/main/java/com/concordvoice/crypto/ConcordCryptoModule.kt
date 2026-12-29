@@ -1165,6 +1165,30 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
     }
   }
 
+  @ReactMethod
+  fun analyzeImageBackdrop(uri: String, headers: ReadableMap?, promise: Promise) {
+    attachmentExecutor.execute {
+      try {
+        promise.resolve(ConcordLinkPreviewHelper.analyzeImageBackdrop(uri, headers))
+      } catch (_: Exception) {
+        promise.resolve(null)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun fetchLinkPreviewHop(url: String, headers: ReadableMap?, maxBytes: Double, promise: Promise) {
+    attachmentExecutor.execute {
+      try {
+        promise.resolve(ConcordLinkPreviewHelper.fetchLinkPreviewHop(url, headers, maxBytes))
+      } catch (e: LinkPreviewException) {
+        promise.reject(e.code, "Link preview request failed")
+      } catch (_: Exception) {
+        promise.reject("E_CONCORD_PREVIEW_NETWORK_ERROR", "Link preview request failed")
+      }
+    }
+  }
+
   private companion object {
     const val PROMPT_TIMEOUT_MINUTES = 5L
     const val SAVE_REQUEST = 0x5A7E

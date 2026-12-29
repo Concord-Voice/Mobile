@@ -83,7 +83,11 @@ function ChannelList({
   onSelect: (channel: Channel) => void;
 }>) {
   const theme = useTheme();
-  if (channels.length === 0) {
+  const visible = useMemo(
+    () => channels.filter(c => !c.linked_voice_channel_id),
+    [channels],
+  );
+  if (visible.length === 0) {
     return (
       <EmptyState
         title="No channels"
@@ -93,7 +97,7 @@ function ChannelList({
   }
   return (
     <FlatList
-      data={channels}
+      data={visible}
       keyExtractor={c => c.id}
       renderItem={({ item }) => (
         <Pressable
@@ -436,7 +440,12 @@ export function ServerDrawer({
         ]}
       >
         <View style={[styles.header, { borderBottomColor: theme.border }]}>
-          <Avatar name={server.name} size={36} square />
+          <Avatar
+            name={server.name}
+            imageUrl={server.icon_url}
+            serverBase={api?.apiOrigin}
+            size={36}
+          />
           <Text
             numberOfLines={1}
             style={[displayFontStyle(17), styles.flex, { color: theme.text }]}

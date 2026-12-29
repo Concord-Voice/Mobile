@@ -48,6 +48,7 @@ import { EmojiPickerSheet } from './components/EmojiPickerSheet';
 import { EmptyState } from './components/EmptyState';
 import { GifPickerSheet } from './components/GifPickerSheet';
 import { Icon } from './components/Icon';
+import { LinkPreviewList } from './components/LinkPreviewList';
 import { MessageActionSheet } from './components/MessageActionSheet';
 import { MessageMarkdown } from './components/MessageMarkdown';
 import { PinnedMessagesModal } from './components/PinnedMessagesModal';
@@ -266,6 +267,14 @@ function ChannelMessageBubble({
           </Text>
         ) : null}
       </Pressable>
+      {!item.unreadable && item.text ? (
+        <LinkPreviewList
+          messageId={item.id}
+          text={item.text}
+          embedsSuppressed={item.embedsSuppressed}
+          decryptFailed={item.unreadable}
+        />
+      ) : null}
       {item.gifSlug && api ? (
         <GifView
           api={api}
@@ -680,16 +689,34 @@ export function ChannelChatScreen({
   const handleSendGif = (slug: string) => {
     if (!canSend || !ws || sending) return;
     const gen = loadGenRef.current;
+    const replyId = replyTarget?.id;
     setSending(true);
     setError(null);
     sendChannelTextMessage(ws, channel.id, '', {
       gifSlug: slug,
-      replyToId: replyTarget?.id,
+      replyToId: replyId,
     })
-      .then(() => {
-        if (mountedRef.current && loadGenRef.current === gen) {
-          setReplyTarget(null);
-        }
+      .then(messageId => {
+        if (!mountedRef.current || loadGenRef.current !== gen) return;
+        const nowIso = new Date().toISOString();
+        const selfMember = myUserId
+          ? (useMemberStore.getState().membersByServer.get(server.id) ?? []).find(
+              m => m.userId === myUserId,
+            )
+          : undefined;
+        useChatStore.getState().addMessage(channel.id, {
+          id: messageId,
+          channel_id: channel.id,
+          user_id: myUserId ?? '',
+          username: selfMember?.displayName ?? selfMember?.username ?? 'You',
+          content: '',
+          gif_slug: slug,
+          created_at: nowIso,
+          updated_at: nowIso,
+          ...(replyId ? { reply_to_id: replyId } : {}),
+        });
+        markSeen([messageId]);
+        setReplyTarget(null);
       })
       .catch(err => {
         if (mountedRef.current && loadGenRef.current === gen) {
@@ -807,13 +834,6 @@ export function ChannelChatScreen({
   ).current;
   const still = useReduceMotion();
   const attachmentCacheGen = useSecurityStore(s => s.attachmentCacheGen);
-  const hasGifs = useMemo(
-    () =>
-      lines.some(
-        l => l.gifSlug || l.attachments?.some(a => a.fileType === 'animated'),
-      ),
-    [lines],
-  );
   const membersById = useMemo(
     () => new Map(members.map(m => [m.userId, m])),
     [members],
@@ -840,7 +860,7 @@ export function ChannelChatScreen({
   );
 
   useEffect(() => {
-    if (!api || !hasGifs || typeof api.loadGifsAutomatically !== 'function') {
+    if (!api || typeof api.loadGifsAutomatically !== 'function') {
       return;
     }
     let live = true;
@@ -855,7 +875,7 @@ export function ChannelChatScreen({
     return () => {
       live = false;
     };
-  }, [api, hasGifs]);
+  }, [api]);
 
   const modeLabel = formatChannelModeLabel(editTarget, replyTarget);
 
@@ -907,7 +927,7 @@ export function ChannelChatScreen({
         onEndReached={handleLoadOlder}
         onEndReachedThreshold={0.2}
         ListFooterComponent={renderFooter}
-        renderItem={({ item }) => (
+        renderItem={({ item, index }) => (
           <ChannelMessageBubble
             item={item}
             repliedLine={
@@ -918,7 +938,7 @@ export function ChannelChatScreen({
             mentionContext={mentionContext}
             senderMember={membersById.get(item.userId)}
             api={api}
-            visible={seen.has(item.id)}
+            visible={seen.has(item.id) || index < 4}
             autoGifs={autoGifs}
             still={still}
             attachmentCacheGen={attachmentCacheGen}

@@ -14,6 +14,7 @@ import {
 } from '../ConcordCrypto';
 import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import { e2eeService } from '../e2ee/e2eeService';
+import { extension, parseKeyVersion } from '../state/conversation';
 import { useChannelStore } from '../stores/channelStore';
 import { useChatStore } from '../stores/chatStore';
 import { useMemberStore } from '../stores/memberStore';
@@ -65,38 +66,6 @@ export async function hydrateServerDrawerData(
   await Promise.allSettled(tasks);
 }
 
-function attachmentExtension(mime: string): string {
-  const base = mime.split(';')[0].trim().toLowerCase();
-  switch (base) {
-    case 'image/jpeg':
-      return 'jpg';
-    case 'image/png':
-      return 'png';
-    case 'image/gif':
-      return 'gif';
-    case 'image/webp':
-      return 'webp';
-    case 'video/mp4':
-      return 'mp4';
-    case 'video/quicktime':
-      return 'mov';
-    case 'video/webm':
-      return 'webm';
-    case 'audio/mpeg':
-      return 'mp3';
-    case 'audio/mp4':
-      return 'm4a';
-    case 'application/pdf':
-      return 'pdf';
-    case 'text/plain':
-      return 'txt';
-    case 'text/markdown':
-      return 'md';
-    default:
-      return 'bin';
-  }
-}
-
 export async function openChannelAttachment(
   api: ConcordApi,
   channelId: string,
@@ -105,19 +74,15 @@ export async function openChannelAttachment(
 ): Promise<{ uri: string; size: number }> {
   const { url, headers } = await api.attachmentRequest(attachment.id);
   const file = await downloadAttachment(url, headers, maxBytes);
-  const version =
-    typeof file.keyVersion === 'number' &&
-    Number.isSafeInteger(file.keyVersion) &&
-    file.keyVersion >= 1
-      ? file.keyVersion
-      : undefined;
-  const key = version
-    ? await e2eeService.getChannelKeyByVersion(channelId, version)
-    : await e2eeService.getChannelKey(channelId);
+  const version = parseKeyVersion(file.keyVersion);
+  const key =
+    version !== null
+      ? await e2eeService.getChannelKeyByVersion(channelId, version)
+      : await e2eeService.getChannelKey(channelId);
   return decryptAttachment(
     file.id,
     key,
-    attachmentExtension(attachment.mimeType || file.mimeType || ''),
+    extension(attachment.mimeType || file.mimeType || ''),
   );
 }
 

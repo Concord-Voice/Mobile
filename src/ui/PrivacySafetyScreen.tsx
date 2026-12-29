@@ -17,11 +17,23 @@ import {
 } from 'react-native';
 import { nativeAttester } from '../ConcordAttest';
 import { authenticateAppLock } from '../ConcordSecurity';
+import { useLinkPreviewStore } from '../stores/linkPreviewStore';
 import {
   INACTIVITY_TIMEOUT_OPTIONS,
   useSecurityStore,
 } from '../stores/securityStore';
+import type { LinkPreviewPolicyMode } from '../utils/linkPreview';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
+
+const LINK_PREVIEW_MODES: ReadonlyArray<{
+  mode: LinkPreviewPolicyMode;
+  label: string;
+}> = [
+  { mode: 'deny_all', label: 'Ask every time' },
+  { mode: 'allow_exceptions', label: 'Trusted only' },
+  { mode: 'deny_exceptions', label: 'Allow except blocked' },
+  { mode: 'allow_all', label: 'Allow all' },
+];
 
 function timeoutLabel(seconds: number): string {
   if (seconds === 0) return 'Immediate';
@@ -56,6 +68,13 @@ export function PrivacySafetyScreen({
   const ownSafetyNumber = useSecurityStore(s => s.ownSafetyNumber);
   const verifiedDevices = useSecurityStore(s => s.verifiedDevices);
   const updatePrefs = useSecurityStore(s => s.updatePrefs);
+  const linkPreviewPolicy = useLinkPreviewStore(s => s.policy);
+  const setLinkPreviewMode = useLinkPreviewStore(s => s.setMode);
+  const setStripTrackingParams = useLinkPreviewStore(
+    s => s.setStripTrackingParams,
+  );
+  const removeAllowDomain = useLinkPreviewStore(s => s.removeAllowDomain);
+  const removeDenyDomain = useLinkPreviewStore(s => s.removeDenyDomain);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [attestStatus, setAttestStatus] = useState('Checking…');
   const [busy, setBusy] = useState(false);
@@ -338,6 +357,138 @@ export function PrivacySafetyScreen({
             No verified devices recorded yet.
           </Text>
         )}
+      </View>
+
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+        ]}
+      >
+        <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
+          Link Previews
+        </Text>
+        <Text style={[bodyFontStyle(13), { color: theme.textMuted }]}>
+          Previews are fetched directly from your device so Concord servers
+          never see the URLs you view.
+        </Text>
+        <View style={styles.chipRow}>
+          {LINK_PREVIEW_MODES.map(item => {
+            const active = linkPreviewPolicy.mode === item.mode;
+            return (
+              <Pressable
+                key={item.mode}
+                accessibilityRole="button"
+                accessibilityLabel={`Link previews ${item.label}`}
+                accessibilityState={{ selected: active }}
+                style={[
+                  styles.chip,
+                  {
+                    borderColor: active ? theme.accent : theme.border,
+                    backgroundColor: active ? theme.bgActive : theme.bgPrimary,
+                  },
+                ]}
+                onPress={() => setLinkPreviewMode(item.mode)}
+              >
+                <Text style={[bodyFontStyle(13, active), { color: theme.text }]}>
+                  {item.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="Strip tracking parameters"
+          accessibilityState={{
+            checked: linkPreviewPolicy.stripTrackingParams !== false,
+          }}
+          style={[
+            styles.chip,
+            styles.selfStart,
+            {
+              borderColor:
+                linkPreviewPolicy.stripTrackingParams !== false
+                  ? theme.accent
+                  : theme.border,
+              backgroundColor:
+                linkPreviewPolicy.stripTrackingParams !== false
+                  ? theme.bgActive
+                  : theme.bgPrimary,
+            },
+          ]}
+          onPress={() =>
+            setStripTrackingParams(
+              linkPreviewPolicy.stripTrackingParams === false,
+            )
+          }
+        >
+          <Text style={[bodyFontStyle(13, true), { color: theme.text }]}>
+            Strip tracking params:{' '}
+            {linkPreviewPolicy.stripTrackingParams !== false ? 'On' : 'Off'}
+          </Text>
+        </Pressable>
+        {linkPreviewPolicy.allowDomains.length > 0 ? (
+          <View style={styles.chipRow}>
+            {linkPreviewPolicy.allowDomains.map(domain => (
+              <Pressable
+                key={`allow-${domain}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove trusted domain ${domain}`}
+                style={[
+                  styles.chip,
+                  {
+                    borderColor: theme.border,
+                    backgroundColor: theme.bgPrimary,
+                  },
+                ]}
+                onPress={() => removeAllowDomain(domain)}
+              >
+                <Text style={[bodyFontStyle(12), { color: theme.textSecondary }]}>
+                  {domain} ×
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+        {linkPreviewPolicy.denyDomains.length > 0 ? (
+          <View style={styles.chipRow}>
+            {linkPreviewPolicy.denyDomains.map(domain => (
+              <Pressable
+                key={`deny-${domain}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove blocked domain ${domain}`}
+                style={[
+                  styles.chip,
+                  {
+                    borderColor: theme.danger,
+                    backgroundColor: theme.bgPrimary,
+                  },
+                ]}
+                onPress={() => removeDenyDomain(domain)}
+              >
+                <Text style={[bodyFontStyle(12), { color: theme.textSecondary }]}>
+                  {domain} ×
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+      </View>
+
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+        ]}
+      >
+        <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
+          Third-Party Services
+        </Text>
+        <Text style={[bodyFontStyle(12.5), { color: theme.textMuted }]}>
+          Concord Voice is independently developed and not affiliated with or
+          endorsed by KLIPY.
+        </Text>
       </View>
     </ScrollView>
   );

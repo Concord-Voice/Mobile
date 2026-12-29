@@ -337,5 +337,14 @@ RCT_EXTERN_METHOD(copyToClipboard:(NSString *)text
 RCT_EXTERN_METHOD(pickAttachment:(NSString *)mode
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(analyzeImageBackdrop:(NSString *)uri
+                  headers:(NSDictionary *)headers
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(fetchLinkPreviewHop:(NSString *)url
+                  headers:(NSDictionary *)headers
+                  maxBytes:(double)maxBytes
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
 
 @end

@@ -211,7 +211,7 @@ async function handleChannelMessage(
       version,
     );
     const unwrapped = unwrapGifEnvelope(plaintext);
-    content = unwrapped.text;
+    content = unwrapped.text.trim().length === 0 ? '' : unwrapped.text;
     gifSlug = unwrapped.gifSlug ?? gifSlug;
     decryptFailed = false;
   } catch {

@@ -1583,3 +1583,93 @@ export async function pickAttachment(
   }
   return { uri, name, mimeType, size };
 }
+
+export type ImageBackdropSample = {
+  hasTransparency: boolean;
+  hasOpaquePixels: boolean;
+  r: number;
+  g: number;
+  b: number;
+};
+
+/**
+ * Samples a 32x32 downscale of an image natively (no redirects/cookies, 2 MiB cap)
+ * to detect transparent pixels and compute the alpha-weighted foreground RGB.
+ * Returns null when the native method is unavailable (e.g. Jest) or decoding fails.
+ */
+export async function analyzeImageBackdrop(
+  uri: string,
+  headers?: Record<string, string>,
+): Promise<ImageBackdropSample | null> {
+  const mod = NativeModules.ConcordCryptoModule as
+    | {
+        analyzeImageBackdrop?: (
+          u: string,
+          h: Record<string, string>,
+        ) => Promise<unknown>;
+      }
+    | undefined;
+  if (typeof mod?.analyzeImageBackdrop !== 'function') {
+    return null;
+  }
+  const raw = await mod.analyzeImageBackdrop(uri, headers ?? {});
+  if (raw == null) return null;
+  const rec = asRecord(raw);
+  if (
+    typeof rec.hasTransparency !== 'boolean' ||
+    typeof rec.hasOpaquePixels !== 'boolean' ||
+    typeof rec.r !== 'number' ||
+    typeof rec.g !== 'number' ||
+    typeof rec.b !== 'number'
+  ) {
+    return null;
+  }
+  return {
+    hasTransparency: rec.hasTransparency,
+    hasOpaquePixels: rec.hasOpaquePixels,
+    r: rec.r,
+    g: rec.g,
+    b: rec.b,
+  };
+}
+
+export type LinkPreviewHopResponse = {
+  status: number;
+  location: string | null;
+  contentType: string;
+  bodyBase64: string;
+  truncated: boolean;
+};
+
+/**
+ * Performs a single SSRF-checked HTTPS GET hop natively (no redirects, no cookies,
+ * Tier 1/Tier 2 egress IP blocking, bounded body size).
+ */
+export async function fetchLinkPreviewHop(
+  url: string,
+  headers: Record<string, string>,
+  maxBytes: number,
+): Promise<LinkPreviewHopResponse> {
+  const mod = NativeModules.ConcordCryptoModule as
+    | {
+        fetchLinkPreviewHop?: (
+          u: string,
+          h: Record<string, string>,
+          m: number,
+        ) => Promise<unknown>;
+      }
+    | undefined;
+  if (typeof mod?.fetchLinkPreviewHop !== 'function') {
+    throw Object.assign(new Error('Link preview fetcher unavailable'), {
+      code: 'E_CONCORD_PREVIEW_UNAVAILABLE',
+    });
+  }
+  const rec = asRecord(await mod.fetchLinkPreviewHop(url, headers, maxBytes));
+  return {
+    status: count(rec.status),
+    location: optionalString(rec.location),
+    contentType: typeof rec.contentType === 'string' ? rec.contentType : '',
+    bodyBase64: typeof rec.bodyBase64 === 'string' ? rec.bodyBase64 : '',
+    truncated: rec.truncated === true,
+  };
+}

@@ -11,6 +11,7 @@ import {
 } from '../../utils/schemeColors';
 import { bodyFontStyle, useTheme } from '../theme';
 import { useIdentityImageSource } from './useIdentityImageSource';
+import { useImageBackdrop } from './useImageBackdrop';
 
 const PRESENCE_FALLBACK: Record<PresenceStatus, string> = {
   online: '#43b581',
@@ -48,6 +49,7 @@ export function Avatar({
   const [failedUri, setFailedUri] = useState<string | null>(null);
   const activeSource =
     imageSource && imageSource.uri !== failedUri ? imageSource : undefined;
+  const imageBackdrop = useImageBackdrop(activeSource);
   const borderRadius = square ? Math.round(size * 0.32) : size / 2;
   const dotSize = Math.max(10, Math.round(size * 0.3));
   let dotColor: string | undefined;
@@ -56,6 +58,10 @@ export function Avatar({
   } else if (status) {
     dotColor = PRESENCE_FALLBACK[status];
   }
+  // Never paint the magenta/pink identity swatch behind a loaded or loading image.
+  const backgroundColor = activeSource
+    ? (imageBackdrop ?? theme.bgTertiary)
+    : (swatch?.backgroundColor ?? theme.accent);
 
   return (
     <View style={[styles.wrap, { width: size, height: size }]}>
@@ -67,7 +73,7 @@ export function Avatar({
             width: size,
             height: size,
             borderRadius,
-            backgroundColor: swatch?.backgroundColor ?? theme.accent,
+            backgroundColor,
             borderColor: borderColor ?? 'transparent',
           },
         ]}

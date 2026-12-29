@@ -61,7 +61,6 @@ function FolderCard({
               imageUrl={m.icon_url}
               serverBase={serverBase}
               size={18}
-              square
             />
           ))}
         </View>
@@ -93,7 +92,6 @@ function FolderCard({
                 imageUrl={srv.icon_url}
                 serverBase={serverBase}
                 size={36}
-                square
               />
               <Text
                 numberOfLines={1}
@@ -138,7 +136,6 @@ function ServerCard({
         imageUrl={server.icon_url}
         serverBase={serverBase}
         size={42}
-        square
       />
       <View style={styles.meta}>
         <Text
