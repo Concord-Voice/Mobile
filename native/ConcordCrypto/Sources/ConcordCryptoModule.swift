@@ -1,7 +1,10 @@
 import Foundation
 import LocalAuthentication
+import PhotosUI
 import QuickLook
 import React
+import UIKit
+import UniformTypeIdentifiers
 
 /// React Native bridge for ConcordCryptoService. Errors reject with a stable code only, never
 /// with key material, plaintext or an underlying system message.
@@ -28,6 +31,8 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
   // The previewer on screen and its data source, kept alive while it shows; main queue only.
   private weak var shown: QLPreviewController?
   private var preview: AttachmentPreview?
+  private weak var pickerController: UIViewController?
+  private var pickerDelegate: AttachmentPickerDelegate?
 
   override init() {
     super.init()
@@ -43,8 +48,15 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
       self.shown?.dismiss(animated: false)
       self.shown = nil
       self.preview = nil
+      self.pickerController?.dismiss(animated: false)
+      self.pickerController = nil
+      self.pickerDelegate?.cancelIfPending()
+      self.pickerDelegate = nil
     }
-    attachmentQueue.async { self.service.attachments.clear() }
+    attachmentQueue.async {
+      self.service.attachments.clear()
+      Self.clearPickedDirectory()
+    }
     queue.async {
       self.authorityQueue.sync { self.service.store.releaseAll() }
     }
@@ -697,6 +709,7 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     }
     run(resolve, reject, on: attachmentQueue) {
       self.service.attachments.clear()
+      Self.clearPickedDirectory()
       return NSNull()
     }
   }
@@ -981,6 +994,75 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     resolve(NSNull())
   }
 
+  @objc func copyToClipboard(
+    _ text: String, sensitive: Bool, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    DispatchQueue.main.async {
+      var options: [UIPasteboard.OptionsKey: Any] = [:]
+      if sensitive {
+        options[.localOnly] = true
+        options[.expirationDate] = Date().addingTimeInterval(60)
+      }
+      UIPasteboard.general.setItems([[UTType.plainText.identifier: text]], options: options)
+      resolve(NSNull())
+    }
+  }
+
+  @objc func pickAttachment(
+    _ mode: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    DispatchQueue.main.async {
+      guard self.shown == nil, self.pickerController == nil, self.pickerDelegate == nil,
+        let host = RCTPresentedViewController(),
+        host.viewIfLoaded?.window != nil, !host.isBeingDismissed, host.presentedViewController == nil
+      else {
+        resolve(NSNull())
+        return
+      }
+      weak var weakDelegate: AttachmentPickerDelegate?
+      let delegate = AttachmentPickerDelegate(
+        queue: self.attachmentQueue,
+        resolve: resolve,
+        reject: reject
+      ) { [weak self] in
+        self?.pickerController = nil
+        if let d = weakDelegate, self?.pickerDelegate === d {
+          self?.pickerDelegate = nil
+        }
+      }
+      weakDelegate = delegate
+      self.pickerDelegate = delegate
+      if mode == "media" {
+        var config = PHPickerConfiguration()
+        config.selectionLimit = 1
+        config.filter = .any(of: [.images, .videos])
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = delegate
+        picker.presentationController?.delegate = delegate
+        self.pickerController = picker
+        host.present(picker, animated: true)
+      } else {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = delegate
+        picker.presentationController?.delegate = delegate
+        self.pickerController = picker
+        host.present(picker, animated: true)
+      }
+    }
+  }
+
+  fileprivate static func pickedDirectory() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("concord-picked", isDirectory: true)
+  }
+
+  fileprivate static func clearPickedDirectory() {
+    let dir = pickedDirectory()
+    try? FileManager.default.removeItem(at: dir)
+  }
+
   @objc func authenticateAppLock(
     _ reason: String, resolve: @escaping RCTPromiseResolveBlock,
     reject: @escaping RCTPromiseRejectBlock
@@ -1032,4 +1114,179 @@ private final class AttachmentPreview: NSObject, QLPreviewControllerDataSource,
   { file as NSURL }
 
   func previewControllerDidDismiss(_ controller: QLPreviewController) { closed() }
+}
+
+/// Stages a single user-picked image, video, or document into `tmp/concord-picked`
+/// with complete file protection so `prepareUpload` can stream-encrypt it.
+private final class AttachmentPickerDelegate: NSObject, PHPickerViewControllerDelegate,
+  UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate
+{
+  private let queue: DispatchQueue
+  private let resolve: RCTPromiseResolveBlock
+  private let reject: RCTPromiseRejectBlock
+  private let finished: () -> Void
+  private let lock = NSLock()
+  private var cancelled = false
+  private var settled = false
+
+  init(
+    queue: DispatchQueue,
+    resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock,
+    finished: @escaping () -> Void
+  ) {
+    self.queue = queue
+    self.resolve = resolve
+    self.reject = reject
+    self.finished = finished
+  }
+
+  private func isCancelled() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return cancelled
+  }
+
+  func cancelIfPending() {
+    lock.lock()
+    cancelled = true
+    lock.unlock()
+    finishWithNil()
+  }
+
+  private func finishWithNil() {
+    DispatchQueue.main.async {
+      guard !self.settled else { return }
+      self.settled = true
+      self.finished()
+      self.resolve(NSNull())
+    }
+  }
+
+  private func finishWithResult(_ payload: [String: Any]) {
+    DispatchQueue.main.async {
+      guard !self.settled else { return }
+      self.settled = true
+      self.finished()
+      self.resolve(payload)
+    }
+  }
+
+  private func finishWithError(_ code: String) {
+    DispatchQueue.main.async {
+      guard !self.settled else { return }
+      self.settled = true
+      self.finished()
+      self.reject(code, "Attachment picker failed", nil)
+    }
+  }
+
+  private static func sanitizedExtension(from url: URL) -> String {
+    let ext = url.pathExtension.lowercased().filter { $0.isLetter || $0.isNumber }
+    return ext.isEmpty || ext.count > 12 ? "bin" : ext
+  }
+
+  private static func mimeType(for url: URL, fallbackType: UTType?) -> String {
+    if let type = UTType(filenameExtension: url.pathExtension), let mime = type.preferredMIMEType {
+      return mime
+    }
+    if let mime = fallbackType?.preferredMIMEType {
+      return mime
+    }
+    return "application/octet-stream"
+  }
+
+  private func stageFile(from sourceURL: URL, suggestedName: String?, fallbackType: UTType?) {
+    if isCancelled() {
+      finishWithNil()
+      return
+    }
+    let dir = ConcordCryptoModule.pickedDirectory()
+    var destURL: URL?
+    do {
+      try FileManager.default.createDirectory(
+        at: dir,
+        withIntermediateDirectories: true,
+        attributes: [.protectionKey: FileProtectionType.complete])
+      let ext = Self.sanitizedExtension(from: sourceURL)
+      let targetURL = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
+      let accessed = sourceURL.startAccessingSecurityScopedResource()
+      defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+      let vals = try sourceURL.resourceValues(forKeys: [.isRegularFileKey])
+      guard vals.isRegularFile == true else {
+        throw ConcordCryptoError.invalidInput
+      }
+      try FileManager.default.copyItem(at: sourceURL, to: targetURL)
+      destURL = targetURL
+      try FileManager.default.setAttributes(
+        [.protectionKey: FileProtectionType.complete], ofItemAtPath: targetURL.path)
+      if isCancelled() {
+        try? FileManager.default.removeItem(at: targetURL)
+        finishWithNil()
+        return
+      }
+      let attrs = try FileManager.default.attributesOfItem(atPath: targetURL.path)
+      let size = (attrs[.size] as? NSNumber)?.doubleValue ?? 0
+      let name = (suggestedName?.isEmpty == false ? suggestedName! : sourceURL.lastPathComponent)
+      let mime = Self.mimeType(for: sourceURL, fallbackType: fallbackType)
+      finishWithResult([
+        "uri": targetURL.absoluteString,
+        "name": name.isEmpty ? "attachment.\(ext)" : name,
+        "mimeType": mime,
+        "size": size,
+      ])
+    } catch {
+      if let targetURL = destURL {
+        try? FileManager.default.removeItem(at: targetURL)
+      }
+      finishWithError("E_CONCORD_CRYPTO_INVALIDINPUT")
+    }
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    finishWithNil()
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    finishWithNil()
+  }
+
+  func documentPicker(
+    _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
+  ) {
+    guard let first = urls.first else {
+      finishWithNil()
+      return
+    }
+    queue.async {
+      self.stageFile(from: first, suggestedName: first.lastPathComponent, fallbackType: nil)
+    }
+  }
+
+  func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+    picker.dismiss(animated: true)
+    guard let item = results.first else {
+      finishWithNil()
+      return
+    }
+    let provider = item.itemProvider
+    let typeId =
+      provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .movie) == true })
+      ?? provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true })
+      ?? provider.registeredTypeIdentifiers.first
+    guard let chosenType = typeId else {
+      finishWithNil()
+      return
+    }
+    let utType = UTType(chosenType)
+    provider.loadFileRepresentation(forTypeIdentifier: chosenType) { [weak self] url, error in
+      guard let self = self else { return }
+      guard error == nil, let url = url else {
+        self.finishWithError("E_CONCORD_CRYPTO_INVALIDINPUT")
+        return
+      }
+      // Copy immediately before loadFileRepresentation deletes its temporary URL.
+      self.stageFile(from: url, suggestedName: provider.suggestedName, fallbackType: utType)
+    }
+  }
 }

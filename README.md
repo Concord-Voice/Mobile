@@ -51,7 +51,10 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   still ask for a channel key to be wrapped to any public key it passes, so the JS
   bundle is inside the trust boundary. It also downloads and decrypts attachments
   (desktop's chunked v2/v3 envelopes and legacy single-shot blobs), file to file, one
-  8 MiB chunk in memory at a time. `Tests/attachment-vectors.json` holds desktop's own
+  8 MiB chunk in memory at a time, and exposes native `pickAttachment` (`PHPickerViewController` /
+  `UIDocumentPickerViewController` on iOS; `ACTION_OPEN_DOCUMENT` on Android) for chunked v3
+  uploads plus `copyToClipboard` (`localOnly` + 60s expiry on iOS; `EXTRA_IS_SENSITIVE` on
+  Android 13+). `Tests/attachment-vectors.json` holds desktop's own
   outcomes for those formats (`scripts/generate-attachment-vectors.mjs`), and the iOS and
   Android tests both check against it.
 - `src/ConcordCrypto.ts`: the typed JS bridge to that module.
@@ -119,13 +122,14 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   inline through `react-native-video`, paused until played: up to 64 MiB they preload
   once on screen, and a larger one, up to 256 MiB, asks first ("Large video, {size}. Tap
   to play"). A failed download says why and tries again on a tap; a video the phone
-  cannot play says so and names its format. The player has no AirPlay, buffers only
-  seconds on Android, and keeps its file from cache eviction while on screen. Android
-  leaves out media3's streaming formats, because the app plays only local files; media3
-  adds the auto-granted `ACCESS_NETWORK_STATE` permission. A long press of half a second
-  on any attachment up to 256 MiB except a GIF message (on a loaded video, on its name
-  above the player), or the screen-reader action "Share or save", is the only way a file
-  leaves the app, besides the iOS previewer's own share button. On iOS it downloads the
+  cannot play (or a `.webm` video on iOS) names its format and offers tap-to-open/share.
+  The player has no AirPlay, buffers only seconds on Android, and keeps its file from
+  cache eviction while on screen. Android leaves out media3's streaming formats, because
+  the app plays only local files; media3 adds the auto-granted `ACCESS_NETWORK_STATE`
+  permission. A long press of half a second on any attachment up to 256 MiB except a GIF
+  message (on a loaded video, on its name above the player), or the screen-reader action
+  "Share or save", is the main way a file leaves the app, besides the iOS previewer's own
+  share button and the tap-to-open/share fallback on unplayable or iOS `.webm` videos. On iOS it downloads the
   file if needed, then opens the share sheet, typed by the file's extension. On Android
   it first offers "Share…" and "Save to phone…" (the system save picker, which needs no
   storage permission), then downloads; dismissing the menu downloads nothing. One hold
@@ -146,7 +150,8 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   to add or remove yours. Choose **View reactions**, then an emoji to see who
   reacted without changing your own reaction. Older servers keep the previous DM
   experience. Replies, edit/delete/pin message actions, pinned messages, typing
-  indicators, a general emoji picker, and a proxied KLIPY GIF picker are built.
+  indicators, a general emoji picker, a proxied KLIPY GIF picker, encrypted attachment
+  uploads, and sensitive native clipboard copy ("Copy text") are built.
 - Persisted sessions (`src/state/session.ts`): after sign-in, the unlocked identity key
   is stored behind Face ID / Touch ID, and the session record (server, machine id,
   refresh token, session id, user id) in a device-only Keychain item readable after
@@ -328,7 +333,7 @@ no entry there, so the check does not depend on local pre-commit hooks.
 
 ### Not built yet
 
-- Voice, video, attachment uploads, push notifications, and server mention alerts (Servers tab, invite join, RBAC-gated `ServerDrawer`, live E2EE text `ChannelChatScreen`, and in-memory `GlobalSearchModal` are built, and `AlertsTab` shows pending friend requests and unread DMs; calling and attachment uploads remain to be wired).
+- Voice, video, push notifications, and server mention alerts (Servers tab, invite join, RBAC-gated `ServerDrawer`, live E2EE text `ChannelChatScreen`, encrypted attachment uploads [inline rendering DM-only], sensitive clipboard copy, iOS `.webm` tap-to-open/share fallback, and in-memory `GlobalSearchModal` are built, and `AlertsTab` shows pending friend requests and unread DMs; calling and push notifications remain to be wired).
 - WebAuthn (passkey) MFA.
 - Store-release CI.
 

@@ -1076,9 +1076,9 @@ test('plays videos inline up to 64 MiB and asks before larger ones', async () =>
   expect(openAttachment).not.toHaveBeenCalled();
   await show();
   // Small videos preload, held to the auto-load limit, and wait paused for play.
+  // On iOS, WebM (v4) skips AVPlayer preload and shows the tap-to-open/share fallback directly.
   expect(openAttachment.mock.calls.map(([a, limit]) => [a.id, limit])).toEqual([
     ['v1', 64 * MIB + 4096],
-    ['v4', 64 * MIB + 4096],
     ['v5', 64 * MIB + 4096],
     ['v6', 64 * MIB + 4096],
   ]);
@@ -1091,9 +1091,9 @@ test('plays videos inline up to 64 MiB and asks before larger ones', async () =>
   });
   // A size the player cannot read keeps the default box.
   await ReactTestRenderer.act(async () =>
-    video('Video, 1.0 KB').onLoad({ naturalSize: { width: 0, height: 0 } }),
+    video('Video, 4.0 KB').onLoad({ naturalSize: { width: 0, height: 0 } }),
   );
-  expect(video('Video, 1.0 KB').style).toContainEqual({
+  expect(video('Video, 4.0 KB').style).toContainEqual({
     width: 200,
     height: 150,
   });
@@ -1130,16 +1130,22 @@ test('plays videos inline up to 64 MiB and asks before larger ones', async () =>
   expect(video('Video, 2.0 KB').source).toMatchObject({
     uri: 'file:///c/v5',
   });
-  // A video the phone cannot play says so, naming its format, and never becomes a card.
-  await ReactTestRenderer.act(async () => video('Video, 1.0 KB').onError());
+  // On iOS, WebM uses the tap-to-open/share fallback without invoking AVPlayer.
   expect(text(tree)).toContain(
-    "Video, 1.0 KB|This phone can't play this video (WEBM)|Hold to share or save",
+    "Video, 1.0 KB|WEBM playback isn't supported inline on iOS. Tap to open or share.",
   );
-  await hold(tree, 'Video, 1.0 KB');
+  await ReactTestRenderer.act(async () => {
+    tree.root
+      .findByProps({ accessibilityLabel: 'Open or share WEBM video' })
+      .props.onPress();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  });
   expect(share).toHaveBeenLastCalledWith({ url: 'file:///c/v4' });
   // A type with no known extension is named by its MIME subtype.
   await ReactTestRenderer.act(async () => video('Video, 4.0 KB').onError());
-  expect(text(tree)).toContain("This phone can't play this video (X-FLV)");
+  expect(text(tree)).toContain(
+    "This phone can't play this video (X-FLV). Tap to open or share.",
+  );
   // A playing video is held by its label, and shares the file it plays.
   await hold(tree, 'Video, 5.0 MB');
   expect(share).toHaveBeenLastCalledWith({ url: 'file:///c/v1' });

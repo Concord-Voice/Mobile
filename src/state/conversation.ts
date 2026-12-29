@@ -884,14 +884,16 @@ export class Conversation {
   /** Encrypts under the current key and sends; resolves once the server stores it. */
   async send(
     text: string,
-    options?: { replyToId?: string; gifSlug?: string },
+    options?: { replyToId?: string; gifSlug?: string; attachmentIds?: string[] },
   ): Promise<void> {
     const socket = this.socket;
     if (!socket) throw new Error('Not connected');
     const version = await this.currentEpoch();
+    const hasAttachments = Boolean(options?.attachmentIds?.length);
+    const bodyText = hasAttachments && !text.trim() ? ' ' : text;
     const plaintext = options?.gifSlug
-      ? wrapGifEnvelope(text, options.gifSlug)
-      : text;
+      ? wrapGifEnvelope(bodyText, options.gifSlug)
+      : bodyText;
     let id: string;
     try {
       const ciphertext = await encryptMessage(
@@ -899,11 +901,13 @@ export class Conversation {
         await this.keyFor(version),
       );
       const nonce = randomNonce();
-      id = options?.replyToId
-        ? await socket.send(this.id, ciphertext, version, nonce, {
-            replyToId: options.replyToId,
-          })
-        : await socket.send(this.id, ciphertext, version, nonce);
+      const sendOpts: { replyToId?: string; attachmentIds?: string[] } = {};
+      if (options?.replyToId) sendOpts.replyToId = options.replyToId;
+      if (hasAttachments) sendOpts.attachmentIds = options?.attachmentIds;
+      id =
+        sendOpts.replyToId || sendOpts.attachmentIds
+          ? await socket.send(this.id, ciphertext, version, nonce, sendOpts)
+          : await socket.send(this.id, ciphertext, version, nonce);
     } catch (error) {
       // Perhaps a rotated key: look the current epoch up again next time.
       this.current = null;
@@ -914,7 +918,7 @@ export class Conversation {
       id,
       userId: this.me,
       sender: 'You',
-      text: options?.gifSlug && !text.trim() ? '' : text,
+      text: (options?.gifSlug || hasAttachments) && !text.trim() ? '' : text,
       ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
       ...(options?.gifSlug ? { gifSlug: options.gifSlug } : {}),
     };

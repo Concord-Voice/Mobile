@@ -308,6 +308,8 @@ type NativeCrypto = {
     transcriptHashBase64: string,
   ): Promise<unknown>;
   randomId(): Promise<unknown>;
+  copyToClipboard(text: string, sensitive: boolean): Promise<void>;
+  pickAttachment(mode: string): Promise<unknown>;
   downloadAttachment(
     url: string,
     headers: Record<string, string>,
@@ -1540,4 +1542,44 @@ export async function saveRealmHighWater(params: {
 
 export async function clearAllAuthorityState(): Promise<void> {
   await native().clearAllAuthorityState();
+}
+
+export type PickedAttachment = {
+  uri: string;
+  name: string;
+  mimeType: string;
+  size: number;
+};
+
+/** Copies text using the OS clipboard with sensitive/local-only hints enabled by default. */
+export async function copyToClipboard(
+  value: string,
+  options?: { sensitive?: boolean },
+): Promise<void> {
+  await native().copyToClipboard(value, options?.sensitive ?? true);
+}
+
+/** Opens the OS photo/video or document picker and returns staged file metadata, or null on cancel. */
+export async function pickAttachment(
+  mode: 'file' | 'media' = 'file',
+): Promise<PickedAttachment | null> {
+  const raw = await native().pickAttachment(mode);
+  if (raw == null) return null;
+  const record = asRecord(raw);
+  const uri = record.uri;
+  const name = record.name;
+  const mimeType = record.mimeType;
+  const size = record.size;
+  if (
+    typeof uri !== 'string' ||
+    uri.length === 0 ||
+    typeof name !== 'string' ||
+    typeof mimeType !== 'string' ||
+    typeof size !== 'number' ||
+    !Number.isFinite(size) ||
+    size < 0
+  ) {
+    throw new TypeError('Invalid picked attachment response');
+  }
+  return { uri, name, mimeType, size };
 }

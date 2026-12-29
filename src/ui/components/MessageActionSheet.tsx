@@ -20,6 +20,7 @@ export interface MessageActionSheetProps {
   onEdit: (message: ChatLine) => void;
   onDelete: (message: ChatLine) => void;
   onBlockUser: (message: ChatLine) => void;
+  onCopy?: (message: ChatLine) => void;
 }
 
 export function MessageActionSheet({
@@ -34,6 +35,7 @@ export function MessageActionSheet({
   onEdit,
   onDelete,
   onBlockUser,
+  onCopy,
 }: Readonly<MessageActionSheetProps>) {
   const theme = useTheme();
   if (!visible || !message) return null;
@@ -98,6 +100,16 @@ export function MessageActionSheet({
               onReply(message);
             }}
           />
+          {onCopy && !message.unreadable && message.text.trim().length > 0 ? (
+            <ActionRow
+              label="Copy text"
+              color={theme.text}
+              onPress={() => {
+                onClose();
+                onCopy(message);
+              }}
+            />
+          ) : null}
           <ActionRow
             label={pinLabel}
             color={theme.text}

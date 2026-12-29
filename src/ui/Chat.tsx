@@ -26,6 +26,7 @@ import {
 import Video from 'react-native-video';
 import {
   attachmentImageSize,
+  copyToClipboard,
   deleteAttachment,
   nativeErrorCode,
   previewAttachment,
@@ -55,6 +56,10 @@ import { GifPickerSheet } from './components/GifPickerSheet';
 import { MessageActionSheet } from './components/MessageActionSheet';
 import { MessageMarkdown } from './components/MessageMarkdown';
 import { PinnedMessagesModal } from './components/PinnedMessagesModal';
+import {
+  UploadProgressBar,
+  useAttachmentUpload,
+} from './components/useAttachmentUpload';
 import { colors, useTheme } from './theme';
 import { ReactionSheet } from './ReactionSheet';
 
@@ -137,9 +142,11 @@ function ChatComposerBar({
   draft,
   sending,
   loading,
+  uploading,
   isEditing,
   bottomPad,
   theme,
+  onAttach,
   onOpenEmoji,
   onOpenGif,
   onChangeText,
@@ -148,9 +155,11 @@ function ChatComposerBar({
   draft: string;
   sending: boolean;
   loading: boolean;
+  uploading: boolean;
   isEditing: boolean;
   bottomPad: number;
   theme: ReturnType<typeof useTheme>;
+  onAttach: () => void;
   onOpenEmoji: () => void;
   onOpenGif: () => void;
   onChangeText: (text: string) => void;
@@ -167,6 +176,15 @@ function ChatComposerBar({
         },
       ]}
     >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Attach file"
+        disabled={sending || loading || uploading}
+        onPress={onAttach}
+        style={styles.toolBtn}
+      >
+        <Text style={styles.toolIcon}>📎</Text>
+      </Pressable>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Open emoji picker"
@@ -644,6 +662,41 @@ function AttachmentView({
  * one asks first, as on desktop. One that cannot be fetched says why and retries on a tap, as
  * photos do; one the phone cannot play says so, naming its format. A hold shares or saves it.
  */
+function VideoShareFallback({
+  label,
+  fmt,
+  sharing,
+  message,
+  failure,
+  holdHint,
+  hold,
+  onPress,
+}: Readonly<{
+  label: string;
+  fmt: string;
+  sharing: boolean;
+  message: string;
+  failure: string | null;
+  holdHint?: string;
+  hold: ReturnType<typeof holdProps>;
+  onPress: () => void;
+}>) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Open or share ${fmt} video`}
+      disabled={sharing}
+      onPress={onPress}
+      {...hold}
+    >
+      <Text style={styles.attachment}>{label}</Text>
+      <Text style={styles.hint}>{sharing ? 'Preparing video…' : message}</Text>
+      {failure !== null ? <Text style={styles.hint}>{failure}</Text> : null}
+      {holdHint ? <Text style={styles.hint}>{holdHint}</Text> : null}
+    </Pressable>
+  );
+}
+
 function VideoView({
   attachment,
   openFile,
@@ -661,8 +714,11 @@ function VideoView({
   const [uri, setUri] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [unplayable, setUnplayable] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [shape, setShape] = useState<{ width: number; height: number }>();
-  const load = active && (!large || tapped);
+  const iosWebmFallback =
+    Platform.OS === 'ios' && isWebmMime(attachment.mimeType);
+  const load = active && !iosWebmFallback && (!large || tapped);
   useEffect(() => {
     setFailure(null);
     if (!load) return;
@@ -686,18 +742,60 @@ function VideoView({
       release?.();
     };
   }, [openFile, attachment, large, load, attempt]);
-  if (unplayable)
+  const handleOpenOrShare = () => {
+    if (sharing) return;
+    setSharing(true);
+    setFailure(null);
+    openFile(attachment, OPEN_LIMIT + OVERHEAD)
+      .then(async next => {
+        const release = holdFile(next);
+        try {
+          if (Platform.OS === 'ios') {
+            await Share.share({ url: next });
+          } else {
+            await shareAttachment(next);
+          }
+        } finally {
+          release();
+        }
+      })
+      .catch(error => {
+        setFailure(openError(error));
+      })
+      .finally(() => {
+        setSharing(false);
+      });
+  };
+
+  if (iosWebmFallback) {
+    const fmt = videoFormat(attachment.mimeType);
     return (
-      <Pressable {...hold}>
-        <Text style={styles.attachment}>{label}</Text>
-        <Text style={styles.hint}>
-          {`This phone can't play this video (${videoFormat(
-            attachment.mimeType,
-          )})`}
-        </Text>
-        <Text style={styles.hint}>{HOLD_HINT}</Text>
-      </Pressable>
+      <VideoShareFallback
+        label={label}
+        fmt={fmt}
+        sharing={sharing}
+        message={`${fmt} playback isn't supported inline on iOS. Tap to open or share.`}
+        failure={failure}
+        hold={hold}
+        onPress={handleOpenOrShare}
+      />
     );
+  }
+  if (unplayable) {
+    const fmt = videoFormat(attachment.mimeType);
+    return (
+      <VideoShareFallback
+        label={label}
+        fmt={fmt}
+        sharing={sharing}
+        message={`This phone can't play this video (${fmt}). Tap to open or share.`}
+        failure={failure}
+        holdHint={HOLD_HINT}
+        hold={hold}
+        onPress={handleOpenOrShare}
+      />
+    );
+  }
   if (large && !tapped)
     return (
       <Pressable
@@ -753,6 +851,13 @@ function VideoView({
       />
     </View>
   );
+}
+
+const WEBM_MIME_RE = /^(?:video|audio)\/webm(?:$|;)/i;
+
+/** True when a MIME type identifies a WebM container (unsupported inline by AVPlayer on iOS). */
+export function isWebmMime(mimeType: string): boolean {
+  return WEBM_MIME_RE.test(mimeType.trim());
 }
 
 /** "WEBM": a video's format by its file extension, else its MIME subtype. */
@@ -1630,6 +1735,36 @@ export function Chat({
     );
   };
 
+  const handleCopyMessage = useCallback((msg: ChatLine) => {
+    copyToClipboard(msg.text, { sensitive: true }).catch(() => {
+      setError("Couldn't copy message to clipboard.");
+    });
+  }, []);
+
+  const uploadScope = useMemo(
+    () => ({ kind: 'dm' as const, id: dm.id }),
+    [dm.id],
+  );
+  const handleAttachmentUploaded = useCallback(
+    async (fileId: string) => {
+      if (!conversation) throw new Error('Not connected');
+      const replyId = replyTarget?.id;
+      await conversation.send('', {
+        attachmentIds: [fileId],
+        ...(replyId ? { replyToId: replyId } : {}),
+      });
+      setReplyTarget(null);
+    },
+    [conversation, replyTarget],
+  );
+  const attachmentUpload = useAttachmentUpload({
+    api,
+    scope: uploadScope,
+    locked,
+    onUploaded: handleAttachmentUploaded,
+    onError: setError,
+  });
+
   return (
     <KeyboardAvoidingView
       behavior="padding"
@@ -1710,6 +1845,7 @@ export function Chat({
         onEdit={handleStartEdit}
         onDelete={handleConfirmDelete}
         onBlockUser={handleBlockUser}
+        onCopy={handleCopyMessage}
       />
       <PinnedMessagesModal
         visible={pinsOpen && !locked}
@@ -1772,13 +1908,19 @@ export function Chat({
           </Pressable>
         </View>
       ) : null}
+      <UploadProgressBar
+        progress={attachmentUpload.progress}
+        onCancel={attachmentUpload.cancel}
+      />
       <ChatComposerBar
         draft={draft}
         sending={sending}
         loading={loading}
+        uploading={attachmentUpload.uploading}
         isEditing={editTarget !== null}
         bottomPad={(keyboardOpen ? 0 : insets.bottom) + 8}
         theme={theme}
+        onAttach={attachmentUpload.openPicker}
         onOpenEmoji={() => setEmojiPicker({ mode: 'compose' })}
         onOpenGif={() => setGifPickerOpen(true)}
         onChangeText={text => {

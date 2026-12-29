@@ -483,7 +483,7 @@ export class DmSocket {
     ciphertext: string,
     keyVersion: number,
     nonce: string,
-    options?: { replyToId?: string },
+    options?: { replyToId?: string; attachmentIds?: string[] },
   ): Promise<string> {
     const data: Record<string, unknown> = {
       conversation_id: conversationId,
@@ -493,6 +493,9 @@ export class DmSocket {
     };
     if (options?.replyToId) {
       data.reply_to_id = options.replyToId;
+    }
+    if (options?.attachmentIds?.length) {
+      data.attachment_ids = options.attachmentIds;
     }
     this.sendFrame('dm_message', data);
     return this.wait(
