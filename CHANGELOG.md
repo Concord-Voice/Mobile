@@ -35,6 +35,7 @@ encrypted direct messages.
 
 ### Added
 
+- **Messages:** Added safe pure-RN Markdown, `@mention`, and HTTPS-only link rendering, grouped message layout with theme tokens and `(edited)` indicators, cursor-based older-page DM pagination (preserving read-receipt suppression), in-memory per-conversation drafts, RBAC-gated `ServerDrawer` channel selection with inline unavailable reasons, and live `Alerts` tab states (pending friend requests with Accept/Decline, error retry, and empty state only after successful empty loads).
 - **Messages** — On compatible servers, browse long conversation lists and see who reacted to a message. Tap an existing emoji to add or remove your reaction.
 - **Messages:** Added end-to-end encrypted 1:1 DM creation, Notes to Self, group DM creation and administration (rename, add or remove members, roles, leave, and delete), friends management (Online, All, Pending requests, and Add Friend), live decrypted conversation previews, and real-time WebSocket updates.
 - **Security:** Added Account-Key Authority v1 pure-TS Hermes-safe verifier (`src/authority/`) verified against all 573 pinned Desktop parity vectors, backed by native P-384/RSA-PSS primitives and AES-256-GCM (with AAD) monotonic head storage (iOS alternating A/B encrypted files paired with Keychain commit headers; Android `AtomicFile` with `.bak` recovery and Keystore sealing key), plus an exposed `RecipientKeyGate` hook on `e2eeService` (ready for control-plane status endpoint wiring).

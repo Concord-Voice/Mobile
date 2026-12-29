@@ -11,23 +11,28 @@ import type { DmSummary } from '../core/ConcordApi';
 import { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import { attachRealtimeBridge } from '../services/realtimeBridge';
 import { useSession } from '../state/session';
+import { useChannelStore } from '../stores/channelStore';
+import { useChatStore } from '../stores/chatStore';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
 import { useProfileStore } from '../stores/profileStore';
 import { useUIStore } from '../stores/uiStore';
 import { useUnreadStore } from '../stores/unreadStore';
+import type { Channel, MessageWithStatus } from '../types/chat';
 import type { ServerWithRole } from '../types/server';
 import { AlertsTab } from './AlertsTab';
 import { Chat } from './Chat';
 import { Avatar } from './components/Avatar';
 import { ConnectionBanner } from './components/ConnectionBanner';
+import { EmptyState } from './components/EmptyState';
 import { GroupInfoSheet } from './GroupInfoSheet';
 import { MessagesTab, resolveConversationTitle } from './MessagesTab';
-import { ServerDrawer } from './ServerDrawer';
+import { type ChannelSelectionResult, ServerDrawer } from './ServerDrawer';
 import { ServersTab } from './ServersTab';
 import { bodyFontStyle, displayFontStyle, useTheme } from './theme';
 import { YouTab } from './YouTab';
 
 const TABS = ['Messages', 'Servers', 'Alerts', 'You'] as const;
+const EMPTY_MESSAGES: MessageWithStatus[] = [];
 type Tab = (typeof TABS)[number];
 
 function toDmSummary(conv: DMConversation, selfId: string | null): DmSummary {
@@ -109,8 +114,17 @@ export function Home() {
   const theme = useTheme();
   const [tab, setTab] = useState<Tab>('Messages');
   const [openDm, setOpenDm] = useState<DmSummary | null>(null);
+  const [openChannel, setOpenChannel] = useState<{
+    server: ServerWithRole;
+    channel: Channel;
+  } | null>(null);
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
   const openDmInStoreRef = useRef(false);
+  const channelMessages = useChatStore(s =>
+    openChannel
+      ? s.messagesByScope.get(openChannel.channel.id) ?? EMPTY_MESSAGES
+      : EMPTY_MESSAGES,
+  );
   const [drawerServer, setDrawerServer] = useState<ServerWithRole | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const api = useSession(s => s.api);
@@ -225,6 +239,87 @@ export function Home() {
     );
   }
 
+  const handleSelectChannel = (channelId: string): ChannelSelectionResult => {
+    if (!drawerServer) {
+      return { ok: false, reason: 'No server selected.' };
+    }
+    const channel = useChannelStore
+      .getState()
+      .channelsByServer.get(drawerServer.id)
+      ?.find(c => c.id === channelId);
+    if (!channel) {
+      return { ok: false, reason: 'That channel is no longer available.' };
+    }
+    if (channel.type === 'voice') {
+      return {
+        ok: false,
+        reason: 'Voice channels are not available on mobile yet.',
+      };
+    }
+    closeConversation();
+    setOpenChannel({ server: drawerServer, channel });
+    return { ok: true };
+  };
+
+  if (openChannel) {
+    return (
+      <View
+        style={[
+          styles.screen,
+          { backgroundColor: theme.bgPrimary, paddingTop: insets.top },
+        ]}
+      >
+        <View
+          style={[
+            styles.headerRow,
+            styles.channelHeaderBorder,
+            { borderBottomColor: theme.border },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back to server"
+            style={styles.hamburger}
+            onPress={() => setOpenChannel(null)}
+          >
+            <Text style={[bodyFontStyle(18), { color: theme.accent }]}>‹</Text>
+          </Pressable>
+          <View style={styles.pane}>
+            <Text
+              numberOfLines={1}
+              style={[displayFontStyle(18), { color: theme.text }]}
+            >
+              # {openChannel.channel.name}
+            </Text>
+            <Text
+              numberOfLines={1}
+              style={[bodyFontStyle(12), { color: theme.textMuted }]}
+            >
+              {openChannel.server.name}
+            </Text>
+          </View>
+        </View>
+        {channelMessages.length === 0 ? (
+          <EmptyState
+            title={`#${openChannel.channel.name}`}
+            body="No messages loaded for this channel yet."
+          />
+        ) : (
+          <View style={styles.pane}>
+            {channelMessages.map(msg => (
+              <Text
+                key={msg.id}
+                style={[bodyFontStyle(14), styles.note, { color: theme.text }]}
+              >
+                {msg.username}: {msg.content}
+              </Text>
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  }
+
   return (
     <View
       style={[
@@ -290,6 +385,7 @@ export function Home() {
         visible={drawerOpen}
         server={drawerServer}
         onClose={() => setDrawerOpen(false)}
+        onSelectChannel={handleSelectChannel}
       />
     </View>
   );
@@ -305,6 +401,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 10,
     paddingBottom: 8,
+  },
+  channelHeaderBorder: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   hamburger: {
     paddingRight: 4,

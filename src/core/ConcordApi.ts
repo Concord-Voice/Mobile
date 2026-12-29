@@ -294,6 +294,10 @@ export type DmEncrypted = {
   content: string;
   keyVersion: number;
   createdAt: string;
+  editedAt?: string;
+  replyToId?: string;
+  pinnedAt?: string;
+  embedsSuppressed?: boolean;
   attachments: Attachment[];
   reactions?: ReactionSummary[];
   reactionsNextCursor?: string | null;
@@ -1800,17 +1804,30 @@ export class ConcordApi {
 
   async dmMessages(
     conversationId: string,
+    options?: { before?: string; limit?: number },
   ): Promise<Array<Record<string, unknown>>> {
     const capabilities = await this.getCollectionCapabilities();
-    const summaryQuery = capabilities.collectionPagesV1
-      ? '?reaction_summary=v1'
-      : '';
+    const params: string[] = [];
+    if (capabilities.collectionPagesV1) {
+      params.push('reaction_summary=v1');
+    }
+    if (options?.before) {
+      params.push(`before=${encodeURIComponent(options.before)}`);
+    }
+    if (
+      options?.limit !== undefined &&
+      Number.isSafeInteger(options.limit) &&
+      options.limit > 0
+    ) {
+      params.push(`limit=${options.limit}`);
+    }
+    const query = params.length > 0 ? `?${params.join('&')}` : '';
     const result = await this.call(
       'GET',
       '/dm/conversations/' +
         encodeURIComponent(conversationId) +
         '/messages' +
-        summaryQuery,
+        query,
     );
     return Array.isArray(result.messages) ? result.messages.map(record) : [];
   }
@@ -1921,9 +1938,12 @@ export class ConcordApi {
     };
   }
 
-  /** The newest page of a conversation, oldest first, ready to decrypt. */
-  async dmHistory(conversationId: string): Promise<DmEncrypted[]> {
-    const rows = await this.dmMessages(conversationId);
+  /** A page of a conversation (newest by default, or older than `options.before`), oldest first, ready to decrypt. */
+  async dmHistory(
+    conversationId: string,
+    options?: { before?: string; limit?: number },
+  ): Promise<DmEncrypted[]> {
+    const rows = await this.dmMessages(conversationId, options);
     return (
       rows
         // Ordinary messages are type 'user' (or untyped, as on desktop); the rest are server-authored.
@@ -1943,6 +1963,16 @@ export class ConcordApi {
               ? (m.key_version as number)
               : 0,
           createdAt: text(m.created_at),
+          ...(optionalString(m.edited_at)
+            ? { editedAt: optionalString(m.edited_at) }
+            : {}),
+          ...(optionalString(m.reply_to_id)
+            ? { replyToId: optionalString(m.reply_to_id) }
+            : {}),
+          ...(optionalString(m.pinned_at)
+            ? { pinnedAt: optionalString(m.pinned_at) }
+            : {}),
+          ...(m.embeds_suppressed === true ? { embedsSuppressed: true } : {}),
           attachments: attachments(m.attachments),
           ...(m.reactions === undefined
             ? {}
