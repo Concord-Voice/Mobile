@@ -13,6 +13,7 @@ import { attachRealtimeBridge } from '../services/realtimeBridge';
 import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
+import { usePermissionStore } from '../stores/permissionStore';
 import { useProfileStore } from '../stores/profileStore';
 import { useSecurityStore } from '../stores/securityStore';
 import { useServerStore } from '../stores/serverStore';
@@ -126,8 +127,9 @@ export function Home() {
   } | null>(null);
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [wsClient, setWsClient] = useState<MobileWebSocketClient | null>(null);
   const openDmInStoreRef = useRef(false);
-  const wsClientRef = useRef<MobileWebSocketClient | null>(null);
+  const navGenRef = useRef(0);
   const locked = useSecurityStore(s => s.locked);
   const [drawerServer, setDrawerServer] = useState<ServerWithRole | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -152,7 +154,7 @@ export function Home() {
       return;
     }
     const ws = new MobileWebSocketClient(api);
-    wsClientRef.current = ws;
+    setWsClient(ws);
     const detach = attachRealtimeBridge(ws, api);
     const prevRenew = api.onTokenRefreshed;
     const nextRenew = (accessToken: string, authGeneration: number) => {
@@ -167,9 +169,7 @@ export function Home() {
       }
       detach();
       ws.disconnect();
-      if (wsClientRef.current === ws) {
-        wsClientRef.current = null;
-      }
+      setWsClient(prev => (prev === ws ? null : prev));
     };
   }, [api]);
 
@@ -273,8 +273,38 @@ export function Home() {
     return { ok: true };
   };
 
-  const openChannelIfAllowed = (server: ServerWithRole, channel: Channel) => {
+  const openChannelIfAllowed = async (
+    server: ServerWithRole,
+    channel: Channel,
+  ) => {
+    const gen = ++navGenRef.current;
     setDrawerServer(server);
+    const perms = usePermissionStore.getState();
+    if (
+      !perms.serverPermissions.has(server.id) &&
+      typeof api?.getServerPermissions === 'function'
+    ) {
+      try {
+        const bits = await api.getServerPermissions(server.id);
+        perms.setServerPermissions(server.id, bits);
+      } catch {
+        // Fall through to fail-closed drawer check below.
+      }
+    }
+    if (
+      !usePermissionStore.getState().channelPermissions.has(channel.id) &&
+      typeof api?.getChannelPermissions === 'function'
+    ) {
+      try {
+        const bits = await api.getChannelPermissions(channel.id);
+        usePermissionStore
+          .getState()
+          .setChannelPermissions(channel.id, bits, server.id);
+      } catch {
+        // Fall through to fail-closed drawer check below.
+      }
+    }
+    if (navGenRef.current !== gen) return;
     if (channelUnavailableReason(server, channel)) {
       setTab('Servers');
       setDrawerOpen(true);
@@ -283,6 +313,19 @@ export function Home() {
     closeConversation();
     setDrawerOpen(false);
     setOpenChannel({ server, channel });
+  };
+
+  const resolveChannelByScope = (
+    scopeId: string,
+  ): { server: ServerWithRole; channel: Channel } | null => {
+    const servers = useServerStore.getState().servers;
+    for (const [serverId, chs] of useChannelStore.getState().channelsByServer) {
+      const ch = chs.find(c => c.id === scopeId);
+      if (!ch) continue;
+      const srv = servers.find(s => s.id === serverId);
+      return srv ? { server: srv, channel: ch } : null;
+    }
+    return null;
   };
 
   const handleSelectSearchHit = (hit: LocalSearchHit) => {
@@ -294,7 +337,7 @@ export function Home() {
       return;
     }
     if (hit.kind === 'channel') {
-      openChannelIfAllowed(hit.server, hit.channel);
+      openChannelIfAllowed(hit.server, hit.channel).catch(() => {});
       return;
     }
     if (hit.kind === 'person') {
@@ -317,16 +360,9 @@ export function Home() {
       openConversation(dmConv);
       return;
     }
-    const servers = useServerStore.getState().servers;
-    for (const [serverId, chs] of useChannelStore.getState().channelsByServer) {
-      const ch = chs.find(c => c.id === hit.scopeId);
-      if (ch) {
-        const srv = servers.find(s => s.id === serverId);
-        if (srv) {
-          openChannelIfAllowed(srv, ch);
-        }
-        return;
-      }
+    const match = resolveChannelByScope(hit.scopeId);
+    if (match) {
+      openChannelIfAllowed(match.server, match.channel).catch(() => {});
     }
   };
 
@@ -336,7 +372,7 @@ export function Home() {
         server={openChannel.server}
         channel={openChannel.channel}
         api={api}
-        ws={wsClientRef.current}
+        ws={wsClient}
         onBack={() => setOpenChannel(null)}
       />
     );

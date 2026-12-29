@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { AccessibilityInfo } from 'react-native';
+import { AccessibilityInfo, Alert } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import ReactTestRenderer from 'react-test-renderer';
 import {
@@ -30,7 +30,11 @@ import { useServerStore } from '../stores/serverStore';
 import type { Channel } from '../types/chat';
 import type { ServerWithRole } from '../types/server';
 import { ChannelChatScreen } from '../ui/ChannelChatScreen';
+import { EmojiPickerSheet } from '../ui/components/EmojiPickerSheet';
+import { GifPickerSheet } from '../ui/components/GifPickerSheet';
 import { GlobalSearchModal } from '../ui/components/GlobalSearchModal';
+import { MessageActionSheet } from '../ui/components/MessageActionSheet';
+import { PinnedMessagesModal } from '../ui/components/PinnedMessagesModal';
 import { Home } from '../ui/Home';
 import { ServerDrawer, sortMembersByPresence } from '../ui/ServerDrawer';
 import { ServersTab } from '../ui/ServersTab';
@@ -210,7 +214,8 @@ function makeFakeApi(overrides: Record<string, unknown> = {}): ConcordApi {
     pinMessage: jest.fn(async () => ({ pinnedAt: '2026-01-01T12:02:00Z' })),
     unpinMessage: jest.fn(async () => {}),
     blockUser: jest.fn(async () => {}),
-    trendingGifs: jest.fn(async () => []),
+    toggleMessageReaction: jest.fn(async () => ({ action: 'added' })),
+    trendingGifs: jest.fn(async () => [{ slug: 'happy-cat', title: 'Happy Cat', previewUrl: 'https://media.example/cat.gif' }]),
     searchGifs: jest.fn(async () => []),
     ...overrides,
   } as unknown as ConcordApi;
@@ -280,6 +285,10 @@ describe('extractInviteCode', () => {
     expect(extractInviteCode('')).toBeNull();
     expect(extractInviteCode('ab')).toBeNull();
     expect(extractInviteCode('https://example.com/nope')).toBeNull();
+    expect(extractInviteCode('http://concord.example/invite/good_code1')).toBeNull();
+    expect(
+      extractInviteCode(`${'java'}script:alert(1)/invite/good_code1`),
+    ).toBeNull();
   });
 });
 
@@ -329,6 +338,31 @@ describe('ConcordApi PR 3 methods', () => {
 
     await expect(api.joinServerByInvite('x')).rejects.toThrow('valid invite code');
 
+    callSpy.mockResolvedValueOnce({ server: { notId: true } });
+    await expect(api.joinServerByInvite('good_code1')).rejects.toThrow(TypeError);
+
+    callSpy.mockResolvedValueOnce({
+      messages: [
+        {
+          id: MSG_ID,
+          user_id: PEER_ID,
+          username: 'bob',
+          content: 'enc:page',
+          key_version: 1,
+          created_at: '2026-01-01T12:00:00Z',
+        },
+      ],
+    });
+    const histPage = await api.listChannelMessagesPage(CH_ID, {
+      before: MSG_ID2,
+      limit: 25,
+    });
+    expect(histPage.messages).toHaveLength(1);
+
+    callSpy.mockResolvedValueOnce({ edited_at: '2026-01-01T12:15:00Z' });
+    const edited = await api.editChannelMessage(MSG_ID, 'enc:updated', 1);
+    expect(edited.editedAt).toBe('2026-01-01T12:15:00Z');
+
     const rawSpy = jest.spyOn(api, 'e2eeRawRequest');
     rawSpy.mockResolvedValueOnce({
       status: 204,
@@ -364,7 +398,6 @@ describe('channelService', () => {
     await hydrateServerDrawerData(api, SRV_ID);
     expect(useChannelStore.getState().channelsByServer.get(SRV_ID)).toHaveLength(2);
     expect(useMemberStore.getState().membersByServer.get(SRV_ID)).toHaveLength(2);
-    expect(usePermissionStore.getState().serverPermissions.has(SRV_ID)).toBe(true);
 
     const page = await hydrateChannelMessages(api, CH_ID, { limit: 1 });
     expect(page.hasOlder).toBe(true);
@@ -453,6 +486,9 @@ describe('realtimeBridge channel & presence events', () => {
     });
     expect(useMemberStore.getState().membersByServer.get(SRV_ID)?.[0]?.status).toBe('dnd');
 
+    useMemberStore.getState().applyPresenceSnapshot(new Map(), true);
+    expect(useMemberStore.getState().membersByServer.get(SRV_ID)?.[0]?.status).toBe('offline');
+
     ws.emit('message', {
       data: {
         id: MSG_ID,
@@ -536,11 +572,57 @@ describe('localSearch and GlobalSearchModal', () => {
     expect(results.servers).toHaveLength(1);
     expect(results.channels).toHaveLength(1); // voice excluded
     expect(results.messages).toHaveLength(1); // decryptFailed excluded
+
+    const withDmPeopleAndFilter = searchLocalInMemory('sam', {
+      friends: [],
+      conversations: [
+        {
+          id: 'dm-1',
+          isGroup: false,
+          isPersonal: false,
+          name: null,
+          lastMessage: null,
+          unreadCount: 0,
+          createdAt: '',
+          participants: [
+            { userId: USER_ID, username: 'alice', role: 'member' },
+            { userId: 'u-sam', username: 'sammy', displayName: 'Sam', role: 'member' },
+          ],
+        },
+      ],
+      servers: [SERVER],
+      channelsByServer: new Map([[SRV_ID, [TEXT_CHANNEL]]]),
+      messagesByScope: new Map([
+        [
+          CH_ID,
+          [
+            {
+              id: MSG_ID,
+              channel_id: CH_ID,
+              user_id: PEER_ID,
+              username: 'bob',
+              content: 'sam secret',
+              key_version: 1,
+              created_at: '',
+              updated_at: '',
+            },
+          ],
+        ],
+      ]),
+      selfUserId: USER_ID,
+      canViewChannel: () => false,
+    });
+    expect(withDmPeopleAndFilter.people).toHaveLength(1);
+    expect(withDmPeopleAndFilter.channels).toHaveLength(0);
+    expect(withDmPeopleAndFilter.messages).toHaveLength(0);
   });
 
   it('renders hits in GlobalSearchModal and clears query on close', async () => {
     useServerStore.getState().setServers([SERVER]);
     useChannelStore.getState().setChannels(SRV_ID, [TEXT_CHANNEL]);
+    usePermissionStore
+      .getState()
+      .setServerPermissions(SRV_ID, VIEW_TEXT_CHANNELS + READ_MESSAGE_HISTORY);
     const onSelectHit = jest.fn();
     const onClose = jest.fn();
     const tree = await renderNode(
@@ -704,5 +786,223 @@ describe('ServerDrawer, ServersTab, and ChannelChatScreen', () => {
     await flushAsync();
     await pressByLabel(tree, '#general');
     expect(allText(tree)).toContain('Welcome from Home');
+  });
+
+  it('exercises reply, edit, pin, delete, react, emoji, GIF, block, and load-older in ChannelChatScreen', async () => {
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation((_t, _m, buttons) => {
+      const destructive = buttons?.find(b => b.style === 'destructive');
+      destructive?.onPress?.();
+    });
+    const api = makeFakeApi({
+      listChannelMessagesPage: jest.fn(async () => ({
+        messages: [
+          {
+            id: MSG_ID,
+            userId: USER_ID,
+            sender: 'alice',
+            content: 'enc:First message',
+            keyVersion: 1,
+            createdAt: '2026-01-01T12:00:00Z',
+          },
+          {
+            id: MSG_ID2,
+            userId: PEER_ID,
+            sender: 'bob',
+            content: 'enc:Reply message',
+            keyVersion: 1,
+            createdAt: '2026-01-01T12:01:00Z',
+            replyToId: MSG_ID,
+            editedAt: '2026-01-01T12:02:00Z',
+            pinnedAt: '2026-01-01T12:03:00Z',
+          },
+        ],
+        rawCount: 50,
+        oldestRawId: MSG_ID,
+      })),
+    });
+    const ws = makeFakeWs();
+    jest
+      .spyOn(e2eeService, 'decryptForChannelWithVersion')
+      .mockResolvedValue('First message');
+    jest
+      .spyOn(e2eeService, 'encryptForChannelWithVersion')
+      .mockResolvedValue({ ciphertext: 'enc:out', keyVersion: 1 });
+    usePermissionStore
+      .getState()
+      .setServerPermissions(SRV_ID, VIEW_TEXT_CHANNELS + READ_MESSAGE_HISTORY + SEND_MESSAGES);
+
+    const tree = await renderNode(
+      wrapSafe(
+        <ChannelChatScreen
+          server={SERVER}
+          channel={TEXT_CHANNEL}
+          api={api}
+          ws={ws}
+          onBack={() => {}}
+        />,
+      ),
+    );
+    expect(allText(tree)).toContain('Pinned');
+    expect(allText(tree)).toContain('(edited)');
+
+    // Load older messages
+    await pressByLabel(tree, 'Load older channel messages');
+    expect(api.listChannelMessagesPage).toHaveBeenCalledTimes(2);
+
+    // Compose emoji picker
+    await pressByLabel(tree, 'Open emoji picker');
+    await ReactTestRenderer.act(async () => {
+      tree.root.findByProps({ accessibilityLabel: 'Close emoji picker' }).props.onPress();
+    });
+    await flushAsync();
+
+    // Exercise action sheet callbacks + emoji/GIF/pins sheets directly
+    const myLine = {
+      id: MSG_ID,
+      userId: USER_ID,
+      sender: 'alice',
+      text: 'First message',
+      createdAt: '2026-01-01T12:00:00Z',
+    };
+    const peerLine = {
+      id: MSG_ID2,
+      userId: PEER_ID,
+      sender: 'bob',
+      text: 'Reply message',
+      createdAt: '2026-01-01T12:01:00Z',
+      replyToId: MSG_ID,
+      editedAt: '2026-01-01T12:02:00Z',
+      pinnedAt: '2026-01-01T12:03:00Z',
+    };
+    const sheet = tree.root.findByType(MessageActionSheet);
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onReact(peerLine, '👍');
+    });
+    expect(api.toggleMessageReaction).toHaveBeenCalledWith(MSG_ID2, '👍');
+
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onReply(peerLine);
+    });
+    expect(allText(tree)).toContain('Replying to bob');
+    await pressByLabel(tree, 'Cancel reply or edit');
+
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onEdit(myLine);
+    });
+    expect(allText(tree)).toContain('Editing message');
+    const input = tree.root.findByProps({ accessibilityLabel: 'Channel message' });
+    await ReactTestRenderer.act(async () => {
+      input.props.onChangeText('Edited channel text');
+    });
+    await pressByLabel(tree, 'Save edit');
+    expect(api.editChannelMessage).toHaveBeenCalledWith(
+      MSG_ID,
+      expect.any(String),
+      1,
+    );
+
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onTogglePin(myLine);
+    });
+    await flushAsync();
+    expect(api.pinMessage).toHaveBeenCalledWith(MSG_ID);
+
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onTogglePin(peerLine);
+    });
+    await flushAsync();
+    expect(api.unpinMessage).toHaveBeenCalledWith(MSG_ID2);
+
+    (api.deleteChannelMessageResult as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      refusal: { kind: 'generic', message: 'Cannot delete' },
+    });
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onDelete(myLine);
+    });
+    await flushAsync();
+    expect(alertSpy).toHaveBeenCalled();
+
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onBlockUser(peerLine);
+    });
+    await flushAsync();
+    expect(api.blockUser).toHaveBeenCalledWith(PEER_ID);
+
+    // Emoji picker react mode vs compose mode
+    const emojiSheet = tree.root.findByType(EmojiPickerSheet);
+    await ReactTestRenderer.act(async () => {
+      emojiSheet.props.onSelect('😀');
+    });
+    await ReactTestRenderer.act(async () => {
+      sheet.props.onOpenEmojiPicker(peerLine);
+    });
+    await ReactTestRenderer.act(async () => {
+      emojiSheet.props.onSelect('🎉');
+    });
+    expect(api.toggleMessageReaction).toHaveBeenCalledWith(MSG_ID2, '🎉');
+
+    // GIF picker send
+    const gifSheet = tree.root.findByType(GifPickerSheet);
+    await ReactTestRenderer.act(async () => {
+      gifSheet.props.onSelect('happy-cat');
+    });
+    await flushAsync();
+    expect(ws.sendMessage).toHaveBeenCalled();
+
+    // Pinned messages modal load & close
+    const pinsModal = tree.root.findByType(PinnedMessagesModal);
+    await ReactTestRenderer.act(async () => {
+      await pinsModal.props.loadPins();
+      pinsModal.props.onClose();
+    });
+    expect(api.listPins).toHaveBeenCalledWith(CH_ID);
+
+    alertSpy.mockRestore();
+  });
+
+  it('routes server, person, and message search hits in Home', async () => {
+    useServerStore.getState().setServers([SERVER]);
+    useChannelStore.getState().setChannels(SRV_ID, [TEXT_CHANNEL]);
+    useDMStore.getState().setConversations([
+      {
+        id: 'dm-1',
+        isGroup: false,
+        isPersonal: false,
+        name: null,
+        lastMessage: null,
+        unreadCount: 0,
+        createdAt: '',
+        participants: [
+          { userId: USER_ID, username: 'alice', role: 'member' },
+          { userId: PEER_ID, username: 'bob', displayName: 'Bob', role: 'member' },
+        ],
+      },
+    ]);
+    usePermissionStore
+      .getState()
+      .setServerPermissions(SRV_ID, VIEW_TEXT_CHANNELS + READ_MESSAGE_HISTORY + SEND_MESSAGES);
+    useChatStore.getState().setMessages(CH_ID, [
+      {
+        id: MSG_ID,
+        channel_id: CH_ID,
+        user_id: PEER_ID,
+        username: 'bob',
+        content: 'needle token',
+        key_version: 1,
+        created_at: '',
+        updated_at: '',
+      },
+    ]);
+
+    const tree = await renderNode(wrapSafe(<Home />));
+    await pressByLabel(tree, 'Search');
+    const searchInput = tree.root.findByProps({ accessibilityLabel: 'Global search' });
+    await ReactTestRenderer.act(async () => {
+      searchInput.props.onChangeText('Concord HQ');
+    });
+    await flushAsync();
+    await pressByLabel(tree, 'Concord HQ');
+    expect(allText(tree)).toContain('Channels');
   });
 });

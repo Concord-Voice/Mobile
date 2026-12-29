@@ -167,14 +167,11 @@ function MemberList({ members }: Readonly<{ members: ServerMember[] }>) {
       keyExtractor={m => m.userId}
       renderItem={({ item }) => {
         const topRole = getHighestRole(item.roles);
-        const roleColor =
-          topRole && isSafeHexColor(topRole.role_color)
-            ? topRole.role_color
-            : theme.textMuted;
-        const nameColor =
-          topRole && isSafeHexColor(topRole.role_color)
-            ? topRole.role_color
-            : theme.text;
+        const safeRoleColor = isSafeHexColor(topRole?.role_color)
+          ? topRole?.role_color
+          : undefined;
+        const roleColor = safeRoleColor ?? theme.textMuted;
+        const nameColor = safeRoleColor ?? theme.text;
         return (
           <View style={styles.row}>
             <Avatar

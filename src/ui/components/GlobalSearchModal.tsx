@@ -17,11 +17,13 @@ import { useChannelStore } from '../../stores/channelStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useDMStore } from '../../stores/dmStore';
 import { useFriendStore } from '../../stores/friendStore';
+import { usePermissionStore } from '../../stores/permissionStore';
 import { useServerStore } from '../../stores/serverStore';
 import {
   type LocalSearchHit,
   searchLocalInMemory,
 } from '../../utils/localSearch';
+import { READ_MESSAGE_HISTORY, VIEW_TEXT_CHANNELS } from '../../utils/permissions';
 import { bodyFontStyle, displayFontStyle, radii, spacing, useTheme } from '../theme';
 import { EmptyState } from './EmptyState';
 
@@ -34,6 +36,78 @@ export interface GlobalSearchModalProps {
 type SearchRow =
   | { kind: 'header'; id: string; label: string }
   | { kind: 'hit'; id: string; hit: LocalSearchHit };
+
+function buildSearchRows(
+  results: ReturnType<typeof searchLocalInMemory>,
+): SearchRow[] {
+  const out: SearchRow[] = [];
+  const sections: Array<[string, LocalSearchHit[]]> = [
+    ['People', results.people],
+    ['Servers', results.servers],
+    ['Channels', results.channels],
+    ['Messages', results.messages],
+  ];
+  for (const [label, items] of sections) {
+    if (items.length === 0) continue;
+    out.push({ kind: 'header', id: `hdr:${label}`, label });
+    for (const hit of items) {
+      out.push({ kind: 'hit', id: hit.id, hit });
+    }
+  }
+  return out;
+}
+
+function SearchResultRow({
+  item,
+  theme,
+  onPressHit,
+}: Readonly<{
+  item: SearchRow;
+  theme: ReturnType<typeof useTheme>;
+  onPressHit: (hit: LocalSearchHit) => void;
+}>) {
+  if (item.kind === 'header') {
+    return (
+      <Text
+        style={[
+          bodyFontStyle(12, true),
+          styles.sectionHeader,
+          { color: theme.textMuted },
+        ]}
+      >
+        {item.label}
+      </Text>
+    );
+  }
+  const { hit } = item;
+  const subtitle = 'subtitle' in hit ? hit.subtitle : undefined;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={hit.title}
+      style={[
+        styles.row,
+        { backgroundColor: theme.bgTertiary, borderColor: theme.border },
+      ]}
+      onPress={() => onPressHit(hit)}
+    >
+      <Text
+        numberOfLines={1}
+        style={[bodyFontStyle(14, true), { color: theme.text }]}
+      >
+        {hit.title}
+      </Text>
+      {subtitle ? (
+        <Text
+          numberOfLines={1}
+          style={[bodyFontStyle(12), { color: theme.textMuted }]}
+        >
+          {subtitle}
+        </Text>
+      ) : null}
+    </Pressable>
+  );
+}
 
 export function GlobalSearchModal({
   visible,
@@ -57,6 +131,17 @@ export function GlobalSearchModal({
 
   const rows = useMemo<SearchRow[]>(() => {
     if (!visible || !query.trim()) return [];
+    const perms = usePermissionStore.getState();
+    const canViewChannel = (serverId: string, channelId: string): boolean => {
+      const hasKnown =
+        perms.serverPermissions.has(serverId) ||
+        perms.channelPermissions.has(channelId);
+      if (!hasKnown) return false;
+      return (
+        perms.hasChannelPermission(serverId, channelId, VIEW_TEXT_CHANNELS) &&
+        perms.hasChannelPermission(serverId, channelId, READ_MESSAGE_HISTORY)
+      );
+    };
     const results = searchLocalInMemory(query, {
       friends,
       conversations,
@@ -64,20 +149,9 @@ export function GlobalSearchModal({
       channelsByServer,
       messagesByScope,
       selfUserId: stage.kind === 'signed_in' ? stage.userId : null,
+      canViewChannel,
     });
-    const out: SearchRow[] = [];
-    const pushSection = (label: string, items: LocalSearchHit[]) => {
-      if (items.length === 0) return;
-      out.push({ kind: 'header', id: `hdr:${label}`, label });
-      for (const hit of items) {
-        out.push({ kind: 'hit', id: hit.id, hit });
-      }
-    };
-    pushSection('People', results.people);
-    pushSection('Servers', results.servers);
-    pushSection('Channels', results.channels);
-    pushSection('Messages', results.messages);
-    return out;
+    return buildSearchRows(results);
   }, [
     visible,
     query,
@@ -147,58 +221,16 @@ export function GlobalSearchModal({
               data={rows}
               keyExtractor={r => r.id}
               contentContainerStyle={styles.list}
-              renderItem={({ item }) => {
-                if (item.kind === 'header') {
-                  return (
-                    <Text
-                      style={[
-                        bodyFontStyle(12, true),
-                        styles.sectionHeader,
-                        { color: theme.textMuted },
-                      ]}
-                    >
-                      {item.label}
-                    </Text>
-                  );
-                }
-                const { hit } = item;
-                const subtitle = 'subtitle' in hit ? hit.subtitle : undefined;
-                return (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={hit.title}
-                    style={[
-                      styles.row,
-                      {
-                        backgroundColor: theme.bgTertiary,
-                        borderColor: theme.border,
-                      },
-                    ]}
-                    onPress={() => {
-                      onSelectHit(hit);
-                      onClose();
-                    }}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[bodyFontStyle(14, true), { color: theme.text }]}
-                    >
-                      {hit.title}
-                    </Text>
-                    {subtitle ? (
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          bodyFontStyle(12),
-                          { color: theme.textMuted },
-                        ]}
-                      >
-                        {subtitle}
-                      </Text>
-                    ) : null}
-                  </Pressable>
-                );
-              }}
+              renderItem={({ item }) => (
+                <SearchResultRow
+                  item={item}
+                  theme={theme}
+                  onPressHit={hit => {
+                    onSelectHit(hit);
+                    onClose();
+                  }}
+                />
+              )}
             />
           )}
         </View>

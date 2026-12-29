@@ -2,7 +2,7 @@
  * Prototype Servers tab: collapsible folders with 2x2 preview grid and
  * standalone server cards.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   FlatList,
   Modal,
@@ -135,6 +135,50 @@ function ServerCard({
   );
 }
 
+function JoinModalActions({
+  submitting,
+  theme,
+  onCancel,
+  onConfirm,
+}: Readonly<{
+  submitting: boolean;
+  theme: ReturnType<typeof useTheme>;
+  onCancel: () => void;
+  onConfirm: () => void;
+}>) {
+  return (
+    <View style={styles.modalActions}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Cancel join server"
+        style={[styles.modalBtn, { borderColor: theme.border }]}
+        onPress={onCancel}
+        disabled={submitting}
+      >
+        <Text style={[bodyFontStyle(14), { color: theme.textMuted }]}>
+          Cancel
+        </Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Confirm join server"
+        style={[
+          styles.modalBtn,
+          styles.modalBtnPrimary,
+          { backgroundColor: theme.accent },
+          submitting && styles.modalBtnDisabled,
+        ]}
+        onPress={onConfirm}
+        disabled={submitting}
+      >
+        <Text style={[bodyFontStyle(14, true), styles.modalBtnPrimaryText]}>
+          {submitting ? 'Joining…' : 'Join'}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function JoinServerModal({
   visible,
   onClose,
@@ -142,7 +186,7 @@ function JoinServerModal({
 }: Readonly<{
   visible: boolean;
   onClose: () => void;
-  onJoined: () => Promise<void>;
+  onJoined: (joined: ServerWithRole) => Promise<void>;
 }>) {
   const theme = useTheme();
   const api = useSession(s => s.api);
@@ -150,8 +194,19 @@ function JoinServerModal({
   const [inviteInput, setInviteInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const genRef = useRef(0);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      genRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    genRef.current += 1;
     if (!visible || locked) {
       setInviteInput('');
       setError(null);
@@ -177,16 +232,24 @@ function JoinServerModal({
       setError('Joining servers is unavailable right now.');
       return;
     }
+    const gen = ++genRef.current;
     setSubmitting(true);
     setError(null);
     try {
-      await api.joinServerByInvite(code);
-      await onJoined();
-      onClose();
+      const joined = await api.joinServerByInvite(code);
+      if (!mountedRef.current || genRef.current !== gen) return;
+      await onJoined(joined);
+      if (mountedRef.current && genRef.current === gen) {
+        onClose();
+      }
     } catch (e) {
-      setError(describeError(e));
+      if (mountedRef.current && genRef.current === gen) {
+        setError(describeError(e));
+      }
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current && genRef.current === gen) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -238,37 +301,14 @@ function JoinServerModal({
               {error}
             </Text>
           ) : null}
-          <View style={styles.modalActions}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Cancel join server"
-              style={[styles.modalBtn, { borderColor: theme.border }]}
-              onPress={onClose}
-              disabled={submitting}
-            >
-              <Text style={[bodyFontStyle(14), { color: theme.textMuted }]}>
-                Cancel
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Confirm join server"
-              style={[
-                styles.modalBtn,
-                styles.modalBtnPrimary,
-                { backgroundColor: theme.accent },
-                submitting && styles.modalBtnDisabled,
-              ]}
-              onPress={() => {
-                handleSubmit().catch(() => {});
-              }}
-              disabled={submitting}
-            >
-              <Text style={[bodyFontStyle(14, true), styles.modalBtnPrimaryText]}>
-                {submitting ? 'Joining…' : 'Join'}
-              </Text>
-            </Pressable>
-          </View>
+          <JoinModalActions
+            submitting={submitting}
+            theme={theme}
+            onCancel={onClose}
+            onConfirm={() => {
+              handleSubmit().catch(() => {});
+            }}
+          />
         </View>
       </View>
     </Modal>
@@ -296,13 +336,22 @@ export function ServersTab({
     }
   }, [locked]);
 
-  const refreshServers = async () => {
+  const refreshServers = async (joined: ServerWithRole) => {
+    const current = useServerStore.getState().servers;
+    if (!current.some(s => s.id === joined.id)) {
+      setServers([...current, joined]);
+    }
+    setError(null);
     if (!api || typeof api.listServers !== 'function') {
       return;
     }
-    const list = await api.listServers();
-    setServers(list);
-    setError(null);
+    try {
+      const list = await api.listServers();
+      setServers(list);
+      setError(null);
+    } catch {
+      // Keep the optimistically added server if list refresh transiently fails.
+    }
   };
 
   useEffect(() => {

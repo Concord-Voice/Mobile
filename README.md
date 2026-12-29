@@ -44,7 +44,7 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
 
 ### Layout
 
-- `App.tsx`: the app shell: sign-in, registration, recovery, MFA, and Home (`Messages`, `Servers` with invite join, collapsible folders, `ServerDrawer` with member roles/presence, and live E2EE `ChannelChatScreen`, `Alerts`, `You`, and in-memory `GlobalSearchModal`). Screens follow the internal design prototype's dark themes.
+- `App.tsx`: the app shell: sign-in, registration, recovery, MFA, and Home (`Messages`; `Servers` with invite join, collapsible folders, `ServerDrawer` with member roles/presence, and live E2EE `ChannelChatScreen`; `Alerts`; `You`; and in-memory `GlobalSearchModal`). Screens follow the internal design prototype's dark themes.
 - `native/ConcordCrypto/`: the native message-crypto module for both platforms. Its iOS pod uses CryptoKit
   AES-256-GCM, Security.framework RSA-OAEP-4096, vendored reference Argon2id, and a
   biometry-bound Keychain. Keys stay native, and JS holds only opaque handles. JS can
@@ -328,7 +328,7 @@ no entry there, so the check does not depend on local pre-commit hooks.
 
 ### Not built yet
 
-- Voice, video, and server mention alerts (Servers tab and RBAC-gated `ServerDrawer` navigation are built, and `AlertsTab` shows pending friend requests and unread DMs; live channel chat and calling remain to be wired).
+- Voice, video, attachment uploads, push notifications, and server mention alerts (Servers tab, invite join, RBAC-gated `ServerDrawer`, live E2EE text `ChannelChatScreen`, and in-memory `GlobalSearchModal` are built, and `AlertsTab` shows pending friend requests and unread DMs; calling and attachment uploads remain to be wired).
 - WebAuthn (passkey) MFA.
 - Store-release CI.
 

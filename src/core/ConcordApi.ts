@@ -536,11 +536,19 @@ export function extractInviteCode(input: string): string | null {
   if (INVITE_CODE_RE.test(trimmed)) {
     return trimmed;
   }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') {
+    return null;
+  }
   const marker = '/invite/';
-  const idx = trimmed.lastIndexOf(marker);
+  const idx = parsed.pathname.lastIndexOf(marker);
   if (idx === -1) return null;
-  const rest = trimmed.slice(idx + marker.length);
-  const code = rest.split(/[/?#]/)[0] ?? '';
+  const code = parsed.pathname.slice(idx + marker.length).split('/')[0] ?? '';
   return INVITE_CODE_RE.test(code) ? code : null;
 }
 
@@ -566,34 +574,40 @@ function parseChannelRow(raw: unknown, fallbackServerId: string): Channel | null
   };
 }
 
+function parseMemberRoleRow(item: unknown): MemberRoleInfo | null {
+  if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+    return null;
+  }
+  const r = item as Record<string, unknown>;
+  const roleId = optionalString(r.role_id) ?? optionalString(r.id);
+  const roleName = optionalString(r.role_name) ?? optionalString(r.name);
+  if (!roleId || !roleName) {
+    return null;
+  }
+  const roleColor = optionalString(r.role_color) ?? optionalString(r.color);
+  const roleEmoji = optionalString(r.role_emoji) ?? optionalString(r.emoji);
+  const position =
+    typeof r.position === 'number' && Number.isFinite(r.position)
+      ? r.position
+      : 0;
+  return {
+    role_id: roleId,
+    role_name: roleName,
+    ...(roleColor ? { role_color: roleColor } : {}),
+    ...(roleEmoji ? { role_emoji: roleEmoji } : {}),
+    position,
+    ...(typeof r.display_separately === 'boolean'
+      ? { display_separately: r.display_separately }
+      : {}),
+  };
+}
+
 function parseMemberRoles(raw: unknown): MemberRoleInfo[] {
   if (!Array.isArray(raw)) return [];
   const roles: MemberRoleInfo[] = [];
   for (const item of raw) {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      continue;
-    }
-    const r = item as Record<string, unknown>;
-    const roleId = optionalString(r.role_id) ?? optionalString(r.id);
-    const roleName = optionalString(r.role_name) ?? optionalString(r.name);
-    if (!roleId || !roleName) {
-      continue;
-    }
-    const roleColor = optionalString(r.role_color) ?? optionalString(r.color);
-    const roleEmoji = optionalString(r.role_emoji) ?? optionalString(r.emoji);
-    roles.push({
-      role_id: roleId,
-      role_name: roleName,
-      ...(roleColor ? { role_color: roleColor } : {}),
-      ...(roleEmoji ? { role_emoji: roleEmoji } : {}),
-      position:
-        typeof r.position === 'number' && Number.isFinite(r.position)
-          ? r.position
-          : 0,
-      ...(typeof r.display_separately === 'boolean'
-        ? { display_separately: r.display_separately }
-        : {}),
-    });
+    const parsed = parseMemberRoleRow(item);
+    if (parsed) roles.push(parsed);
   }
   return roles;
 }
@@ -2960,7 +2974,7 @@ export class ConcordApi {
         ? (result.server as Record<string, unknown>)
         : result;
     if (typeof raw.id !== 'string' || typeof raw.name !== 'string') {
-      throw new Error('Invalid server response from invite.');
+      throw new TypeError('Invalid server response from invite.');
     }
     return raw as unknown as ServerWithRole;
   }

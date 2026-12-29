@@ -8,24 +8,31 @@ import { e2eeService } from '../e2ee/e2eeService';
 import { useChannelStore } from '../stores/channelStore';
 import { useChatStore } from '../stores/chatStore';
 import { useMemberStore } from '../stores/memberStore';
-import { usePermissionStore } from '../stores/permissionStore';
 import type { MessageWithStatus } from '../types/chat';
 import type { DeleteRefusalView } from '../utils/deleteRefusal';
 import { unwrapGifEnvelope, wrapGifEnvelope } from '../utils/gifEnvelope';
 
 export const CHANNEL_HISTORY_PAGE_SIZE = 50;
 
+let nonceCounter = 0;
+
 function randomNonce(): string {
-  let out = '';
-  for (let i = 0; i < 32; i += 1) {
-    out += Math.floor(Math.random() * 16).toString(16);
+  const cryptoObj = (
+    globalThis as { crypto?: { getRandomValues?: (buf: Uint8Array) => Uint8Array } }
+  ).crypto;
+  if (typeof cryptoObj?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
   }
-  return out;
+  nonceCounter += 1;
+  return `${Date.now().toString(16)}-${nonceCounter.toString(16)}`;
 }
 
 /**
- * Fetches channels, members, and (if uncached) effective server permissions
- * on demand for a single opened server.
+ * Fetches channels and members on demand for a single opened server.
+ * Effective permissions are loaded separately by ServerDrawer so loading/error
+ * states stay single-sourced.
  */
 export async function hydrateServerDrawerData(
   api: ConcordApi,
@@ -43,16 +50,6 @@ export async function hydrateServerDrawerData(
     tasks.push(
       api.listServerMembers(serverId).then(members => {
         useMemberStore.getState().setMembers(serverId, members);
-      }),
-    );
-  }
-  if (
-    !usePermissionStore.getState().serverPermissions.has(serverId) &&
-    typeof api.getServerPermissions === 'function'
-  ) {
-    tasks.push(
-      api.getServerPermissions(serverId).then(bits => {
-        usePermissionStore.getState().setServerPermissions(serverId, bits);
       }),
     );
   }
@@ -84,9 +81,10 @@ async function decryptChannelRow(
       row.keyVersion || 1,
     );
     const unwrapped = unwrapGifEnvelope(plaintext);
+    const text = unwrapped.text.trim().length === 0 ? '' : unwrapped.text;
     return {
       ...base,
-      content: unwrapped.text,
+      content: text,
       ...(unwrapped.gifSlug ? { gif_slug: unwrapped.gifSlug } : {}),
     };
   } catch {
@@ -103,6 +101,7 @@ export async function hydrateChannelMessages(
   channelId: string,
   options?: { before?: string; limit?: number },
 ): Promise<{ hasOlder: boolean; oldestRawId?: string }> {
+  const epoch = e2eeService.captureTeardownEpoch();
   const page = await api.listChannelMessagesPage(channelId, {
     before: options?.before,
     limit: options?.limit ?? CHANNEL_HISTORY_PAGE_SIZE,
@@ -110,6 +109,9 @@ export async function hydrateChannelMessages(
   const decrypted = await Promise.all(
     page.messages.map(m => decryptChannelRow(channelId, m)),
   );
+  if (e2eeService.wasTornDownSince(epoch)) {
+    return { hasOlder: false, oldestRawId: undefined };
+  }
   if (options?.before) {
     useChatStore.getState().prependMessages(channelId, decrypted);
   } else {

@@ -147,12 +147,14 @@ function ChannelHeader({
 
 function ChannelMessageBubble({
   item,
+  repliedLine,
   isMine,
   theme,
   mentionContext,
   onLongPress,
 }: Readonly<{
   item: ChatLine;
+  repliedLine?: ChatLine;
   isMine: boolean;
   theme: ReturnType<typeof useTheme>;
   mentionContext: MentionResolveContext;
@@ -171,28 +173,80 @@ function ChannelMessageBubble({
             📌 Pinned
           </Text>
         ) : null}
+        {repliedLine ? (
+          <View style={[styles.replyPreview, { borderLeftColor: theme.accent }]}>
+            <Text
+              numberOfLines={1}
+              style={[bodyFontStyle(12), { color: theme.textMuted }]}
+            >
+              ↩ {repliedLine.sender || 'Member'}: {repliedLine.text || 'Attachment'}
+            </Text>
+          </View>
+        ) : null}
         <View style={styles.metaRow}>
           <Avatar name={item.sender || 'Member'} size={22} />
           <Text style={[bodyFontStyle(13, true), { color: theme.accent }]}>
             {item.sender || 'Member'}
           </Text>
         </View>
+        {item.gifSlug ? (
+          <Text style={[bodyFontStyle(12.5, true), { color: theme.accent }]}>
+            [GIF: {item.gifSlug}]
+          </Text>
+        ) : null}
         {item.unreadable ? (
           <Text style={[bodyFontStyle(14), { color: theme.textMuted }]}>
             {item.text}
           </Text>
-        ) : (
+        ) : null}
+        {!item.unreadable && item.text ? (
           <MessageMarkdown
             text={item.text}
             embedsSuppressed={item.embedsSuppressed}
             mentionContext={mentionContext}
           />
-        )}
+        ) : null}
         {item.editedAt ? (
           <Text style={[styles.editedTag, { color: theme.textTertiary }]}>
             (edited)
           </Text>
         ) : null}
+      </Pressable>
+    </View>
+  );
+}
+
+function ChannelModeBar({
+  modeLabel,
+  theme,
+  onCancel,
+}: Readonly<{
+  modeLabel: string;
+  theme: ReturnType<typeof useTheme>;
+  onCancel: () => void;
+}>) {
+  if (!modeLabel) return null;
+  return (
+    <View
+      style={[
+        styles.modeBar,
+        { backgroundColor: theme.bgTertiary, borderTopColor: theme.border },
+      ]}
+    >
+      <Text
+        numberOfLines={1}
+        style={[bodyFontStyle(13, true), styles.flex, { color: theme.text }]}
+      >
+        {modeLabel}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Cancel reply or edit"
+        onPress={onCancel}
+      >
+        <Text style={[bodyFontStyle(13, true), { color: theme.linkColor }]}>
+          Cancel
+        </Text>
       </Pressable>
     </View>
   );
@@ -329,6 +383,7 @@ export function ChannelChatScreen({
   const [actionTarget, setActionTarget] = useState<ChatLine | null>(null);
   const [pinsOpen, setPinsOpen] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [emojiTarget, setEmojiTarget] = useState<ChatLine | null>(null);
   const [gifOpen, setGifOpen] = useState(false);
 
   const oldestCursorRef = useRef<string | undefined>(undefined);
@@ -348,7 +403,11 @@ export function ChannelChatScreen({
       setActionTarget(null);
       setPinsOpen(false);
       setEmojiOpen(false);
+      setEmojiTarget(null);
       setGifOpen(false);
+      setDraft('');
+      setEditTarget(null);
+      setReplyTarget(null);
     }
   }, [locked]);
 
@@ -358,6 +417,12 @@ export function ChannelChatScreen({
     setReplyTarget(null);
     setEditTarget(null);
     setActionTarget(null);
+    setPinsOpen(false);
+    setEmojiOpen(false);
+    setEmojiTarget(null);
+    setGifOpen(false);
+    setSending(false);
+    setLoadingOlder(false);
     setHasOlder(false);
     oldestCursorRef.current = undefined;
     ws?.subscribeChannel(channel.id);
@@ -390,6 +455,10 @@ export function ChannelChatScreen({
   }, [api, ws, channel.id]);
 
   const lines = useMemo(() => messages.map(toChatLine), [messages]);
+  const linesById = useMemo(
+    () => new Map(lines.map(l => [l.id, l])),
+    [lines],
+  );
   const reversedLines = useMemo(() => [...lines].reverse(), [lines]);
   const mentionContext = useMemo(
     () => buildMemberMentionContext(members),
@@ -413,12 +482,41 @@ export function ChannelChatScreen({
     [api, channel.id],
   );
 
+  const handleReact = useCallback(
+    (msg: ChatLine, emoji: string) => {
+      if (!api || typeof api.toggleMessageReaction !== 'function') return;
+      const gen = loadGenRef.current;
+      api.toggleMessageReaction(msg.id, emoji).catch(err => {
+        if (mountedRef.current && loadGenRef.current === gen) {
+          setError(describeError(err));
+        }
+      });
+    },
+    [api],
+  );
+
   const handleBlockUser = useCallback(
     (msg: ChatLine) => {
       if (!api || typeof api.blockUser !== 'function' || !msg.userId) return;
-      api.blockUser(msg.userId).catch(err => {
-        if (mountedRef.current) setError(describeError(err));
-      });
+      const gen = loadGenRef.current;
+      Alert.alert(
+        `Block ${msg.sender || 'user'}?`,
+        'They will no longer be able to send you direct messages.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Block',
+            style: 'destructive',
+            onPress: () => {
+              api.blockUser(msg.userId).catch(err => {
+                if (mountedRef.current && loadGenRef.current === gen) {
+                  setError(describeError(err));
+                }
+              });
+            },
+          },
+        ],
+      );
     },
     [api],
   );
@@ -454,8 +552,10 @@ export function ChannelChatScreen({
   };
 
   const handleSubmit = async () => {
+    if (!canSend) return;
     const text = draft.trim();
     if (!text || sending) return;
+    const gen = loadGenRef.current;
     setSending(true);
     setError(null);
     const activeEdit = editTarget;
@@ -464,7 +564,10 @@ export function ChannelChatScreen({
     setEditTarget(null);
     setReplyTarget(null);
     try {
-      if (activeEdit && api) {
+      if (activeEdit) {
+        if (!api) {
+          throw new Error('Not connected to server.');
+        }
         await editChannelTextMessage(api, channel.id, activeEdit.id, text);
       } else if (ws) {
         await sendChannelTextMessage(ws, channel.id, text, {
@@ -474,21 +577,22 @@ export function ChannelChatScreen({
         throw new Error('Not connected to server.');
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && loadGenRef.current === gen) {
         setDraft(text);
         setEditTarget(activeEdit);
         setReplyTarget(activeReply);
         setError(describeError(err));
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && loadGenRef.current === gen) {
         setSending(false);
       }
     }
   };
 
   const handleSendGif = (slug: string) => {
-    if (!ws || sending) return;
+    if (!canSend || !ws || sending) return;
+    const gen = loadGenRef.current;
     setSending(true);
     setError(null);
     sendChannelTextMessage(ws, channel.id, '', {
@@ -496,18 +600,25 @@ export function ChannelChatScreen({
       replyToId: replyTarget?.id,
     })
       .then(() => {
-        if (mountedRef.current) setReplyTarget(null);
+        if (mountedRef.current && loadGenRef.current === gen) {
+          setReplyTarget(null);
+        }
       })
       .catch(err => {
-        if (mountedRef.current) setError(describeError(err));
+        if (mountedRef.current && loadGenRef.current === gen) {
+          setError(describeError(err));
+        }
       })
       .finally(() => {
-        if (mountedRef.current) setSending(false);
+        if (mountedRef.current && loadGenRef.current === gen) {
+          setSending(false);
+        }
       });
   };
 
   const handleDelete = (line: ChatLine) => {
     if (!api) return;
+    const gen = loadGenRef.current;
     Alert.alert('Delete message?', 'This cannot be undone.', [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -516,12 +627,18 @@ export function ChannelChatScreen({
         onPress: () => {
           deleteChannelTextMessage(api, channel.id, line.id)
             .then(res => {
-              if (!res.ok && mountedRef.current) {
+              if (
+                !res.ok &&
+                mountedRef.current &&
+                loadGenRef.current === gen
+              ) {
                 setError(describeDeleteRefusal(res.refusal));
               }
             })
             .catch(err => {
-              if (mountedRef.current) setError(describeError(err));
+              if (mountedRef.current && loadGenRef.current === gen) {
+                setError(describeError(err));
+              }
             });
         },
       },
@@ -530,9 +647,12 @@ export function ChannelChatScreen({
 
   const handleTogglePin = (line: ChatLine) => {
     if (!api) return;
+    const gen = loadGenRef.current;
     if (line.pinnedAt) {
       handleUnpin(line.id).catch(err => {
-        if (mountedRef.current) setError(describeError(err));
+        if (mountedRef.current && loadGenRef.current === gen) {
+          setError(describeError(err));
+        }
       });
       return;
     }
@@ -544,7 +664,9 @@ export function ChannelChatScreen({
           .updateMessage(channel.id, line.id, { pinned_at: res.pinnedAt });
       })
       .catch(err => {
-        if (mountedRef.current) setError(describeError(err));
+        if (mountedRef.current && loadGenRef.current === gen) {
+          setError(describeError(err));
+        }
       });
   };
 
@@ -599,6 +721,9 @@ export function ChannelChatScreen({
         renderItem={({ item }) => (
           <ChannelMessageBubble
             item={item}
+            repliedLine={
+              item.replyToId ? linesById.get(item.replyToId) : undefined
+            }
             isMine={item.userId === myUserId}
             theme={theme}
             mentionContext={mentionContext}
@@ -634,31 +759,15 @@ export function ChannelChatScreen({
 
       <View style={styles.flex}>{renderBody()}</View>
 
-      {modeLabel ? (
-        <View
-          style={[
-            styles.modeBar,
-            { backgroundColor: theme.bgTertiary, borderTopColor: theme.border },
-          ]}
-        >
-          <Text numberOfLines={1} style={[bodyFontStyle(13, true), styles.flex, { color: theme.text }]}>
-            {modeLabel}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Cancel reply or edit"
-            onPress={() => {
-              setEditTarget(null);
-              setReplyTarget(null);
-              setDraft('');
-            }}
-          >
-            <Text style={[bodyFontStyle(13, true), { color: theme.linkColor }]}>
-              Cancel
-            </Text>
-          </Pressable>
-        </View>
-      ) : null}
+      <ChannelModeBar
+        modeLabel={modeLabel}
+        theme={theme}
+        onCancel={() => {
+          setEditTarget(null);
+          setReplyTarget(null);
+          setDraft('');
+        }}
+      />
 
       <ChannelComposer
         canSend={canSend}
@@ -668,7 +777,10 @@ export function ChannelChatScreen({
         isEditing={editTarget !== null}
         bottomPad={insets.bottom + 8}
         theme={theme}
-        onOpenEmoji={() => setEmojiOpen(true)}
+        onOpenEmoji={() => {
+          setEmojiTarget(null);
+          setEmojiOpen(true);
+        }}
         onOpenGif={() => setGifOpen(true)}
         onChangeText={setDraft}
         onSubmit={() => {
@@ -682,13 +794,18 @@ export function ChannelChatScreen({
         isMine={actionTarget?.userId === myUserId}
         onClose={() => setActionTarget(null)}
         onReply={msg => {
+          if (!canSend) return;
           setEditTarget(null);
           setReplyTarget(msg);
         }}
-        onReact={() => {}}
-        onOpenEmojiPicker={() => setEmojiOpen(true)}
+        onReact={handleReact}
+        onOpenEmojiPicker={msg => {
+          setEmojiTarget(msg);
+          setEmojiOpen(true);
+        }}
         onTogglePin={handleTogglePin}
         onEdit={msg => {
+          if (!canSend) return;
           setReplyTarget(null);
           setEditTarget(msg);
           setDraft(msg.text);
@@ -704,8 +821,18 @@ export function ChannelChatScreen({
       />
       <EmojiPickerSheet
         visible={emojiOpen && !locked}
-        onSelect={emoji => setDraft(prev => `${prev}${emoji}`)}
-        onClose={() => setEmojiOpen(false)}
+        onSelect={emoji => {
+          if (emojiTarget) {
+            handleReact(emojiTarget, emoji);
+            setEmojiTarget(null);
+            return;
+          }
+          setDraft(prev => `${prev}${emoji}`);
+        }}
+        onClose={() => {
+          setEmojiTarget(null);
+          setEmojiOpen(false);
+        }}
       />
       <GifPickerSheet
         visible={gifOpen && !locked}
@@ -739,6 +866,11 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 },
+  replyPreview: {
+    borderLeftWidth: 2,
+    paddingLeft: 6,
+    marginBottom: 4,
+  },
   pinnedBadge: { fontSize: 11, fontWeight: '600', marginBottom: 2 },
   editedTag: { fontSize: 11, marginTop: 2 },
   footerBtn: { alignSelf: 'center', paddingVertical: 10 },

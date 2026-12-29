@@ -181,16 +181,16 @@ function handlePresenceSnapshot(event: EventOf<'presence_snapshot'>): void {
   if (event.data.users) {
     for (const user of event.data.users) {
       statuses.set(user.user_id, user.status);
-      memberStore.setMemberPresence(user.user_id, user.status);
     }
+    memberStore.applyPresenceSnapshot(statuses, true);
     store.applyPresenceSnapshot(statuses, true);
     return;
   }
   if (event.data.online_user_ids) {
     for (const id of event.data.online_user_ids) {
       statuses.set(id, 'online');
-      memberStore.setMemberPresence(id, 'online');
     }
+    memberStore.applyPresenceSnapshot(statuses, true);
     store.applyPresenceSnapshot(statuses, true);
   }
 }
