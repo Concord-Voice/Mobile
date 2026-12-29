@@ -685,4 +685,29 @@ describe('MobileWebSocketClient', () => {
     expect(client.connectionState).toBe('connecting');
     client.disconnect();
   });
+
+  it('connects on renewToken after deferred connect() with no access token, unless disconnected', async () => {
+    const api = createMockApi();
+    api.accessToken = null;
+    const client = new MobileWebSocketClient(api as unknown as ConcordApi, {
+      createSocket: createMockSocket,
+    });
+
+    client.connect();
+    await flushMicrotasks();
+    expect(api.wsTicket).not.toHaveBeenCalled();
+    expect(client.connectionState).toBe('disconnected');
+
+    api.accessToken = 'late-token';
+    client.renewToken('late-token', api.authGeneration);
+    await flushMicrotasks();
+    expect(api.wsTicket).toHaveBeenCalledTimes(1);
+    expect(client.connectionState).toBe('connecting');
+
+    client.disconnect();
+    api.wsTicket.mockClear();
+    client.renewToken('after-disconnect-token', api.authGeneration);
+    await flushMicrotasks();
+    expect(api.wsTicket).not.toHaveBeenCalled();
+  });
 });

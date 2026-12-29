@@ -889,4 +889,61 @@ describe('Home shell, tabs, and ServerDrawer', () => {
     await pressByA11yLabel(tree, 'Dismiss server drawer');
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it('invokes wsClient.connect() when Retry is pressed on the offline banner in Home', async () => {
+    const wsConnectSpy = jest
+      .spyOn(
+        require('../core/MobileWebSocketClient').MobileWebSocketClient.prototype,
+        'connect',
+      )
+      .mockImplementation(() => {});
+    const wsDisconnectSpy = jest
+      .spyOn(
+        require('../core/MobileWebSocketClient').MobileWebSocketClient.prototype,
+        'disconnect',
+      )
+      .mockImplementation(() => {});
+
+    try {
+      const api = {
+        apiOrigin: 'https://api.example.test',
+        authGeneration: 1,
+        accessToken: 'tok',
+        wsReconnect: { active: true, assertCanOpen: jest.fn(), recordOverload: jest.fn() },
+        wsTicket: jest.fn(async () => 'ticket-1'),
+        wsUrl: jest.fn((t: string) => `wss://api.example.test/api/v1/ws?ticket=${t}`),
+        listDmConversations: jest.fn(async () => []),
+        listFriends: jest.fn(async () => []),
+        listFriendRequests: jest.fn(async () => ({ incoming: [], outgoing: [] })),
+        listServers: jest.fn(async () => []),
+        listServerFolders: jest.fn(async () => []),
+      } as unknown as ConcordApi;
+
+      useSession.setState({
+        stage: { kind: 'signed_in', userId: 'u-retry' },
+        api,
+        signOut: jest.fn(async () => {}),
+      });
+
+      const tree = await renderNode(
+        <SafeAreaProvider>
+          <Home />
+        </SafeAreaProvider>,
+      );
+
+      expect(wsConnectSpy).toHaveBeenCalledTimes(1);
+
+      await ReactTestRenderer.act(async () => {
+        useUIStore.getState().setConnectionState('offline');
+        await Promise.resolve();
+      });
+      await pressByA11yLabel(tree, 'Retry connection');
+
+      expect(useUIStore.getState().connectionState).toBe('reconnecting');
+      expect(wsConnectSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      wsConnectSpy.mockRestore();
+      wsDisconnectSpy.mockRestore();
+    }
+  });
 });

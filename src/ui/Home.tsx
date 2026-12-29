@@ -394,7 +394,10 @@ export function Home() {
       />
       <ConnectionBanner
         state={connectionState}
-        onRetry={() => setConnectionState('reconnecting')}
+        onRetry={() => {
+          setConnectionState('reconnecting');
+          wsClient?.connect();
+        }}
       />
       <View style={styles.headerRow}>
         {drawerServer ? (
