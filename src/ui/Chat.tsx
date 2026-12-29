@@ -43,10 +43,35 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { recordUserActivity } from '../security/appLockController';
 import { type ChatLine, Conversation, extension } from '../state/conversation';
 import { describeError, useSession } from '../state/session';
+import { useDraftMessageStore } from '../stores/draftMessageStore';
 import { useSecurityStore } from '../stores/securityStore';
-import type { DMConversation } from '../stores/dmStore';
-import { colors } from './theme';
+import { useUIStore } from '../stores/uiStore';
+import { type DMConversation, useDMStore } from '../stores/dmStore';
+import type { MentionResolveContext } from '../utils/mentions';
+import { Avatar } from './components/Avatar';
+import { MessageMarkdown } from './components/MessageMarkdown';
+import { colors, useTheme } from './theme';
 import { ReactionSheet } from './ReactionSheet';
+
+const GROUP_WINDOW_MS = 5 * 60 * 1000;
+
+function formatMessageTime(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function shouldGroupWithPrevious(prev: ChatLine | undefined, curr: ChatLine): boolean {
+  if (prev?.userId !== curr.userId) return false;
+  if (!prev.createdAt || !curr.createdAt) return false;
+  const prevMs = Date.parse(prev.createdAt);
+  const currMs = Date.parse(curr.createdAt);
+  if (!Number.isFinite(prevMs) || !Number.isFinite(currMs)) return false;
+  return currMs - prevMs >= 0 && currMs - prevMs < GROUP_WINDOW_MS;
+}
 
 // ponytail: GIF lookups are kept for the app run, because the proxy allows 30 a
 // minute per user. Persist them if GIF-heavy conversations still hit that limit.
@@ -852,8 +877,14 @@ export function Chat({
     | 'openAttachment'
   > & {
     toggleReaction?: Conversation['toggleReaction'];
+    loadOlder?: Conversation['loadOlder'];
+    hasOlder?: boolean;
+    loadingOlder?: boolean;
   };
 }>) {
+  const theme = useTheme();
+  const messageDensity = useUIStore(s => s.density);
+  const isCompact = messageDensity === 'compact';
   const { api, identity, stage } = useSession();
   const insets = useSafeAreaInsets();
   // The keyboard already covers the bottom bar, so drop that inset while it is open.
@@ -886,8 +917,30 @@ export function Chat({
   const [reactionMessageId, setReactionMessageId] = useState<string | null>(
     null,
   );
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() =>
+    useDraftMessageStore.getState().getDraft(dm.id),
+  );
+  const draftRef = useRef(draft);
   const [sending, setSending] = useState(false);
+
+  const updateDraft = useCallback(
+    (next: string) => {
+      draftRef.current = next;
+      setDraft(next);
+      if (next) {
+        useDraftMessageStore.getState().setDraft(dm.id, next);
+      } else {
+        useDraftMessageStore.getState().clearDraft(dm.id);
+      }
+    },
+    [dm.id],
+  );
+
+  useEffect(() => {
+    const initial = useDraftMessageStore.getState().getDraft(dm.id);
+    draftRef.current = initial;
+    setDraft(initial);
+  }, [dm.id]);
   const liveConversation = useRef<typeof conversation>(null);
   // null until the privacy setting arrives; a failed read counts as off.
   const [autoGifs, setAutoGifs] = useState<boolean | null>(null);
@@ -1001,12 +1054,12 @@ export function Chat({
     setSending(true);
     setError(null);
     // Cleared now, so edits made while sending are kept; restored if the send fails.
-    setDraft('');
+    updateDraft('');
     try {
       await conversation.send(text);
     } catch (e) {
       if (liveConversation.current === conversation) {
-        setDraft(current => current || text);
+        updateDraft(draftRef.current || text);
         setError(describeError(e));
       }
     } finally {
@@ -1014,16 +1067,199 @@ export function Chat({
     }
   };
 
+  const triggerLoadOlder = () => {
+    if (
+      !conversation?.loadOlder ||
+      !conversation.hasOlder ||
+      conversation.loadingOlder
+    ) {
+      return;
+    }
+    conversation.loadOlder().catch(e => {
+      if (liveConversation.current === conversation) {
+        setError(describeError(e));
+      }
+    });
+  };
+
+  const reversedLines = [...lines].reverse();
+
+  const renderListFooter = () => {
+    if (conversation?.loadingOlder) {
+      return (
+        <Text style={[styles.paginationText, { color: theme.textMuted }]}>
+          Loading older messages…
+        </Text>
+      );
+    }
+    if (conversation?.hasOlder) {
+      return (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Load older messages"
+          onPress={triggerLoadOlder}
+          style={styles.paginationBtn}
+        >
+          <Text style={[styles.paginationText, { color: theme.linkColor }]}>
+            Load older messages
+          </Text>
+        </Pressable>
+      );
+    }
+    return undefined;
+  };
+
+  const dmConversation = useDMStore(s =>
+    s.conversations.find(c => c.id === dm.id),
+  );
+  const mentionContext = useMemo<MentionResolveContext>(() => {
+    const members = new Map<string, string>();
+    const displayNames = new Map<string, string>();
+    for (const p of dmConversation?.participants ?? []) {
+      if (p.username) {
+        members.set(p.username.toLowerCase(), p.userId);
+      }
+      if (p.displayName) {
+        displayNames.set(p.displayName.toLowerCase(), p.userId);
+      }
+    }
+    return { members, displayNames, roles: new Map() };
+  }, [dmConversation?.participants]);
+
+  const renderMessageText = (item: ChatLine) => {
+    if (!item.text) return null;
+    if (item.unreadable) {
+      return (
+        <Text style={[styles.unreadable, { color: theme.textMuted }]}>
+          {item.text}
+        </Text>
+      );
+    }
+    return (
+      <MessageMarkdown
+        text={item.text}
+        embedsSuppressed={item.embedsSuppressed}
+        mentionContext={mentionContext}
+      />
+    );
+  };
+
+  const renderMessageMeta = (item: ChatLine, isMine: boolean, displayName: string) => {
+    const timestamp = formatMessageTime(item.createdAt);
+    return (
+      <View style={styles.metaRow}>
+        {isMine ? null : <Avatar name={displayName} size={22} />}
+        <Text style={[styles.sender, { color: theme.accent }]}>
+          {displayName}
+        </Text>
+        {timestamp ? (
+          <Text style={[styles.timestamp, { color: theme.textTertiary }]}>
+            {timestamp}
+          </Text>
+        ) : null}
+      </View>
+    );
+  };
+
+  const renderMessageItem = ({
+    item,
+    index,
+  }: {
+    item: ChatLine;
+    index: number;
+  }) => {
+    // Because `reversedLines` is newest-first, index + 1 is chronologically earlier.
+    const prev = reversedLines[index + 1];
+    const grouped = shouldGroupWithPrevious(prev, item);
+    const isMine = item.userId === me;
+    const displayName = isMine ? 'You' : item.sender || dm.title;
+    const isEmpty = !item.text && !item.gifSlug && !item.attachments?.length;
+    return (
+      <View
+        style={[
+          styles.bubble,
+          isCompact ? styles.bubbleCompact : styles.bubbleComfortable,
+          grouped ? styles.bubbleGrouped : null,
+          { backgroundColor: isMine ? theme.bgActive : theme.bgSecondary },
+          isMine ? styles.mine : null,
+        ]}
+      >
+        {grouped ? null : renderMessageMeta(item, isMine, displayName)}
+        {renderMessageText(item)}
+        {item.editedAt ? (
+          <Text style={[styles.editedTag, { color: theme.textTertiary }]}>
+            (edited)
+          </Text>
+        ) : null}
+        {item.gifSlug && api ? (
+          <GifView
+            api={api}
+            slug={item.gifSlug}
+            visible={seen.has(item.id)}
+            auto={autoGifs}
+            still={still}
+          />
+        ) : null}
+        {item.attachments?.map(a => (
+          <AttachmentView
+            key={`${a.id}:${attachmentCacheGen}`}
+            attachment={a}
+            openFile={openFile}
+            visible={seen.has(item.id)}
+            auto={autoGifs}
+            still={still}
+          />
+        ))}
+        {isEmpty ? <Text style={styles.unreadable}>Empty message</Text> : null}
+        {hasReactions(item) ? (
+          <View style={styles.reactions}>
+            <View style={styles.reactionChips}>
+              {item.reactions?.map(reaction => (
+                <Pressable
+                  key={reaction.emoji}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${reaction.custom_emoji?.name ?? reaction.emoji}, ${reaction.count} reactions${reaction.me ? ', you reacted' : ''}`}
+                  onPress={() => {
+                    toggleReaction(item.id, reaction.emoji).catch(() => {});
+                  }}
+                  style={[
+                    styles.reactionChip,
+                    reaction.me ? styles.reactionMine : null,
+                  ]}
+                >
+                  <Text style={styles.reactionText}>
+                    {reaction.custom_emoji?.name ? `:${reaction.custom_emoji.name}:` : reaction.emoji} {reaction.count}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="View reactions"
+              onPress={() => setReactionMessageId(item.id)}
+              style={styles.viewReactions}
+            >
+              <Text style={styles.viewReactionsText}>View reactions</Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+    );
+  };
+
   return (
     <KeyboardAvoidingView
       behavior="padding"
-      style={[styles.screen, { paddingTop: insets.top + 8 }]}
+      style={[
+        styles.screen,
+        { backgroundColor: theme.bgPrimary, paddingTop: insets.top + 8 },
+      ]}
     >
-      <View style={styles.bar}>
+      <View style={[styles.bar, { borderBottomColor: theme.border }]}>
         <Pressable accessibilityRole="button" onPress={onBack} hitSlop={12}>
-          <Text style={styles.back}>‹ Back</Text>
+          <Text style={[styles.back, { color: theme.accent }]}>‹ Back</Text>
         </Pressable>
-        <Text style={styles.title} numberOfLines={1}>
+        <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
           {dm.title}
         </Text>
         {groupConversation?.isGroup && onOpenGroupInfo ? (
@@ -1033,98 +1269,34 @@ export function Chat({
             onPress={onOpenGroupInfo}
             hitSlop={12}
           >
-            <Text style={styles.back}>Info</Text>
+            <Text style={[styles.back, { color: theme.accent }]}>Info</Text>
           </Pressable>
         ) : null}
       </View>
-      {error ? <Text style={styles.error}>{error}</Text> : null}
+      {error ? <Text style={[styles.error, { color: theme.danger }]}>{error}</Text> : null}
       {conversation?.dropped ? (
-        <Text style={styles.error}>
+        <Text style={[styles.error, { color: theme.danger }]}>
           Disconnected. Go back and reopen the conversation to reconnect.
         </Text>
       ) : null}
       {loading && lines.length === 0 ? (
-        <Text style={styles.note}>Decrypting messages…</Text>
+        <Text style={[styles.note, { color: theme.textMuted }]}>Decrypting messages…</Text>
       ) : null}
       {!loading && lines.length === 0 && !error ? (
-        <Text style={styles.note}>No messages yet. Say hello.</Text>
+        <Text style={[styles.note, { color: theme.textMuted }]}>No messages yet. Say hello.</Text>
       ) : null}
       <FlatList
         style={styles.list}
         // Inverted, so the newest message sits above the composer.
         inverted
-        data={[...lines].reverse()}
+        data={reversedLines}
         keyExtractor={l => l.id}
         extraData={listState}
         onViewableItemsChanged={onViewable}
-        renderItem={({ item }) => (
-          <View
-            style={[styles.bubble, item.userId === me ? styles.mine : null]}
-          >
-            {item.userId === me ? null : (
-              <Text style={styles.sender}>{item.sender || dm.title}</Text>
-            )}
-            {item.text ? (
-              <Text style={item.unreadable ? styles.unreadable : styles.text}>
-                {item.text}
-              </Text>
-            ) : null}
-            {item.gifSlug && api ? (
-              <GifView
-                api={api}
-                slug={item.gifSlug}
-                visible={seen.has(item.id)}
-                auto={autoGifs}
-                still={still}
-              />
-            ) : null}
-            {item.attachments?.map(a => (
-              <AttachmentView
-                key={`${a.id}:${attachmentCacheGen}`}
-                attachment={a}
-                openFile={openFile}
-                visible={seen.has(item.id)}
-                auto={autoGifs}
-                still={still}
-              />
-            ))}
-            {item.text || item.gifSlug || item.attachments?.length ? null : (
-              <Text style={styles.unreadable}>Empty message</Text>
-            )}
-            {hasReactions(item) ? (
-              <View style={styles.reactions}>
-                <View style={styles.reactionChips}>
-                  {item.reactions?.map(reaction => (
-                    <Pressable
-                      key={reaction.emoji}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${reaction.custom_emoji?.name ?? reaction.emoji}, ${reaction.count} reactions${reaction.me ? ', you reacted' : ''}`}
-                      onPress={() => {
-                        toggleReaction(item.id, reaction.emoji).catch(() => {});
-                      }}
-                      style={[
-                        styles.reactionChip,
-                        reaction.me ? styles.reactionMine : null,
-                      ]}
-                    >
-                      <Text style={styles.reactionText}>
-                        {reaction.custom_emoji?.name ? `:${reaction.custom_emoji.name}:` : reaction.emoji} {reaction.count}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="View reactions"
-                  onPress={() => setReactionMessageId(item.id)}
-                  style={styles.viewReactions}
-                >
-                  <Text style={styles.viewReactionsText}>View reactions</Text>
-                </Pressable>
-              </View>
-            ) : null}
-          </View>
-        )}
+        onEndReached={triggerLoadOlder}
+        onEndReachedThreshold={0.2}
+        ListFooterComponent={renderListFooter}
+        renderItem={renderMessageItem}
       />
       <ReactionSheet
         visible={reactionMessageId !== null}
@@ -1135,19 +1307,26 @@ export function Chat({
       <View
         style={[
           styles.composer,
-          { paddingBottom: (keyboardOpen ? 0 : insets.bottom) + 8 },
+          {
+            backgroundColor: theme.bgSecondary,
+            borderTopColor: theme.border,
+            paddingBottom: (keyboardOpen ? 0 : insets.bottom) + 8,
+          },
         ]}
       >
         <TextInput
           accessibilityLabel="Message"
-          style={styles.input}
+          style={[
+            styles.input,
+            { color: theme.text, backgroundColor: theme.bgPrimary },
+          ]}
           value={draft}
           onChangeText={text => {
             recordUserActivity();
-            setDraft(text);
+            updateDraft(text);
           }}
           placeholder="Message"
-          placeholderTextColor={colors.textMuted}
+          placeholderTextColor={theme.textMuted}
           multiline
         />
         <Pressable
@@ -1188,8 +1367,31 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: colors.bgSecondary,
   },
+  bubbleCompact: {
+    marginTop: 4,
+    marginBottom: 1,
+    paddingVertical: 6,
+  },
+  bubbleComfortable: {
+    marginTop: 8,
+    marginBottom: 2,
+    paddingVertical: 9,
+  },
+  bubbleGrouped: {
+    marginTop: 2,
+  },
   mine: { alignSelf: 'flex-end', backgroundColor: colors.bgActive },
-  sender: { color: colors.accent, fontSize: 12, marginBottom: 2 },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 4,
+  },
+  sender: { color: colors.accent, fontSize: 12, fontWeight: '700' },
+  timestamp: { fontSize: 11 },
+  editedTag: { fontSize: 11, marginTop: 2 },
+  paginationBtn: { alignItems: 'center', paddingVertical: 10 },
+  paginationText: { fontSize: 13, textAlign: 'center', paddingVertical: 6 },
   text: { color: colors.text, fontSize: 16 },
   unreadable: { color: colors.textMuted, fontSize: 15, fontStyle: 'italic' },
   attachment: { color: colors.textMuted, fontSize: 15 },

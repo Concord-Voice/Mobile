@@ -22,6 +22,7 @@ import type {
   ReactionSummary,
   ReactionUser,
 } from '../types/chat';
+import { parseEffectivePermissions } from '../utils/permissions';
 import { utf8ByteLength } from '../utils/utf8';
 import { confirmed, type RegistrationConsent } from './registration';
 import { WsReconnectGate } from './wsEventBudget';
@@ -294,9 +295,21 @@ export type DmEncrypted = {
   content: string;
   keyVersion: number;
   createdAt: string;
+  editedAt?: string;
+  replyToId?: string;
+  pinnedAt?: string;
+  embedsSuppressed?: boolean;
   attachments: Attachment[];
   reactions?: ReactionSummary[];
   reactionsNextCursor?: string | null;
+};
+
+export type DmHistoryPage = {
+  messages: DmEncrypted[];
+  /** Number of raw server rows returned before filtering server-authored entries. */
+  rawCount: number;
+  /** ID of the oldest raw server row (newest-first raw page tail), used as the next `before` cursor. */
+  oldestRawId?: string;
 };
 
 export type ReactionPage = {
@@ -1800,17 +1813,30 @@ export class ConcordApi {
 
   async dmMessages(
     conversationId: string,
+    options?: { before?: string; limit?: number },
   ): Promise<Array<Record<string, unknown>>> {
     const capabilities = await this.getCollectionCapabilities();
-    const summaryQuery = capabilities.collectionPagesV1
-      ? '?reaction_summary=v1'
-      : '';
+    const params: string[] = [];
+    if (capabilities.collectionPagesV1) {
+      params.push('reaction_summary=v1');
+    }
+    if (options?.before) {
+      params.push(`before=${encodeURIComponent(options.before)}`);
+    }
+    if (
+      options?.limit !== undefined &&
+      Number.isSafeInteger(options.limit) &&
+      options.limit > 0
+    ) {
+      params.push(`limit=${options.limit}`);
+    }
+    const query = params.length > 0 ? `?${params.join('&')}` : '';
     const result = await this.call(
       'GET',
       '/dm/conversations/' +
         encodeURIComponent(conversationId) +
         '/messages' +
-        summaryQuery,
+        query,
     );
     return Array.isArray(result.messages) ? result.messages.map(record) : [];
   }
@@ -1921,14 +1947,23 @@ export class ConcordApi {
     };
   }
 
-  /** The newest page of a conversation, oldest first, ready to decrypt. */
-  async dmHistory(conversationId: string): Promise<DmEncrypted[]> {
-    const rows = await this.dmMessages(conversationId);
-    return (
-      rows
-        // Ordinary messages are type 'user' (or untyped, as on desktop); the rest are server-authored.
-        .filter(m => (m.type ?? 'user') === 'user')
-        .map(m => ({
+  /** A page of a conversation (newest by default, or older than `options.before`), oldest first, plus raw pagination metadata. */
+  async dmHistoryPage(
+    conversationId: string,
+    options?: { before?: string; limit?: number },
+  ): Promise<DmHistoryPage> {
+    const rows = await this.dmMessages(conversationId, options);
+    const rawCount = rows.length;
+    const oldestRawId =
+      rawCount > 0 ? optionalString(rows[rawCount - 1]?.id) : undefined;
+    const messages = rows
+      // Ordinary messages are type 'user' (or untyped, as on desktop); the rest are server-authored.
+      .filter(m => (m.type ?? 'user') === 'user')
+      .map(m => {
+        const editedAt = optionalString(m.edited_at);
+        const replyToId = optionalString(m.reply_to_id);
+        const pinnedAt = optionalString(m.pinned_at);
+        return {
           id: text(m.id),
           userId: text(m.user_id),
           sender:
@@ -1943,6 +1978,10 @@ export class ConcordApi {
               ? (m.key_version as number)
               : 0,
           createdAt: text(m.created_at),
+          ...(editedAt ? { editedAt } : {}),
+          ...(replyToId ? { replyToId } : {}),
+          ...(pinnedAt ? { pinnedAt } : {}),
+          ...(m.embeds_suppressed === true ? { embedsSuppressed: true } : {}),
           attachments: attachments(m.attachments),
           ...(m.reactions === undefined
             ? {}
@@ -1960,9 +1999,18 @@ export class ConcordApi {
                   m.reactions_next_cursor,
                 ),
               }),
-        }))
-        .reverse()
-    );
+        };
+      })
+      .reverse();
+    return { messages, rawCount, oldestRawId };
+  }
+
+  /** A page of a conversation (newest by default, or older than `options.before`), oldest first, ready to decrypt. */
+  async dmHistory(
+    conversationId: string,
+    options?: { before?: string; limit?: number },
+  ): Promise<DmEncrypted[]> {
+    return (await this.dmHistoryPage(conversationId, options)).messages;
   }
 
   /**
@@ -2557,6 +2605,22 @@ export class ConcordApi {
       out.push(r as unknown as ServerWithRole);
     }
     return out;
+  }
+
+  async getServerPermissions(serverId: string): Promise<bigint> {
+    const id = assertUuid(serverId, 'server id');
+    const result = await this.call('GET', `/servers/${id}/permissions`);
+    return parseEffectivePermissions(
+      result.permissions as string | number | undefined,
+    );
+  }
+
+  async getChannelPermissions(channelId: string): Promise<bigint> {
+    const id = assertUuid(channelId, 'channel id');
+    const result = await this.call('GET', `/channels/${id}/permissions`);
+    return parseEffectivePermissions(
+      result.permissions as string | number | undefined,
+    );
   }
 
   async wsTicket(): Promise<string> {

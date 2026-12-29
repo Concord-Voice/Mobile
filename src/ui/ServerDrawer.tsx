@@ -13,10 +13,13 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
 import { type ServerMember, useMemberStore } from '../stores/memberStore';
+import { usePermissionStore } from '../stores/permissionStore';
 import type { Channel } from '../types/chat';
 import type { ServerWithRole } from '../types/server';
+import { READ_MESSAGE_HISTORY, VIEW_TEXT_CHANNELS } from '../utils/permissions';
 import { Avatar } from './components/Avatar';
 import { EmptyState } from './components/EmptyState';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
@@ -25,11 +28,45 @@ const DRAWER_WIDTH = 286;
 const EMPTY_CHANNELS: Channel[] = [];
 const EMPTY_MEMBERS: ServerMember[] = [];
 
+export type ChannelSelectionResult =
+  | { ok: true }
+  | { ok: false; reason: string };
+
 export interface ServerDrawerProps {
   visible: boolean;
   server: ServerWithRole | null;
   onClose: () => void;
-  onSelectChannel?: (channelId: string) => void;
+  onSelectChannel?: (channelId: string) => ChannelSelectionResult | void;
+}
+
+export function channelUnavailableReason(
+  server: ServerWithRole,
+  channel: Channel,
+): string | null {
+  if (channel.type === 'voice') {
+    return 'Voice channels are not available on mobile yet.';
+  }
+  const perms = usePermissionStore.getState();
+  const hasKnownPerms =
+    perms.serverPermissions.has(server.id) ||
+    perms.channelPermissions.has(channel.id);
+  if (!hasKnownPerms) {
+    return "Permissions for this server haven't loaded yet.";
+  }
+  const canView = perms.hasChannelPermission(
+    server.id,
+    channel.id,
+    VIEW_TEXT_CHANNELS,
+  );
+  const canRead = perms.hasChannelPermission(
+    server.id,
+    channel.id,
+    READ_MESSAGE_HISTORY,
+  );
+  if (!canView || !canRead) {
+    return `You don't have permission to view #${channel.name}.`;
+  }
+  return null;
 }
 
 function ChannelList({
@@ -37,7 +74,7 @@ function ChannelList({
   onSelect,
 }: Readonly<{
   channels: Channel[];
-  onSelect: (channelId: string) => void;
+  onSelect: (channel: Channel) => void;
 }>) {
   const theme = useTheme();
   if (channels.length === 0) {
@@ -55,8 +92,13 @@ function ChannelList({
       renderItem={({ item }) => (
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel={
+            item.type === 'voice'
+              ? `Voice channel ${item.name}`
+              : `Text channel ${item.name}`
+          }
           style={styles.row}
-          onPress={() => onSelect(item.id)}
+          onPress={() => onSelect(item)}
         >
           <Text style={[bodyFontStyle(16), { color: theme.textMuted }]}>
             {item.type === 'voice' ? '🔊' : '#'}
@@ -114,14 +156,72 @@ export function ServerDrawer({
   onSelectChannel,
 }: Readonly<ServerDrawerProps>) {
   const theme = useTheme();
+  const api = useSession(s => s.api);
   const [tab, setTab] = useState<'channels' | 'members'>('channels');
+  const [channelNotice, setChannelNotice] = useState<string | null>(null);
+  const [permsLoading, setPermsLoading] = useState(false);
+  const loadGenRef = useRef(0);
+  const channelCheckGenRef = useRef(0);
+  const mountedRef = useRef(true);
   const translateX = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      channelCheckGenRef.current += 1;
+    };
+  }, []);
+  const serverId = server?.id ?? null;
+  const hasServerPerms = usePermissionStore(s =>
+    serverId ? s.serverPermissions.has(serverId) : false,
+  );
   const channels = useChannelStore(s =>
     server ? s.channelsByServer.get(server.id) ?? EMPTY_CHANNELS : EMPTY_CHANNELS,
   );
   const members = useMemberStore(s =>
     server ? s.membersByServer.get(server.id) ?? EMPTY_MEMBERS : EMPTY_MEMBERS,
   );
+
+  useEffect(() => {
+    channelCheckGenRef.current += 1;
+    setChannelNotice(null);
+  }, [visible, serverId, tab]);
+
+  useEffect(() => {
+    if (
+      !visible ||
+      !serverId ||
+      hasServerPerms ||
+      typeof api?.getServerPermissions !== 'function'
+    ) {
+      setPermsLoading(false);
+      return;
+    }
+    let active = true;
+    const gen = ++loadGenRef.current;
+    setPermsLoading(true);
+    const execute = async () => {
+      try {
+        const bits = await api.getServerPermissions(serverId);
+        if (active && loadGenRef.current === gen) {
+          usePermissionStore.getState().setServerPermissions(serverId, bits);
+        }
+      } catch {
+        if (active && loadGenRef.current === gen) {
+          setChannelNotice("Couldn't load permissions for this server.");
+        }
+      } finally {
+        if (active && loadGenRef.current === gen) {
+          setPermsLoading(false);
+        }
+      }
+    };
+    execute().catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [visible, serverId, api, hasServerPerms]);
 
   useEffect(() => {
     if (!visible) return;
@@ -152,6 +252,63 @@ export function ServerDrawer({
   }, [visible, translateX]);
 
   if (!visible || !server) return null;
+
+  const commitChannelOpen = (channel: Channel) => {
+    const blocked = channelUnavailableReason(server, channel);
+    if (blocked) {
+      setChannelNotice(blocked);
+      return;
+    }
+    if (!onSelectChannel) {
+      setChannelNotice(`Unable to open #${channel.name} right now.`);
+      return;
+    }
+    const result = onSelectChannel(channel.id);
+    if (result && !result.ok) {
+      setChannelNotice(result.reason);
+      return;
+    }
+    setChannelNotice(null);
+    onClose();
+  };
+
+  const handleSelectChannel = (channel: Channel) => {
+    if (channel.type === 'voice') {
+      setChannelNotice('Voice channels are not available on mobile yet.');
+      return;
+    }
+    if (permsLoading && !hasServerPerms) {
+      setChannelNotice('Loading permissions for this server…');
+      return;
+    }
+    const hasChannelPerms = usePermissionStore
+      .getState()
+      .channelPermissions.has(channel.id);
+    if (
+      !hasChannelPerms &&
+      typeof api?.getChannelPermissions === 'function'
+    ) {
+      const checkGen = ++channelCheckGenRef.current;
+      const execute = async () => {
+        try {
+          const bits = await api.getChannelPermissions(channel.id);
+          if (mountedRef.current && channelCheckGenRef.current === checkGen) {
+            usePermissionStore
+              .getState()
+              .setChannelPermissions(channel.id, bits, server.id);
+            commitChannelOpen(channel);
+          }
+        } catch {
+          if (mountedRef.current && channelCheckGenRef.current === checkGen) {
+            setChannelNotice(`Couldn't load permissions for #${channel.name}.`);
+          }
+        }
+      };
+      execute().catch(() => {});
+      return;
+    }
+    commitChannelOpen(channel);
+  };
 
   return (
     <View style={styles.overlay}>
@@ -216,14 +373,25 @@ export function ServerDrawer({
           })}
         </View>
 
+        {channelNotice ? (
+          <View
+            accessibilityRole="alert"
+            style={[
+              styles.noticeBox,
+              {
+                backgroundColor: theme.bgTertiary,
+                borderColor: theme.border,
+              },
+            ]}
+          >
+            <Text style={[bodyFontStyle(13), { color: theme.danger }]}>
+              {channelNotice}
+            </Text>
+          </View>
+        ) : null}
+
         {tab === 'channels' ? (
-          <ChannelList
-            channels={channels}
-            onSelect={channelId => {
-              onSelectChannel?.(channelId);
-              onClose();
-            }}
-          />
+          <ChannelList channels={channels} onSelect={handleSelectChannel} />
         ) : (
           <MemberList members={members} />
         )}
@@ -248,17 +416,18 @@ const styles = StyleSheet.create({
     width: DRAWER_WIDTH,
     height: '100%',
     borderRightWidth: 1,
+    paddingTop: 48,
   },
   scrim: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    backgroundColor: 'rgba(0,0,0,0.55)',
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingHorizontal: 14,
-    paddingVertical: 14,
+    paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   tabBar: {
@@ -267,19 +436,26 @@ const styles = StyleSheet.create({
   },
   tabBtn: {
     flex: 1,
+    paddingVertical: 10,
     alignItems: 'center',
-    paddingVertical: 11,
   },
   tabBtnActive: {
     borderBottomWidth: 2,
+  },
+  noticeBox: {
+    marginHorizontal: 12,
+    marginTop: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: radii.md,
+    borderWidth: 1,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: radii.sm,
+    paddingVertical: 11,
   },
   flex: { flex: 1 },
 });

@@ -11,12 +11,14 @@ import type { ConcordApi } from '../core/ConcordApi';
 import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
 import { useMemberStore } from '../stores/memberStore';
+import { usePermissionStore } from '../stores/permissionStore';
 import { useProfileStore } from '../stores/profileStore';
 import { resetAllStores } from '../stores/resetAll';
 import { useServerStore } from '../stores/serverStore';
 import { useUIStore } from '../stores/uiStore';
 import { useUnreadStore } from '../stores/unreadStore';
 import type { ServerWithRole } from '../types/server';
+import { READ_MESSAGE_HISTORY, VIEW_TEXT_CHANNELS } from '../utils/permissions';
 import { AlertsTab } from '../ui/AlertsTab';
 import {
   RecoveryReset,
@@ -863,6 +865,9 @@ describe('Home shell, tabs, and ServerDrawer', () => {
         updated_at: TS,
       },
     ]);
+    usePermissionStore
+      .getState()
+      .setServerPermissions(srv.id, VIEW_TEXT_CHANNELS + READ_MESSAGE_HISTORY);
 
     const tree = await renderNode(
       <ServerDrawer

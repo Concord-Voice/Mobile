@@ -145,8 +145,7 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   order. Open a conversation to read a deferred preview. Tap an existing reaction
   to add or remove yours. Choose **View reactions**, then an emoji to see who
   reacted without changing your own reaction. Older servers keep the previous DM
-  experience. Older message history pages and a general emoji picker are outside
-  this update.
+  experience. A general emoji picker is outside this update.
 - Persisted sessions (`src/state/session.ts`): after sign-in, the unlocked identity key
   is stored behind Face ID / Touch ID, and the session record (server, machine id,
   refresh token, session id, user id) in a device-only Keychain item readable after
@@ -328,7 +327,7 @@ no entry there, so the check does not depend on local pre-commit hooks.
 
 ### Not built yet
 
-- Voice, video, and live alerts (Servers tab and `ServerDrawer` navigation are built; channel chat and calling remain to be wired).
+- Voice, video, and server mention alerts (Servers tab and RBAC-gated `ServerDrawer` navigation are built, and `AlertsTab` shows pending friend requests and unread DMs; live channel chat and calling remain to be wired).
 - WebAuthn (passkey) MFA.
 - Store-release CI.
 

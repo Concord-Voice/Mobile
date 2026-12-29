@@ -12,6 +12,7 @@ import {
   type Attachment,
   type ConcordApi,
   type DmEncrypted,
+  type DmHistoryPage,
   type ReactionPage,
 } from '../core/ConcordApi';
 import {
@@ -30,6 +31,16 @@ export type ChatLine = {
   sender: string;
   /** Empty when the message is only a GIF or attachments (desktop sends those with a space). */
   text: string;
+  /** ISO timestamp from server when available. */
+  createdAt?: string;
+  /** ISO timestamp when message was last edited. */
+  editedAt?: string;
+  /** Referenced message id for replies. */
+  replyToId?: string;
+  /** ISO timestamp when pinned. */
+  pinnedAt?: string;
+  /** Layer 1/2 embed suppression ratchet flag. */
+  embedsSuppressed?: boolean;
   /** True when the message could not be decrypted; text then says so. */
   unreadable?: boolean;
   /** The KLIPY GIF sent with the message. */
@@ -40,6 +51,8 @@ export type ChatLine = {
   reactions?: ReactionSummary[];
   reactionsNextCursor?: string | null;
 };
+
+const HISTORY_PAGE_SIZE = 50;
 
 type ReactionRead = {
   work: Promise<void>;
@@ -144,8 +157,13 @@ export class Conversation {
   lines: ChatLine[] = [];
   /** The socket dropped: nothing new arrives until the conversation is reopened. */
   dropped = false;
+  /** True when the server may have older pages before `lines[0]`. */
+  hasOlder = false;
+  /** True while fetching an older page. */
+  loadingOlder = false;
   /** Called after every change to lines. */
   onChange: (() => void) | null = null;
+  private oldestCursor: string | null = null;
   private readonly keys = new Map<number, Promise<KeyHandle>>();
   /** Epochs whose fetch failed, by when: not asked for again until REFUSED_MS passes. */
   private readonly refused = new Map<number, number>();
@@ -512,6 +530,11 @@ export class Conversation {
   private async decrypt(
     m: Pick<DmEncrypted, 'id' | 'userId' | 'content' | 'keyVersion'> & {
       sender?: string;
+      createdAt?: string;
+      editedAt?: string;
+      replyToId?: string;
+      pinnedAt?: string;
+      embedsSuppressed?: boolean;
       attachments?: Attachment[];
       reactions?: ReactionSummary[];
       reactionsNextCursor?: string | null;
@@ -523,6 +546,11 @@ export class Conversation {
       sender: m.sender ?? '',
       text: '',
     };
+    if (m.createdAt) base.createdAt = m.createdAt;
+    if (m.editedAt) base.editedAt = m.editedAt;
+    if (m.replyToId) base.replyToId = m.replyToId;
+    if (m.pinnedAt) base.pinnedAt = m.pinnedAt;
+    if (m.embedsSuppressed) base.embedsSuppressed = true;
     if (m.attachments?.length) base.attachments = m.attachments;
     if (this.reactionsEnabled) {
       base.reactions = m.reactions;
@@ -661,9 +689,11 @@ export class Conversation {
     await socket.subscribe(this.id);
     if (!this.isCurrent() || this.dropped) return;
 
-    const history = await this.api.dmHistory(this.id);
+    const page = await this.fetchHistoryPage();
     if (!this.isCurrent()) return;
-    const lines = (await Promise.all(history.map(m => this.decrypt(m))))
+    this.hasOlder = page.rawCount >= HISTORY_PAGE_SIZE;
+    this.oldestCursor = page.oldestRawId ?? page.messages[0]?.id ?? null;
+    const lines = (await Promise.all(page.messages.map(m => this.decrypt(m))))
       .filter(line => !this.deletedMessageIds.has(line.id))
       .map(line => this.applyPendingReactions(line));
     if (!this.isCurrent()) return;
@@ -683,6 +713,73 @@ export class Conversation {
     // A read receipt only once the newest line could actually be shown.
     if (!this.lines.at(-1)?.unreadable)
       this.api.markDmRead(this.id).catch(() => {});
+  }
+
+  private async fetchHistoryPage(options?: {
+    before?: string;
+    limit?: number;
+  }): Promise<DmHistoryPage> {
+    if (typeof this.api.dmHistoryPage === 'function') {
+      return this.api.dmHistoryPage(this.id, options);
+    }
+    const messages = await this.api.dmHistory(this.id, options);
+    return {
+      messages,
+      rawCount: messages.length,
+      oldestRawId: messages[0]?.id,
+    };
+  }
+
+  /**
+   * Cursor-fetches the next older page before `oldestCursor` (falling back to `lines[0]`),
+   * decrypts, deduplicates, and prepends it without touching the newest line or emitting a read receipt.
+   */
+  async loadOlder(): Promise<boolean> {
+    const cursor = this.oldestCursor ?? this.lines[0]?.id;
+    if (
+      !this.isCurrent() ||
+      this.dropped ||
+      !this.hasOlder ||
+      this.loadingOlder ||
+      !cursor
+    ) {
+      return false;
+    }
+    this.loadingOlder = true;
+    this.onChange?.();
+    try {
+      const page = await this.fetchHistoryPage({
+        before: cursor,
+        limit: HISTORY_PAGE_SIZE,
+      });
+      if (!this.isCurrent() || this.dropped) return false;
+      const decrypted = await Promise.all(
+        page.messages.map(m => this.decrypt(m)),
+      );
+      if (!this.isCurrent() || this.dropped) return false;
+      const existingIds = new Set(this.lines.map(l => l.id));
+      const fresh = decrypted
+        .filter(
+          line =>
+            !this.deletedMessageIds.has(line.id) && !existingIds.has(line.id),
+        )
+        .map(line => this.applyPendingReactions(line));
+      const nextCursor = page.oldestRawId;
+      this.oldestCursor = nextCursor ?? this.oldestCursor;
+      this.hasOlder =
+        page.rawCount >= HISTORY_PAGE_SIZE &&
+        Boolean(nextCursor) &&
+        nextCursor !== cursor;
+      if (fresh.length > 0) {
+        this.lines = [...fresh, ...this.lines];
+      }
+      return fresh.length > 0;
+    } finally {
+      this.loadingOlder = false;
+      if (this.isCurrent()) {
+        this.onChange?.();
+      }
+    }
   }
 
   /**
