@@ -32,12 +32,14 @@ Pod::Spec.new do |s|
   s.subspec 'ReactNative' do |rn|
     rn.dependency 'ConcordCrypto/Core'
     rn.dependency 'React-Core'
+    rn.frameworks = 'PhotosUI', 'QuickLook', 'UniformTypeIdentifiers'
     rn.source_files = 'Sources/ConcordCryptoModule.{swift,m}', 'Sources/ConcordAttestModule.{swift,m}'
   end
 
   s.test_spec 'Tests' do |test|
     test.requires_app_host = false
     test.dependency 'ConcordCrypto/Core'
+    test.frameworks = 'PhotosUI', 'QuickLook', 'UniformTypeIdentifiers'
     # The test bundle links the whole pod (-ObjC pulls in the RN module), and the prebuilt
     # React.framework loads hermesvm; without this the hostless bundle fails to dlopen.
     test.dependency 'hermes-engine'

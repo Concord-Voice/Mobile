@@ -3,6 +3,7 @@ import LocalAuthentication
 import PhotosUI
 import QuickLook
 import React
+import UIKit
 import UniformTypeIdentifiers
 
 /// React Native bridge for ConcordCryptoService. Errors reject with a stable code only, never
