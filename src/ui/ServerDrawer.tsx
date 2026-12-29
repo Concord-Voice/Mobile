@@ -38,17 +38,14 @@ export interface ServerDrawerProps {
   onSelectChannel?: (channelId: string) => ChannelSelectionResult | void;
 }
 
-function unavailableReason(server: ServerWithRole, channel: Channel): string | null {
+export function channelUnavailableReason(
+  server: ServerWithRole,
+  channel: Channel,
+): string | null {
   if (channel.type === 'voice') {
     return 'Voice channels are not available on mobile yet.';
   }
   const perms = usePermissionStore.getState();
-  const hasKnownPerms =
-    perms.serverPermissions.has(server.id) ||
-    perms.channelPermissions.has(channel.id);
-  if (!hasKnownPerms) {
-    return null;
-  }
   const canView = perms.hasChannelPermission(
     server.id,
     channel.id,
@@ -197,7 +194,7 @@ export function ServerDrawer({
   if (!visible || !server) return null;
 
   const handleSelectChannel = (channel: Channel) => {
-    const blocked = unavailableReason(server, channel);
+    const blocked = channelUnavailableReason(server, channel);
     if (blocked) {
       setChannelNotice(blocked);
       return;

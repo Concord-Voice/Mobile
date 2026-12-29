@@ -734,9 +734,9 @@ export class Conversation {
         before: cursor,
         limit: HISTORY_PAGE_SIZE,
       });
-      if (!this.isCurrent()) return false;
+      if (!this.isCurrent() || this.dropped) return false;
       const decrypted = await Promise.all(history.map(m => this.decrypt(m)));
-      if (!this.isCurrent()) return false;
+      if (!this.isCurrent() || this.dropped) return false;
       const existingIds = new Set(this.lines.map(l => l.id));
       const fresh = decrypted
         .filter(

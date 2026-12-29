@@ -146,12 +146,26 @@ describe('#199 PR 1 — MessageMarkdown', () => {
     });
     expect(alertSpy).toHaveBeenCalledWith(
       'Open external link?',
-      'https://concordvoice.com/docs',
+      'concordvoice.com\nhttps://concordvoice.com/docs',
       expect.any(Array),
     );
     const buttons = alertSpy.mock.calls[0][2] ?? [];
     buttons[1]?.onPress?.();
     expect(openUrlSpy).toHaveBeenCalledWith('https://concordvoice.com/docs');
+  });
+
+  it('rejects userinfo URLs, overlong URLs, and handles @ in paths cleanly', async () => {
+    const longUrl = `https://example.com/${'a'.repeat(2100)}`;
+    const tree = await renderNode(
+      <MessageMarkdown
+        text={`https://concordvoice.com@evil.example/phish ${longUrl} https://youtube.com/@handle`}
+      />,
+    );
+    const links = tree.root.findAll(
+      n => typeof n.type === 'string' && n.props.accessibilityRole === 'link',
+    );
+    expect(links).toHaveLength(1);
+    expect(links[0].props.children).toBe('https://youtube.com/@handle');
   });
 
   it('does not linkify non-HTTPS URLs and falls back safely for control characters', async () => {

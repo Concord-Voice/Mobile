@@ -26,7 +26,11 @@ import { ConnectionBanner } from './components/ConnectionBanner';
 import { EmptyState } from './components/EmptyState';
 import { GroupInfoSheet } from './GroupInfoSheet';
 import { MessagesTab, resolveConversationTitle } from './MessagesTab';
-import { type ChannelSelectionResult, ServerDrawer } from './ServerDrawer';
+import {
+  type ChannelSelectionResult,
+  channelUnavailableReason,
+  ServerDrawer,
+} from './ServerDrawer';
 import { ServersTab } from './ServersTab';
 import { bodyFontStyle, displayFontStyle, useTheme } from './theme';
 import { YouTab } from './YouTab';
@@ -250,11 +254,9 @@ export function Home() {
     if (!channel) {
       return { ok: false, reason: 'That channel is no longer available.' };
     }
-    if (channel.type === 'voice') {
-      return {
-        ok: false,
-        reason: 'Voice channels are not available on mobile yet.',
-      };
+    const blocked = channelUnavailableReason(drawerServer, channel);
+    if (blocked) {
+      return { ok: false, reason: blocked };
     }
     closeConversation();
     setOpenChannel({ server: drawerServer, channel });

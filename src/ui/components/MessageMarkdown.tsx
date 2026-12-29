@@ -11,7 +11,11 @@ import {
   Text,
   View,
 } from 'react-native';
-import { DEFAULT_LINK_PREVIEW_POLICY } from '../../utils/linkPreview';
+import { parseStrictUri } from '../../core/ssoCallback';
+import {
+  DEFAULT_LINK_PREVIEW_POLICY,
+  LINK_PREVIEW_LIMITS,
+} from '../../utils/linkPreview';
 import {
   type MentionResolveContext,
   parseMentions,
@@ -29,17 +33,17 @@ export interface MessageMarkdownProps {
 }
 
 type MdBlock =
-  | { kind: 'text'; value: string }
-  | { kind: 'code'; value: string };
+  | { kind: 'text'; value: string; start: number }
+  | { kind: 'code'; value: string; start: number };
 
 type InlineToken =
-  | { kind: 'text'; value: string }
-  | { kind: 'code'; value: string }
-  | { kind: 'bold'; value: string }
-  | { kind: 'italic'; value: string }
-  | { kind: 'strike'; value: string }
-  | { kind: 'link'; value: string; hostname: string }
-  | { kind: 'mention'; value: string };
+  | { kind: 'text'; value: string; start: number }
+  | { kind: 'code'; value: string; start: number }
+  | { kind: 'bold'; value: string; start: number }
+  | { kind: 'italic'; value: string; start: number }
+  | { kind: 'strike'; value: string; start: number }
+  | { kind: 'link'; value: string; hostname: string; start: number }
+  | { kind: 'mention'; value: string; start: number };
 
 const EMPTY_MENTION_CONTEXT: MentionResolveContext = {
   members: new Map(),
@@ -57,16 +61,24 @@ function parseBlocks(input: string): MdBlock[] {
     if (fenceStart === -1) {
       const rest = input.slice(cursor);
       if (rest.length > 0) {
-        blocks.push({ kind: 'text', value: rest });
+        blocks.push({ kind: 'text', value: rest, start: cursor });
       }
       break;
     }
     if (fenceStart > cursor) {
-      blocks.push({ kind: 'text', value: input.slice(cursor, fenceStart) });
+      blocks.push({
+        kind: 'text',
+        value: input.slice(cursor, fenceStart),
+        start: cursor,
+      });
     }
     const fenceEnd = input.indexOf('```', fenceStart + 3);
     if (fenceEnd === -1) {
-      blocks.push({ kind: 'text', value: input.slice(fenceStart) });
+      blocks.push({
+        kind: 'text',
+        value: input.slice(fenceStart),
+        start: fenceStart,
+      });
       break;
     }
     let bodyStart = fenceStart + 3;
@@ -74,23 +86,30 @@ function parseBlocks(input: string): MdBlock[] {
     if (newlineIdx !== -1 && newlineIdx < fenceEnd) {
       bodyStart = newlineIdx + 1;
     }
-    const code = input.slice(bodyStart, fenceEnd).replace(/\n$/, '');
-    blocks.push({ kind: 'code', value: code });
+    const code = input.slice(bodyStart, fenceEnd).replace(/\r?\n$/, '');
+    blocks.push({ kind: 'code', value: code, start: fenceStart });
     cursor = fenceEnd + 3;
   }
   return blocks;
 }
 
 function parseSafeHttpsUrl(raw: string): { url: string; hostname: string } | null {
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:' || !parsed.hostname) {
-      return null;
-    }
-    return { url: parsed.toString(), hostname: parsed.hostname.toLowerCase() };
-  } catch {
+  if (raw.length > LINK_PREVIEW_LIMITS.maxUrlLength) {
     return null;
   }
+  const parsed = parseStrictUri(raw);
+  if (
+    !parsed ||
+    parsed.scheme !== 'https' ||
+    !parsed.host ||
+    parsed.hasUserinfo
+  ) {
+    return null;
+  }
+  if (raw.includes('\\')) {
+    return null;
+  }
+  return { url: raw, hostname: parsed.host.toLowerCase() };
 }
 
 function trimUrlTrailingPunctuation(raw: string): { url: string; tail: string } {
@@ -123,28 +142,91 @@ function tryDelimited(
   if (kind === 'italic' && value.includes('\n')) {
     return null;
   }
-  return { token: { kind, value }, next: close + marker.length };
+  return { token: { kind, value, start: pos }, next: close + marker.length };
+}
+
+const INLINE_DELIMITERS: ReadonlyArray<{
+  marker: string;
+  kind: 'code' | 'bold' | 'italic' | 'strike';
+}> = [
+  { marker: '`', kind: 'code' },
+  { marker: '**', kind: 'bold' },
+  { marker: '~~', kind: 'strike' },
+  { marker: '*', kind: 'italic' },
+];
+
+function tryConsumeDelimiter(
+  input: string,
+  pos: number,
+): { token: InlineToken; next: number } | null {
+  for (const { marker, kind } of INLINE_DELIMITERS) {
+    const hit = tryDelimited(input, pos, marker, kind);
+    if (hit) {
+      return hit;
+    }
+  }
+  return null;
+}
+
+function tryConsumeHttpsLink(
+  input: string,
+  pos: number,
+): { token: InlineToken; tail: string; next: number } | null {
+  if (!input.startsWith('https://', pos)) {
+    return null;
+  }
+  const maxEnd = Math.min(input.length, pos + LINK_PREVIEW_LIMITS.maxUrlLength + 1);
+  let end = pos;
+  while (end < maxEnd && !/\s/.test(input[end])) {
+    end += 1;
+  }
+  if (end - pos > LINK_PREVIEW_LIMITS.maxUrlLength) {
+    return null;
+  }
+  const { url, tail } = trimUrlTrailingPunctuation(input.slice(pos, end));
+  const safe = parseSafeHttpsUrl(url);
+  if (!safe) {
+    return null;
+  }
+  return {
+    token: { kind: 'link', value: safe.url, hostname: safe.hostname, start: pos },
+    tail,
+    next: end,
+  };
 }
 
 function parsePlainWithMentions(
   segment: string,
+  baseOffset: number,
   context: MentionResolveContext,
 ): InlineToken[] {
   const mentions = parseMentions(segment, context);
   if (mentions.length === 0) {
-    return [{ kind: 'text', value: segment }];
+    return [{ kind: 'text', value: segment, start: baseOffset }];
   }
   const tokens: InlineToken[] = [];
   let cursor = 0;
   for (const m of mentions) {
     if (m.start > cursor) {
-      tokens.push({ kind: 'text', value: segment.slice(cursor, m.start) });
+      tokens.push({
+        kind: 'text',
+        value: segment.slice(cursor, m.start),
+        start: baseOffset + cursor,
+      });
     }
-    tokens.push({ kind: 'mention', value: m.raw });
+    tokens.push({
+      kind: 'mention',
+      value: m.raw,
+      start: baseOffset + m.start,
+    });
     cursor = m.end;
   }
   if (cursor < segment.length) {
-    tokens.push({ kind: 'text', value: segment.slice(cursor) });
+    tokens.push({
+      kind: 'text',
+      value: segment.slice(cursor),
+      start: baseOffset + cursor,
+    });
   }
   return tokens;
 }
@@ -155,79 +237,47 @@ function tokenizeInline(
 ): InlineToken[] {
   const tokens: InlineToken[] = [];
   let plain = '';
+  let plainStart = 0;
   let i = 0;
 
   const flushPlain = () => {
     if (plain.length > 0) {
-      tokens.push(...parsePlainWithMentions(plain, context));
+      tokens.push(...parsePlainWithMentions(plain, plainStart, context));
       plain = '';
     }
   };
 
   while (i < input.length) {
-    const ch = input[i];
-    if (ch === '`') {
-      const hit = tryDelimited(input, i, '`', 'code');
-      if (hit) {
-        flushPlain();
-        tokens.push(hit.token);
-        i = hit.next;
-        continue;
-      }
+    const delimited = tryConsumeDelimiter(input, i);
+    if (delimited) {
+      flushPlain();
+      tokens.push(delimited.token);
+      i = delimited.next;
+      continue;
     }
-    if (ch === '*' && input[i + 1] === '*') {
-      const hit = tryDelimited(input, i, '**', 'bold');
-      if (hit) {
-        flushPlain();
-        tokens.push(hit.token);
-        i = hit.next;
-        continue;
+    const link = tryConsumeHttpsLink(input, i);
+    if (link) {
+      flushPlain();
+      tokens.push(link.token);
+      if (link.tail.length > 0) {
+        plainStart = link.next - link.tail.length;
+        plain = link.tail;
       }
+      i = link.next;
+      continue;
     }
-    if (ch === '~' && input[i + 1] === '~') {
-      const hit = tryDelimited(input, i, '~~', 'strike');
-      if (hit) {
-        flushPlain();
-        tokens.push(hit.token);
-        i = hit.next;
-        continue;
-      }
+    if (plain.length === 0) {
+      plainStart = i;
     }
-    if (ch === '*') {
-      const hit = tryDelimited(input, i, '*', 'italic');
-      if (hit) {
-        flushPlain();
-        tokens.push(hit.token);
-        i = hit.next;
-        continue;
-      }
-    }
-    if (input.startsWith('https://', i)) {
-      let end = i;
-      while (end < input.length && !/\s/.test(input[end])) {
-        end += 1;
-      }
-      const { url, tail } = trimUrlTrailingPunctuation(input.slice(i, end));
-      const safe = parseSafeHttpsUrl(url);
-      if (safe) {
-        flushPlain();
-        tokens.push({ kind: 'link', value: safe.url, hostname: safe.hostname });
-        if (tail.length > 0) {
-          plain += tail;
-        }
-        i = end;
-        continue;
-      }
-    }
-    plain += ch;
+    plain += input[i];
     i += 1;
   }
   flushPlain();
   return tokens;
 }
 
-function confirmOpenLink(url: string): void {
-  Alert.alert('Open external link?', url, [
+function confirmOpenLink(url: string, hostname: string): void {
+  Alert.alert('Open external link?', `${hostname}\n${url}`, [
     { text: 'Cancel', style: 'cancel' },
     {
       text: 'Open',
@@ -253,12 +303,13 @@ export function MessageMarkdown({
 
   const blocks = parseBlocks(text);
 
-  const renderInline = (token: InlineToken, idx: number): ReactNode => {
+  const renderInline = (token: InlineToken): ReactNode => {
+    const key = `${token.kind}-${token.start}`;
     switch (token.kind) {
       case 'code':
         return (
           <Text
-            key={idx}
+            key={key}
             style={[
               styles.inlineCode,
               {
@@ -273,26 +324,26 @@ export function MessageMarkdown({
         );
       case 'bold':
         return (
-          <Text key={idx} style={styles.bold}>
+          <Text key={key} style={styles.bold}>
             {token.value}
           </Text>
         );
       case 'italic':
         return (
-          <Text key={idx} style={styles.italic}>
+          <Text key={key} style={styles.italic}>
             {token.value}
           </Text>
         );
       case 'strike':
         return (
-          <Text key={idx} style={styles.strike}>
+          <Text key={key} style={styles.strike}>
             {token.value}
           </Text>
         );
       case 'mention':
         return (
           <Text
-            key={idx}
+            key={key}
             style={[
               styles.mention,
               { color: theme.accent, backgroundColor: theme.bgActive },
@@ -314,11 +365,11 @@ export function MessageMarkdown({
             : 'Opens external browser after confirmation.';
         return (
           <Text
-            key={idx}
+            key={key}
             accessibilityRole="link"
             accessibilityHint={hint}
             style={[styles.link, { color: theme.linkColor }]}
-            onPress={() => confirmOpenLink(token.value)}
+            onPress={() => confirmOpenLink(token.value, token.hostname)}
           >
             {token.value}
           </Text>
@@ -331,11 +382,12 @@ export function MessageMarkdown({
 
   return (
     <View style={styles.blocks}>
-      {blocks.map((block, bIdx) => {
+      {blocks.map(block => {
+        const blockKey = `block-${block.kind}-${block.start}`;
         if (block.kind === 'code') {
           return (
             <View
-              key={bIdx}
+              key={blockKey}
               style={[
                 styles.codeBlock,
                 {
@@ -357,8 +409,8 @@ export function MessageMarkdown({
         }
         const tokens = tokenizeInline(block.value, mentionContext);
         return (
-          <Text key={bIdx} style={baseStyle}>
-            {tokens.map((tok, tIdx) => renderInline(tok, tIdx))}
+          <Text key={blockKey} style={baseStyle}>
+            {tokens.map(tok => renderInline(tok))}
           </Text>
         );
       })}

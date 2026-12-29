@@ -145,6 +145,7 @@ export function AlertsTab() {
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const loadGenRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -154,22 +155,30 @@ export function AlertsTab() {
   }, []);
 
   const loadAlerts = useCallback(() => {
-    if (!api || typeof api.listFriends !== 'function') {
+    if (
+      !api ||
+      typeof api.listFriends !== 'function' ||
+      typeof api.listFriendRequests !== 'function'
+    ) {
       return;
     }
+    const gen = ++loadGenRef.current;
     setLoading(true);
     setError(null);
-    hydrateFriends(api)
-      .catch(err => {
-        if (mountedRef.current) {
+    const execute = async () => {
+      try {
+        await hydrateFriends(api);
+      } catch (err) {
+        if (mountedRef.current && loadGenRef.current === gen) {
           setError(describeError(err));
         }
-      })
-      .finally(() => {
-        if (mountedRef.current) {
+      } finally {
+        if (mountedRef.current && loadGenRef.current === gen) {
           setLoading(false);
         }
-      });
+      }
+    };
+    execute().catch(() => {});
   }, [api]);
 
   useEffect(() => {
@@ -182,17 +191,20 @@ export function AlertsTab() {
     }
     setBusyId(requestId);
     setError(null);
-    fn()
-      .catch(err => {
+    const execute = async () => {
+      try {
+        await fn();
+      } catch (err) {
         if (mountedRef.current) {
           setError(describeError(err));
         }
-      })
-      .finally(() => {
+      } finally {
         if (mountedRef.current) {
           setBusyId(null);
         }
-      });
+      }
+    };
+    execute().catch(() => {});
   };
 
   const unreadDmItems: AlertItem[] = conversations
@@ -254,7 +266,7 @@ export function AlertsTab() {
           item.kind === 'friend_request' ? (
             <FriendRequestRow
               request={item.request}
-              busy={busyId === item.request.id}
+              busy={busyId !== null}
               onAccept={() => {
                 if (!api) return;
                 runAction(item.request.id, () =>
