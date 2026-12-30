@@ -313,7 +313,11 @@ export function rememberAccount(
   split: boolean,
 ): Promise<void> {
   const at = canonicalOrigin(address);
-  const known = [...new Set(accountNames.filter(name => name.trim() !== ''))];
+  // Most names come from the server. One that it spoils must not lose the others or the key.
+  const usable = accountNames.filter(
+    name => name.trim() !== '' && name.length <= 320,
+  );
+  const known = usable.length > 0 ? [...new Set(usable)] : [key];
   return exclusive(async () => {
     const memory = await loadIntact();
     const old = memory.keys[at] ?? {};

@@ -180,6 +180,17 @@ describe('accounts', () => {
     });
   });
 
+  it('are remembered whatever names the server sends', async () => {
+    await claimRealm(A, REALM_1, null);
+    await rememberAccount(A, ['me', 'x'.repeat(5000)], KEY_1, true);
+    await rememberAccount(A, ['', ' '], KEY_2, true);
+    expect((await recallAccount(A, ['me'])).split).toBe(true);
+    expect((await recallAccount(A, ['else'])).serverKeys).toEqual([
+      KEY_1,
+      KEY_2,
+    ]);
+  });
+
   it('keep a known key against one from a legacy session', async () => {
     await claimRealm(A, REALM_1, null);
     await rememberAccount(A, ['mark'], KEY_1, false);
