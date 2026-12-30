@@ -18,6 +18,7 @@ import {
   confirmed,
   isRegistrationPasswordValid,
   registrationPolicies,
+  serviceInviteRequired,
 } from '../core/registration';
 import { checkBaseUrl, type MfaCodeMethod } from '../core/ConcordApi';
 import { isPasskeyMfaSupported } from '../core/passkey';
@@ -595,6 +596,7 @@ function useRegistrationPolicies(server: string) {
   // Load on entry and on blur, never while the user is typing a hostname.
   const [selected, setSelected] = useState(server);
   const [policies, setPolicies] = useState<typeof concordPolicies | null>(null);
+  const [inviteRequired, setInviteRequired] = useState(false);
   useEffect(() => {
     if (!selected) return;
     let origin: string;
@@ -614,13 +616,13 @@ function useRegistrationPolicies(server: string) {
         credentials: 'omit',
         signal: abort.signal,
       });
-      return response.ok
-        ? registrationPolicies(await response.json())
-        : concordPolicies;
+      return response.ok ? ((await response.json()) as unknown) : null;
     }
     load()
-      .then(links => {
-        if (active) setPolicies(links);
+      .then(capabilities => {
+        if (!active) return;
+        setPolicies(registrationPolicies(capabilities));
+        setInviteRequired(serviceInviteRequired(capabilities));
       })
       .catch(() => {
         // Older installations can lack this public endpoint.
@@ -635,10 +637,12 @@ function useRegistrationPolicies(server: string) {
   }, [selected]);
   return {
     policies: selected === server ? policies : null,
+    inviteRequired: selected === server && inviteRequired,
     select: () => setSelected(server),
     reset: () => {
       setSelected('');
       setPolicies(null);
+      setInviteRequired(false);
     },
   };
 }
@@ -662,24 +666,33 @@ function RegisterView({
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
   const [ssoNote, setSsoNote] = useState<string | null>(null);
 
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const consent = { ageConfirmed, termsAccepted, privacyAccepted };
-  const { policies } = useRegistrationPolicies(server);
+  const { policies, inviteRequired } = useRegistrationPolicies(server);
   const validPassword = isRegistrationPasswordValid(password);
   const canSubmit =
     policies !== null &&
     email.trim().length > 3 &&
     username.trim().length >= 2 &&
     validPassword &&
+    (!inviteRequired || inviteCode.trim().length > 0) &&
     confirmed(consent);
 
   const submit = () => {
     if (!canSubmit || busy) return;
-    beginRegister(server, email, username, password, consent).catch(() => {});
+    beginRegister(
+      server,
+      email,
+      username,
+      password,
+      consent,
+      inviteRequired ? inviteCode : undefined,
+    ).catch(() => {});
   };
 
   return (
@@ -734,6 +747,20 @@ function RegisterView({
         Use 12–128 UTF-8 bytes and at least three types of characters. Choose
         from uppercase and lowercase English letters, digits and ASCII symbols.
       </Text>
+      {inviteRequired ? (
+        <>
+          <AuthField
+            label="Invite code"
+            value={inviteCode}
+            onChangeText={setInviteCode}
+            placeholder="cvsi1.…"
+          />
+          <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
+            This server needs an invite code to create an account. Its operator
+            can give you one.
+          </Text>
+        </>
+      ) : null}
       <RegistrationChoice
         label="I am at least 16 years old"
         checked={ageConfirmed}

@@ -13,7 +13,7 @@ jest.mock('../ConcordCrypto', () => {
   const createIdentity = jest.fn(async () => ({
     privateKeyHandle: '00000000-0000-4000-8000-0000000000AA',
     publicKeySpkiBase64: 'PUBKEY==',
-    wrappedPrivateKeyBase64: 'WRAP==',
+    wrappedPrivateKeyBase64: 'WRAP==', // pragma: allowlist secret
     keyDerivationSalt: 'SALT==',
     keyDerivationAlg: 'argon2id',
   }));
@@ -243,7 +243,7 @@ describe('ConcordApi auth, recovery, profile, and server endpoints', () => {
 
     await api.recoveryResetAccount({
       recoveryToken: 'rec-mfa-2',
-      newPassword: 'new-password-123',
+      newPassword: 'new-password-123', // pragma: allowlist secret
       publicKey: 'PUBKEY==',
       wrappedPrivateKey: 'WRAP==',
       keyDerivationSalt: 'SALT==',
@@ -323,7 +323,7 @@ describe('ConcordApi auth, recovery, profile, and server endpoints', () => {
             username: 'bob',
             avatar_url: 'java' + 'script:alert(1)',
             banner_url: 'https://cdn.example.test/banner-only.png',
-            header_image_url: 'https://user:pass@cdn.example.test/bad.png',
+            header_image_url: 'https://user:pass@cdn.example.test/bad.png', // pragma: allowlist secret
           },
         }),
       );
@@ -402,7 +402,7 @@ describe('session store registration and recovery flows', () => {
     expect(fakeApi.register).toHaveBeenCalledWith({
       email: 'alice@example.test',
       username: 'alice',
-      password: 'Super-secret-pw1',
+      password: 'Super-secret-pw1', // pragma: allowlist secret
       publicKey: 'PUBKEY==',
       wrappedPrivateKey: 'WRAP==',
       keyDerivationSalt: 'SALT==',
@@ -435,6 +435,71 @@ describe('session store registration and recovery flows', () => {
       'user-1@https://chat.example.test',
     );
     expect(cryptoMock.saveSession).toHaveBeenCalled();
+  });
+
+  // The real store and API client against a server that enforces one-time invites
+  // the way Self-Hosted does: 403 with `error_code`, never `code`.
+  const INVITE = 'cvsi1.m.11111111-1111-4111-8111-111111111111.AbCdEf';
+  const inviteServer = () => {
+    const bodies: Record<string, unknown>[] = [];
+    const urls: string[] = [];
+    const fetchMock = jest.fn(async (url: string, init?: RequestInit) => {
+      urls.push(url);
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      bodies.push(body);
+      const invite = body.service_invite_code;
+      if (invite === INVITE) return mockResponse(201, { pending_id: 'pend-9' });
+      return mockResponse(403, {
+        error: 'A valid service invite code is required',
+        error_code: invite ? 'service_invite_invalid' : 'service_invite_required',
+      });
+    });
+    const store = createSessionStore(
+      (base, machineId) =>
+        new ConcordApi(base, machineId, fetchMock as unknown as typeof fetch),
+    );
+    store.setState({ stage: { kind: 'signed_out' } });
+    const register = (invite?: string) =>
+      store
+        .getState()
+        .beginRegister(
+          'https://chat.example.test',
+          'alice@example.test',
+          'alice',
+          'Super-secret-pw1',
+          { ageConfirmed: true, termsAccepted: true, privacyAccepted: true },
+          invite,
+        );
+    return { store, bodies, urls, register };
+  };
+
+  it('registers on an invite-required server with the code in the body only', async () => {
+    const { store, bodies, urls, register } = inviteServer();
+    await register(` ${INVITE}\n`);
+
+    expect(store.getState().error).toBeNull();
+    expect(store.getState().stage).toMatchObject({
+      kind: 'register_verify',
+      pendingId: 'pend-9',
+    });
+    expect(bodies[0].service_invite_code).toBe(INVITE);
+    expect(urls.join()).not.toContain('cvsi1');
+    expect(JSON.stringify(store.getState())).not.toContain('cvsi1');
+  });
+
+  it.each([
+    [undefined, 'This server requires a valid invite code. Ask its operator for one.'],
+    [
+      'cvsi1.used',
+      'That invite code is not valid for this server. It may have expired or already been used.',
+    ],
+  ])('explains an invite refusal for code %s', async (invite, message) => {
+    const { store, bodies, register } = inviteServer();
+    await register(invite);
+
+    expect(store.getState().error).toBe(message);
+    expect(store.getState().stage).toEqual({ kind: 'signed_out' });
+    expect('service_invite_code' in bodies[0]).toBe(invite !== undefined);
   });
 
   it('refuses missing legal consent before generating native key material', async () => {

@@ -1,6 +1,7 @@
 import {
   isRegistrationPasswordValid,
   registrationPolicies,
+  serviceInviteRequired,
 } from '../core/registration';
 
 describe('registration password validation', () => {
@@ -50,5 +51,17 @@ describe('registration policy links', () => {
       terms: 'https://server.example.test/terms',
       privacy: 'https://concordvoice.com/privacy-policy',
     });
+  });
+});
+
+describe('serviceInviteRequired', () => {
+  it.each([
+    [{ auth: { serviceInviteRequired: true } }, true],
+    [{ auth: { serviceInviteRequired: false } }, false],
+    [{ auth: { serviceInviteRequired: 'true' } }, false],
+    [{ auth: {} }, false],
+    [null, false],
+  ])('reads %j as %s', (payload, expected) => {
+    expect(serviceInviteRequired(payload)).toBe(expected);
   });
 });

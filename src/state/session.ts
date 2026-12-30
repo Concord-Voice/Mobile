@@ -92,6 +92,7 @@ export type SessionState = {
     username: string,
     password: string,
     consent: RegistrationConsent,
+    serviceInviteCode?: string,
   ): Promise<void>;
   verifyRegistration(code: string): Promise<void>;
   resendRegistrationCode(): Promise<void>;
@@ -207,6 +208,10 @@ const API_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   email_already_registered: 'An account with this email already exists.',
   username_taken: 'That username is already taken.',
   registration_disabled: 'This server is not accepting new accounts.',
+  service_invite_required:
+    'This server requires a valid invite code. Ask its operator for one.',
+  service_invite_invalid:
+    'That invite code is not valid for this server. It may have expired or already been used.',
   registration_pending:
     'A verification code was already sent to this email. Check your inbox or try again shortly.',
   invalid_code: 'That code is not valid. Check it and try again.',
@@ -700,7 +705,14 @@ export function createSessionStore(
           await finish(api, result.keys, password);
         }),
 
-      beginRegister: (server, email, username, password, consent) => {
+      beginRegister: (
+        server,
+        email,
+        username,
+        password,
+        consent,
+        serviceInviteCode,
+      ) => {
         if (registeringInFlight) return Promise.resolve();
         if (!confirmed(consent) || !isRegistrationPasswordValid(password)) {
           return run(async () => {
@@ -743,6 +755,7 @@ export function createSessionStore(
                 publicKey: created.publicKeySpkiBase64,
                 wrappedPrivateKey: created.wrappedPrivateKeyBase64,
                 keyDerivationSalt: created.keyDerivationSalt,
+                serviceInviteCode: serviceInviteCode?.trim() || undefined,
               });
             } catch (error) {
               await releasePendingRegistration();

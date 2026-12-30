@@ -427,7 +427,11 @@ describe('SignIn and AuthScreens flows', () => {
       'alice',
       'Ab1!abcdefgh',
       { ageConfirmed: true, termsAccepted: true, privacyAccepted: true },
+      undefined,
     );
+    expect(
+      tree.root.findAll(n => n.props.accessibilityLabel === 'Invite code'),
+    ).toHaveLength(0);
 
     // Back to Connection Options -> Connect to Self-Hosted Server
     await pressButtonByText(tree, '← Back to Connection Options');
@@ -495,6 +499,59 @@ describe('SignIn and AuthScreens flows', () => {
     expect(
       tree.root.findByProps({ accessibilityLabel: 'Password' }).props.value,
     ).toBe('');
+  });
+
+  it('asks for an invite code when the self-hosted server requires one', async () => {
+    const beginRegister = jest.fn(async () => {});
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ auth: { serviceInviteRequired: true } }),
+    } as Response);
+    useSession.setState({ beginRegister });
+    const tree = await renderNode(
+      <SafeAreaProvider>
+        <SignIn />
+      </SafeAreaProvider>,
+    );
+    const fill = (label: string, value: string) =>
+      ReactTestRenderer.act(async () => {
+        tree.root
+          .findByProps({ accessibilityLabel: label })
+          .props.onChangeText(value);
+      });
+    const consent = {
+      ageConfirmed: true,
+      termsAccepted: true,
+      privacyAccepted: true,
+    };
+
+    await pressByA11yLabel(tree, 'Connect to Self-Hosted Server');
+    await pressButtonByText(tree, 'Continue');
+    await fill('Server address', 'chat.example.test');
+    await pressButtonByText(tree, 'Connect to Server');
+    await pressButtonByText(tree, "Don't have an account? Create one");
+    await fill('Email', 'alice@example.test');
+    await fill('Username', 'alice');
+    await fill('Password', 'Ab1!abcdefgh');
+    await pressByA11yLabel(tree, 'I am at least 16 years old');
+    await pressByA11yLabel(tree, 'Accept Terms of Service');
+    await pressByA11yLabel(tree, 'Accept Privacy Policy');
+
+    const submit = () => findButtonByText(tree, 'Create Account')?.props;
+    expect(submit()?.disabled).toBe(true);
+    await fill('Invite code', '   ');
+    expect(submit()?.disabled).toBe(true);
+    await fill('Invite code', 'cvsi1.m.id.secret');
+    expect(submit()?.disabled).toBe(false);
+    await pressButtonByText(tree, 'Create Account');
+    expect(beginRegister).toHaveBeenCalledWith(
+      'https://chat.example.test',
+      'alice@example.test',
+      'alice',
+      'Ab1!abcdefgh',
+      consent,
+      'cvsi1.m.id.secret',
+    );
   });
 
   it('handles RegisterVerify code entry, Verify, Resend, and Back', async () => {
