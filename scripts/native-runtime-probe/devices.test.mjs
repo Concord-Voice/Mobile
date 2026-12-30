@@ -90,7 +90,7 @@ test('retains only fixed XCTest failure categories and known test IDs, never raw
   const evidence = nativeTestFailure(compile);
   assert.equal(evidence.status, 'BROKEN');
   assert.equal(evidence.category, 'module-not-compiled-for-testing');
-  assert.equal(evidence.notRun.length, 24);
+  assert.equal(evidence.notRun.length, 25);
   assert.equal(JSON.stringify(evidence).includes(marker), false);
   const failed = nativeTestFailure(
     `Test Case '-[ConcordCrypto_Tests.ConcordCryptoTests testCreateIdentityUnlocksWithItsOwnPasswordOnly]' failed (0.1 seconds).\n${marker}`,
@@ -240,7 +240,7 @@ test('real failing XCTest subprocess records sanitized locations and still fails
         reason: 'unknown-symbol',
       },
     ]);
-    assert.equal(evidence.notRun.length, 24);
+    assert.equal(evidence.notRun.length, 25);
     assert.deepEqual(evidence.passed, []);
     assert.equal(childLog.includes('"status":"FAIL"'), true);
     assert.equal(childLog.includes('"line":144'), true);
