@@ -155,20 +155,23 @@ describe('ConcordApi', () => {
     [
       'asks for a new login when the session is older than MFA',
       'mfa_upgrade_required',
+      'mfa_upgrade_required',
       'Two-step verification is now on for this account. Log out here and log in again.',
     ],
     [
       'control: never shows other server text from `error`',
       'Server says hello',
+      undefined,
       'This server does not accept this app yet.',
     ],
-  ])('%s', async (_name, serverError, text) => {
+  ])('%s', async (_name, serverError, code, text) => {
     const error = await refusal(
       'POST /auth/refresh',
       { error: serverError, message: 'Please verify your identity.' },
       api => api.listServers(),
       { 'GET /servers': () => [401, { error: 'expired' }] },
     );
+    expect(error.code).toBe(code);
     expect(describeError(error)).toBe(text);
   });
 
