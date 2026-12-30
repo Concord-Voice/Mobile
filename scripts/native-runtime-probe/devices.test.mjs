@@ -75,13 +75,22 @@ test('selects a compatible iPhone and latest installed iOS without borrowing a d
   );
 });
 
+test('names a failing WebSocket test in the native failure evidence', () => {
+  const name = 'testDeliversMessagesAndPreservesOverloadCloseCodeAndReason';
+  const evidence = nativeTestFailure(
+    `Test Case '-[ConcordCrypto_Unit_Tests.ConcordWebSocketTests ${name}]' failed (0.1 seconds).`,
+  );
+  assert.equal(evidence.category, 'native-test-failure');
+  assert.deepEqual(evidence.failed, [name]);
+});
+
 test('retains only fixed XCTest failure categories and known test IDs, never raw values', () => {
   const marker = 'synthetic-sensitive-comparand';
   const compile = `module 'ConcordCrypto' was not compiled for testing\n${marker}`;
   const evidence = nativeTestFailure(compile);
   assert.equal(evidence.status, 'BROKEN');
   assert.equal(evidence.category, 'module-not-compiled-for-testing');
-  assert.equal(evidence.notRun.length, 16);
+  assert.equal(evidence.notRun.length, 25);
   assert.equal(JSON.stringify(evidence).includes(marker), false);
   const failed = nativeTestFailure(
     `Test Case '-[ConcordCrypto_Tests.ConcordCryptoTests testCreateIdentityUnlocksWithItsOwnPasswordOnly]' failed (0.1 seconds).\n${marker}`,
@@ -231,7 +240,7 @@ test('real failing XCTest subprocess records sanitized locations and still fails
         reason: 'unknown-symbol',
       },
     ]);
-    assert.equal(evidence.notRun.length, 16);
+    assert.equal(evidence.notRun.length, 25);
     assert.deepEqual(evidence.passed, []);
     assert.equal(childLog.includes('"status":"FAIL"'), true);
     assert.equal(childLog.includes('"line":144'), true);
@@ -823,6 +832,14 @@ test('requires all fourteen real native tests and records both intentional vecto
   const summary = nativeTestSummary(fixture);
   assert.equal(summary.passed.length, 14);
   assert.equal(summary.skipped.length, 2);
+  // xcodebuild gates the WebSocket suite; its rows must not break this count.
+  assert.deepEqual(
+    nativeTestSummary(
+      fixture +
+        "\nTest Case '-[ConcordCrypto_Unit_Tests.ConcordWebSocketTests testLocalCloseEmitsNothingFurther]' passed (0.1 seconds).",
+    ),
+    summary,
+  );
   assert.throws(() =>
     nativeTestSummary(fixture.replace("' passed", "' failed")),
   );

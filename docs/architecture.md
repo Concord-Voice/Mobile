@@ -23,7 +23,7 @@ The [system guide for this revision](https://github.com/Concord-Voice/.github/bl
 | [Portable Zustand stores](../src/stores) | Domain stores (`chatStore`, `dmStore`, `friendStore`, `serverStore`, `channelStore`, `memberStore`, `permissionStore`, `unreadStore`, `draftMessageStore`, `savedGifsStore`), `securityStore`, in-memory `profileStore`, and Zod-validated `uiStore` (memory storage for theme/density prefs; never stored in Keychain/Keystore) with `resetAllStores()` wired to sign-out and session expiry. |
 | [Conversation](../src/state/conversation.ts) | Owns one open conversation. It merges history with live events and releases key handles when the chat closes. |
 | [Crypto bridge](../src/ConcordCrypto.ts) | Calls the native module. JavaScript receives opaque handles for unwrapped keys, plaintext for display, validated picked-file metadata (`pickAttachment`), and sensitive clipboard writes (`copyToClipboard`). |
-| [Native module](../native/ConcordCrypto) | Encrypts and decrypts messages, picks/stages and stream-encrypts/decrypts files, copies text with OS sensitive/local-only hints, and manages platform storage. |
+| [Native module](../native/ConcordCrypto) | Encrypts and decrypts messages, picks/stages and stream-encrypts/decrypts files, copies text with OS sensitive/local-only hints, and manages platform storage. On iOS it also carries the control-plane WebSocket (`ConcordWebSocket.swift`). |
 
 ## Theme, fonts, and navigation shell
 
@@ -53,7 +53,7 @@ The JavaScript bundle is part of the trust boundary. It handles passwords and di
 
 1. The Messages tab checks the active server's public capabilities and requests conversations over HTTPS. With `collectionPagesV1`, it follows opaque continuations until an explicit null, preserving server order even for a deferred preview. After four pages, the tab offers **Continue loading** if more rows remain. Each tap resumes at the saved cursor for up to four more pages. Cancelling or failing a refresh keeps the last complete authorized list. A legacy server uses its existing conversation response.
 2. The selected conversation requests a ticket and opens the control-plane WebSocket.
-3. The socket sends the origin `app://concord-mobile`. The server must allow this origin.
+3. The socket sends the origin `app://concord-mobile`. The server must allow this origin. On iPhone the socket runs on `URLSessionWebSocketTask` in native code, because React Native's own iOS WebSocket cannot negotiate TLS 1.3. Android uses React Native's WebSocket.
 4. The client subscribes before it requests the newest history page. Live events can arrive during that request.
 5. The client requests the user's wrapped key for each required key version, also called an epoch.
 6. Native code uses the RSA identity key to unwrap each conversation key with RSA-OAEP. It decrypts message text with AES-256-GCM.
