@@ -312,6 +312,40 @@ describe('messages the user sends in a server channel', () => {
     detach();
   });
 
+  it('keeps a message sent while the channel is still loading', async () => {
+    const api = fakeApi();
+    let finishLoading!: () => void;
+    jest.mocked(api.listChannelMessagesPage).mockImplementation(
+      () =>
+        new Promise(resolve => {
+          finishLoading = () =>
+            resolve({
+              messages: [loadedRow()],
+              rawCount: 1,
+              oldestRawId: OLD,
+            } as never);
+        }),
+    );
+    // Left over from the last visit and since deleted: the load still removes it.
+    useChatStore.getState().setMessages(CH, [
+      {
+        id: 'stale',
+        channel_id: CH,
+        user_id: PEER,
+        username: 'Bob',
+        content: 'Deleted',
+        created_at: NOW,
+        updated_at: NOW,
+      },
+    ]);
+    const t = await openChannel(api, fakeWs().ws);
+    await sendText(t, 'Early');
+    await act(() => finishLoading());
+    expect(
+      useChatStore.getState().messagesByScope.get(CH)?.map(m => m.content),
+    ).toEqual(['Older hello', 'Early']);
+  });
+
   it('adds nothing when the send fails', async () => {
     const { ws, sendMessage } = fakeWs();
     sendMessage.mockRejectedValue(new Error('no ack'));

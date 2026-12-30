@@ -156,6 +156,8 @@ export async function hydrateChannelMessages(
   options?: { before?: string; limit?: number },
 ): Promise<{ hasOlder: boolean; oldestRawId?: string }> {
   const epoch = e2eeService.captureTeardownEpoch();
+  const shown = () => useChatStore.getState().messagesByScope.get(channelId) ?? [];
+  const known = new Set(shown().map(m => m.id));
   const page = await api.listChannelMessagesPage(channelId, {
     before: options?.before,
     limit: options?.limit ?? CHANNEL_HISTORY_PAGE_SIZE,
@@ -169,7 +171,9 @@ export async function hydrateChannelMessages(
   if (options?.before) {
     useChatStore.getState().prependMessages(channelId, decrypted);
   } else {
-    useChatStore.getState().setMessages(channelId, decrypted);
+    // Messages sent or received during the load are newer than this page.
+    const arrived = shown().filter(m => !known.has(m.id));
+    useChatStore.getState().setMessages(channelId, [...decrypted, ...arrived]);
   }
   const hasOlder =
     page.rawCount >= (options?.limit ?? CHANNEL_HISTORY_PAGE_SIZE) &&
