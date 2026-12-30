@@ -145,6 +145,7 @@ export class MobileWebSocketClient {
   private renewal: RenewalState | null = null;
 
   private explicitDisconnect = false;
+  private wantedConnection = false;
   private terminalHalted = false;
   private ready = false;
   private attemptId = 0;
@@ -220,6 +221,8 @@ export class MobileWebSocketClient {
   }
 
   connect(accessToken?: string): void {
+    this.wantedConnection = true;
+    this.explicitDisconnect = false;
     if (this.terminalHalted) {
       return;
     }
@@ -227,7 +230,6 @@ export class MobileWebSocketClient {
     if (!nextToken) {
       return;
     }
-    this.explicitDisconnect = false;
     this.token = nextToken;
 
     if (this.overloadTimer) {
@@ -281,6 +283,15 @@ export class MobileWebSocketClient {
     }
 
     this.token = accessToken;
+    if (
+      this.wantedConnection &&
+      this.state === 'disconnected' &&
+      !this.overloadTimer &&
+      this.api.wsReconnect.active
+    ) {
+      this.connect(accessToken);
+      return;
+    }
     if (this.overloadTimer || this.state !== 'connected' || !this.ws) {
       return;
     }
@@ -307,6 +318,7 @@ export class MobileWebSocketClient {
 
   disconnect(): void {
     this.explicitDisconnect = true;
+    this.wantedConnection = false;
     this.attemptId += 1;
     this.clearReconnectTimer();
     this.clearOverloadTimer();
