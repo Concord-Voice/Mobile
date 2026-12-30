@@ -67,6 +67,7 @@ export function RegisterVerify({ email }: Readonly<{ email: string }>) {
       />
       <Pressable
         accessibilityRole="button"
+        disabled={busy}
         onPress={() => resendRegistrationCode().catch(() => {})}
       >
         <Text
