@@ -207,10 +207,10 @@ has runtime evidence only for the exact OS recorded in its own artifact. Android
 minSdk is 26; the automated runtime guest is API 36, and other API levels are not
 covered by that run.
 
-Release builds are unsigned on purpose until a release key exists. New accounts
-and key upgrades use Argon2id exclusively; legacy PBKDF2 (600,000 iterations)
-accounts can unlock and upgrade to Argon2id under **You › Encryption Keys**
-(biometric persistence is deferred until upgraded).
+Release builds are unsigned on purpose until a release key exists. The password
+never leaves the phone: the app derives one value that signs in and another that
+opens the account key ([design](docs/superpowers/specs/2026-12-30-split-credential-mobile-design.md)).
+An account from before this change moves to it at its next sign-in with a password.
 
 ### Native validation
 

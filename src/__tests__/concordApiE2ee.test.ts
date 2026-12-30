@@ -3,6 +3,7 @@ import {
   ConcordApi,
   type Fetch,
 } from '../core/ConcordApi';
+import { authText, keyFields, signInFields } from './support/signInFields';
 
 // clientVersionCheck.test.ts covers the check that comes before a password.
 beforeEach(() => {
@@ -65,7 +66,7 @@ function makeApi(queue: QueuedResponse[], attester?: Attester) {
 }
 
 async function signInApi(api: ConcordApi) {
-  await api.login('alice@example.test', 'password123');
+  await api.login(signInFields('alice@example.test'));
 }
 
 const LOGIN_OK: QueuedResponse = {
@@ -269,7 +270,7 @@ describe('ConcordApi E2EE & recovery methods', () => {
     });
   });
 
-  it('verifyRecoveryMfaDetailed returns full parsed verified payload', async () => {
+  it('verifyRecoveryMfa returns full parsed verified payload', async () => {
     const { api, calls } = makeApi([
       {
         status: 200,
@@ -282,7 +283,7 @@ describe('ConcordApi E2EE & recovery methods', () => {
         },
       },
     ]);
-    const res = await api.verifyRecoveryMfaDetailed('chal-1', 'totp', '123456');
+    const res = await api.verifyRecoveryMfa('chal-1', 'totp', '123456');
     expect(res).toEqual({
       kind: 'verified',
       recoveryToken: 'rec-mfa',
@@ -298,22 +299,53 @@ describe('ConcordApi E2EE & recovery methods', () => {
     });
   });
 
-  it('recoveryResetPassword sends argon2id payload', async () => {
-    const { api, calls } = makeApi([{ status: 200, body: {} }]);
-    await api.recoveryResetPassword({
-      recoveryToken: 'rec-1',
-      newPassword: 'new-password-123', // pragma: allowlist secret
-      wrappedPrivateKey: 'wpk', // pragma: allowlist secret
-      keyDerivationSalt: 'spk',
+  it.each(['password', 'account'] as const)(
+    'sends the new credential with a recovery reset of the %s',
+    async kind => {
+      const { api, calls } = makeApi([{ status: 200, body: {} }]);
+      const fields = { new_password: authText('A'), ...keyFields };
+      if (kind === 'password') await api.recoveryResetPassword('rec-1', fields);
+      else await api.recoveryResetAccount('rec-1', fields);
+      expect(calls[0].url).toBe(`${BASE}/auth/recovery/reset-${kind}`);
+      expect(calls[0].body).toEqual({
+        recovery_token: 'rec-1',
+        ...fields,
+        ...(kind === 'account' && { acknowledge_data_loss: true }),
+      });
+    },
+  );
+
+  it('asks for the credential settings of a name and knows an old server', async () => {
+    const { api, calls } = makeApi([
+      { status: 200, body: { nonce: 'n' } },
+      { status: 404, body: {} },
+      { status: 429, body: {} },
+    ]);
+    expect(await api.credentialSettings({ identifier: 'alice' })).toEqual({
+      nonce: 'n',
     });
-    expect(calls[0].url).toBe(`${BASE}/auth/recovery/reset-password`);
-    expect(calls[0].body).toEqual({
-      recovery_token: 'rec-1',
-      new_password: 'new-password-123', // pragma: allowlist secret
-      wrapped_private_key: 'wpk', // pragma: allowlist secret
-      key_derivation_salt: 'spk',
-      key_derivation_alg: 'argon2id',
+    expect(calls[0].url).toBe(`${BASE}/auth/credential-settings`);
+    expect(calls[0].body).toEqual({ identifier: 'alice' });
+    expect(await api.credentialSettings({ email: 'a@example.test' })).toBeNull();
+    await expect(
+      api.credentialSettings({ email: 'a@example.test' }),
+    ).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('hands over an upgrade offer without a session, and any answer to it', async () => {
+    const offer = { ticket: 't' };
+    const { api, calls } = makeApi([
+      { status: 200, body: { credential_upgrade: offer } },
+      { status: 409, body: { code: 'key_enrollment_pending' } },
+    ]);
+    expect(await api.login(signInFields())).toEqual({ kind: 'upgrade', offer });
+    expect(api.saved()).toBeNull();
+    expect(await api.submitCredentialUpgrade({ ticket: 't' })).toMatchObject({
+      status: 409,
+      ok: false,
+      data: { code: 'key_enrollment_pending' },
     });
+    expect(calls[1].url).toBe(`${BASE}/auth/credential-upgrade`);
   });
 
   it('putRecoveryKey returns ok and extracts code or error fallback', async () => {
@@ -338,44 +370,5 @@ describe('ConcordApi E2EE & recovery methods', () => {
       code: 'INVALID_SALT',
     });
     expect(await api.putRecoveryKey(payload)).toEqual({ ok: false, status: 500, code: undefined });
-  });
-
-  it('upgradeIdentityKeys posts with and without mfaCode', async () => {
-    const { api, calls } = makeApi([
-      LOGIN_OK,
-      { status: 200, body: {} },
-      { status: 200, body: {} },
-    ]);
-    await signInApi(api);
-
-    await api.upgradeIdentityKeys({
-      publicKey: 'PUB',
-      wrappedPrivateKey: 'WPK', // pragma: allowlist secret
-      keyDerivationSalt: 'SALT',
-      currentPassword: 'old-pw', // pragma: allowlist secret
-    });
-    expect(calls[1].body).toEqual({
-      public_key: 'PUB',
-      wrapped_private_key: 'WPK', // pragma: allowlist secret
-      key_derivation_salt: 'SALT',
-      key_derivation_alg: 'argon2id',
-      current_password: 'old-pw', // pragma: allowlist secret
-    });
-
-    await api.upgradeIdentityKeys({
-      publicKey: 'PUB',
-      wrappedPrivateKey: 'WPK', // pragma: allowlist secret
-      keyDerivationSalt: 'SALT',
-      currentPassword: 'old-pw', // pragma: allowlist secret
-      mfaCode: '654321',
-    });
-    expect(calls[2].body).toEqual({
-      public_key: 'PUB',
-      wrapped_private_key: 'WPK', // pragma: allowlist secret
-      key_derivation_salt: 'SALT',
-      key_derivation_alg: 'argon2id',
-      current_password: 'old-pw', // pragma: allowlist secret
-      mfa_code: '654321',
-    });
   });
 });

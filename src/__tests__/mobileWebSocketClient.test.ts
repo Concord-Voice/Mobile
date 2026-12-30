@@ -6,6 +6,7 @@ import {
   WsRateLimitedError,
   WsReconnectGate,
 } from '../core/wsEventBudget';
+import { signInFields } from './support/signInFields';
 
 // clientVersionCheck.test.ts covers the check that comes before a password.
 beforeEach(() => {
@@ -128,7 +129,7 @@ describe('ConcordApi additive WS & auth lineage helpers', () => {
         },
       }),
     );
-    await api.login('user@example.test', 'pw');
+    await api.login(signInFields('user@example.test'));
     expect(api.accessToken).toBe('tok-1');
     expect(api.authGeneration).toBe(1);
     expect(refreshed).toEqual([['tok-1', 1]]);

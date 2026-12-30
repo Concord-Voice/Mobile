@@ -50,6 +50,7 @@ import type { KeyHandle } from '../ConcordCrypto';
 import { ConcordApi } from '../core/ConcordApi';
 import type { VerifiedStatus } from '../authority/status';
 import { e2eeService } from '../e2ee/e2eeService';
+import { signInFields } from './support/signInFields';
 
 // clientVersionCheck.test.ts covers the check that comes before a password.
 beforeEach(() => {
@@ -357,7 +358,7 @@ describe('ConcordApi platform-aware attestation', () => {
     };
     api.attester = attester;
 
-    await api.login('a@b.c', 'pw');
+    await api.login(signInFields('a@b.c'));
     await api.attest();
 
     const verifyCall = fetchMock.mock.calls.find(c =>
@@ -396,7 +397,7 @@ describe('ConcordApi platform-aware attestation', () => {
       generateAssertion: async () => 'unused',
       forgetKey: async () => undefined,
     };
-    await api.login('a@b.c', 'pw');
+    await api.login(signInFields('a@b.c'));
     await expect(api.attest()).rejects.toThrow(
       'Client attestation unavailable: sdk_not_linked',
     );
@@ -424,7 +425,7 @@ describe('ConcordApi platform-aware attestation', () => {
       generateAssertion: async () => 'unused',
       forgetKey: async () => undefined,
     };
-    await api.login('a@b.c', 'pw');
+    await api.login(signInFields('a@b.c'));
     await expect(api.attest()).rejects.toThrow(
       'Client attestation unavailable: sdk_not_linked',
     );

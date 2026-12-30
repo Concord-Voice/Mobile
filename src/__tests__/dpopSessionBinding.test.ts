@@ -9,6 +9,8 @@ import {
   type SessionBinder,
 } from '../core/ConcordApi';
 import { createSessionStore } from '../state/session';
+import { signInFields } from './support/signInFields';
+import { splitAccount } from './support/splitServer';
 
 // clientVersionCheck.test.ts covers the check that comes before a password.
 beforeEach(() => {
@@ -22,69 +24,10 @@ beforeEach(() => {
     .mockResolvedValue();
 });
 
-jest.mock('../ConcordCrypto', () => {
-  const unlockIdentity = jest.fn(async () => 'HANDLE');
-  const createIdentity = jest.fn(async () => ({
-    privateKeyHandle: 'HANDLE', // pragma: allowlist secret
-    publicKeySpkiBase64: 'AAAA',
-    wrappedPrivateKeyBase64: 'AAE=', // pragma: allowlist secret
-    keyDerivationSalt: 'AA==',
-    keyDerivationAlg: 'argon2id',
-  }));
-  const persistIdentity = jest.fn(async () => {});
-  const loadIdentity = jest.fn(async () => 'SAVED_HANDLE');
-  return {
-    unlockIdentity,
-    unlockIdentityWithPreferences: jest.fn(
-      async (pw: string, s: string, w: string, a: string) => ({
-        privateKeyHandle: await (unlockIdentity as jest.Mock)(pw, s, w, a),
-        preferencesKeyHandle: 'PREFS_HANDLE',
-        publicKeySpkiBase64: 'AAAA',
-      }),
-    ),
-    createIdentity,
-    createIdentityWithPreferences: jest.fn(async (pw: string) => ({
-      ...(await (createIdentity as jest.Mock)(pw)),
-      preferencesKeyHandle: 'PREFS_HANDLE',
-    })),
-    rewrapIdentityWithPassword: jest.fn(async () => ({
-      publicKeySpkiBase64: 'AAAA',
-      wrappedPrivateKeyBase64: 'AAE=', // pragma: allowlist secret
-      keyDerivationSalt: 'AA==',
-      keyDerivationAlg: 'argon2id',
-      preferencesKeyHandle: 'PREFS_HANDLE',
-    })),
-    createSessionBindingKey: jest.fn(),
-    signSessionRefreshProof: jest.fn(),
-    deleteSessionBindingKey: jest.fn(async () => {}),
-    deleteAllSessionBindingKeys: jest.fn(async () => {}),
-    releaseAll: jest.fn(async () => {}),
-    releaseKey: jest.fn(async () => {}),
-    persistIdentity,
-    persistIdentityWithPreferences: jest.fn(
-      async (pk: string, _prefs: string | null, acct: string) =>
-        (persistIdentity as jest.Mock)(pk, acct),
-    ),
-    loadIdentity,
-    loadIdentityWithPreferences: jest.fn(async (acct: string, reason: string) => ({
-      privateKeyHandle: await (loadIdentity as jest.Mock)(acct, reason),
-      preferencesKeyHandle: 'PREFS_HANDLE',
-      publicKeySpkiBase64: 'AAAA',
-    })),
-    deleteIdentity: jest.fn(async () => {}),
-    saveSession: jest.fn(async () => {}),
-    loadSession: jest.fn(async () => null),
-    deleteSession: jest.fn(async () => {}),
-    randomId: jest.fn(async () => '00000000-0000-4000-8000-000000000001'),
-    clearAttachments: jest.fn(async () => {}),
-    nativeErrorCode: (err: unknown) => {
-      const code = (err as { code?: unknown } | null)?.code;
-      return typeof code === 'string' && code.startsWith('E_CONCORD_CRYPTO')
-        ? code
-        : null;
-    },
-  };
-});
+jest.mock(
+  '../ConcordCrypto',
+  () => jest.requireActual('./support/splitCrypto').native,
+);
 
 const BASE_ORIGIN = 'https://api.example.test';
 const BASE_API = `${BASE_ORIGIN}/api/v1`;
@@ -97,12 +40,6 @@ const E2EE_KEYS = {
   wrapped_private_key: 'V1JBUA==', // pragma: allowlist secret
   key_derivation_salt: 'U0FMVA==',
   key_derivation_alg: 'argon2id',
-};
-
-const STORE_KEYS = {
-  wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
-  keyDerivationSalt: 'U0FMVA==',
-  keyDerivationAlg: 'argon2id',
 };
 
 type QueuedResponse = {
@@ -204,7 +141,7 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
     const api = new ConcordApi(BASE_ORIGIN, MACHINE_ID, fetchImpl);
     api.sessionBinder = binder;
 
-    await expect(api.login('u@example.test', 'wrong')).rejects.toMatchObject({
+    await expect(api.login(signInFields('u@example.test'))).rejects.toMatchObject({
       status: 401,
       code: 'invalid_credentials',
     });
@@ -220,7 +157,7 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
     expect(binder.deleteKey).toHaveBeenCalledWith(KEY_ID);
     expect(api.saved()).toBeNull();
 
-    const loginResult = await api.login('u@example.test', 'right');
+    const loginResult = await api.login(signInFields('u@example.test'));
     expect(loginResult.kind).toBe('signed_in');
     expect(binder.signProof).toHaveBeenNthCalledWith(
       2,
@@ -253,7 +190,7 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
     const api = new ConcordApi(BASE_ORIGIN, MACHINE_ID, fetchImpl);
     api.sessionBinder = binder;
 
-    const result = await api.login('u@example.test', 'pw');
+    const result = await api.login(signInFields('u@example.test'));
     expect(result.kind).toBe('signed_in');
     expect(binder.signProof).not.toHaveBeenCalled();
     expect(calls[0].headers.DPoP).toBeUndefined();
@@ -286,7 +223,7 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
     const api = new ConcordApi(BASE_ORIGIN, MACHINE_ID, fetchImpl);
     api.sessionBinder = binder;
 
-    const challenge = await api.login('u@example.test', 'pw');
+    const challenge = await api.login(signInFields('u@example.test'));
     expect(challenge).toEqual({
       kind: 'mfa',
       challengeToken: 'chal-1',
@@ -327,7 +264,7 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
     const api = new ConcordApi(BASE_ORIGIN, MACHINE_ID, fetchImpl);
     api.sessionBinder = binder;
 
-    await api.login('u@example.test', 'pw');
+    await api.login(signInFields('u@example.test'));
     await api.refresh();
 
     expect(binder.signProof).toHaveBeenNthCalledWith(
@@ -364,7 +301,7 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
     const onExpired = jest.fn();
     api.onExpired = onExpired;
 
-    await api.login('u@example.test', 'pw');
+    await api.login(signInFields('u@example.test'));
     await expect(api.refresh()).rejects.toMatchObject({
       status: 401,
       code: 'refresh_pop_invalid',
@@ -420,7 +357,7 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
     const api = new ConcordApi(BASE_ORIGIN, MACHINE_ID, fetchImpl);
     api.sessionBinder = binder;
 
-    await api.login('u@example.test', 'pw');
+    await api.login(signInFields('u@example.test'));
     await api.refresh();
 
     expect(binder.signProof).toHaveBeenNthCalledWith(
@@ -458,7 +395,7 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
     const secondBinder = makeBinder();
     const secondApi = new ConcordApi(BASE_ORIGIN, MACHINE_ID, secondFetch);
     secondApi.sessionBinder = secondBinder;
-    await secondApi.login('u@example.test', 'pw');
+    await secondApi.login(signInFields('u@example.test'));
     await expect(secondApi.refresh()).rejects.toMatchObject({
       status: 401,
       code: 'refresh_pop_stale_iat',
@@ -483,7 +420,7 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
     const api = new ConcordApi(BASE_ORIGIN, MACHINE_ID, fetchImpl);
     api.sessionBinder = binder;
 
-    await api.login('u@example.test', 'pw');
+    await api.login(signInFields('u@example.test'));
     await api.refresh();
 
     expect(binder.signProof).toHaveBeenNthCalledWith(
@@ -515,7 +452,7 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
     const secondBinder = makeBinder();
     const secondApi = new ConcordApi(BASE_ORIGIN, MACHINE_ID, secondFetch);
     secondApi.sessionBinder = secondBinder;
-    await secondApi.login('u@example.test', 'pw');
+    await secondApi.login(signInFields('u@example.test'));
     await expect(secondApi.refresh()).rejects.toMatchObject({
       status: 401,
       code: 'refresh_pop_replayed',
@@ -533,7 +470,7 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
     const api = new ConcordApi(BASE_ORIGIN, MACHINE_ID, fetchImpl);
     api.sessionBinder = binder;
 
-    await api.login('u@example.test', 'pw');
+    await api.login(signInFields('u@example.test'));
     await api.logout();
 
     expect(calls[1].url).toBe(`${BASE_API}/auth/logout`);
@@ -545,14 +482,6 @@ describe('ConcordApi ADR-0050 DPoP session binding', () => {
 
 describe('createSessionStore bindingKeyId persistence', () => {
   function makeMockApi(bindingKeyId?: KeyHandle) {
-    const wsReconnect = {
-      active: true,
-      assertCanOpen: jest.fn(),
-      recordOverload: jest.fn(),
-      retire: jest.fn(function (this: { active: boolean }) {
-        this.active = false;
-      }),
-    };
     const tokens = bindingKeyId
       ? {
           refreshToken: 'rt-1',
@@ -561,16 +490,11 @@ describe('createSessionStore bindingKeyId persistence', () => {
           bindingKeyId,
         }
       : { refreshToken: 'rt-1', sessionId: 'sess-1', userId: 'user-1' };
-    return {
-      userId: 'user-1',
-      wsReconnect,
-      onExpired: null as (() => void) | null,
-      onRotated: null as (() => void) | null,
+    return splitAccount('u@example.test').api({
+      apiOrigin: BASE_ORIGIN,
       saved: jest.fn(() => tokens),
       resume: jest.fn(async (_saved: Record<string, unknown>) => {}),
-      login: jest.fn(async () => ({ kind: 'signed_in', keys: STORE_KEYS })),
-      logout: jest.fn(async () => {}),
-    };
+    });
   }
 
   it('persists and restores a valid uppercase UUID bindingKeyId', async () => {

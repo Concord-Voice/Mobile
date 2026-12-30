@@ -795,7 +795,7 @@ describe('SignIn and AuthScreens flows', () => {
     await ReactTestRenderer.act(async () => {
       tree.root
         .findByProps({ accessibilityLabel: 'New password' })
-        .props.onChangeText('new-strong-password');
+        .props.onChangeText('New-strong-password1');
     });
     expect(
       findButtonByText(tree, 'Reset password and keys')?.props.disabled,
@@ -816,7 +816,7 @@ describe('SignIn and AuthScreens flows', () => {
 
     await pressButtonByText(tree, 'Reset password and keys');
     expect(completeRecoveryResetAccount).toHaveBeenCalledWith(
-      'new-strong-password',
+      'New-strong-password1',
     );
 
     await pressByA11yLabel(tree, 'Back');

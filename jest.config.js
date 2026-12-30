@@ -6,5 +6,9 @@ module.exports = {
     'node_modules/(?!((jest-)?react-native|@react-native(-community)?)(/|-url-polyfill/))',
   ],
   // The native runtime probe's runner tests use node:test (`node --test`), not Jest.
-  testPathIgnorePatterns: ['/node_modules/', '/scripts/native-runtime-probe/'],
+  testPathIgnorePatterns: [
+    '/node_modules/',
+    '/scripts/native-runtime-probe/',
+    '/__tests__/support/',
+  ],
 };
