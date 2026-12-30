@@ -10,6 +10,7 @@ scripts/repo-config.sh @Concord-Voice/security
 /package.json @Concord-Voice/security
 /package-lock.json @Concord-Voice/security
 /scripts/deepmerge-compat.test.cjs @Concord-Voice/security
+/scripts/picomatch-compat.test.cjs @Concord-Voice/security
 /scripts/dependency-compat.test.cjs @Concord-Voice/security
 /CODEOWNERS @Concord-Voice/security
 /.github/CODEOWNERS @Concord-Voice/security
