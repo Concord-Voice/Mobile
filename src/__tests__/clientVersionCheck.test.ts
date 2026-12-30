@@ -131,6 +131,7 @@ describe('version check before a password is sent', () => {
 
   it.each([
     ['an error', 503, {}],
+    ['a missing route', 404, {}],
     ['an unusable answer', 200, {}],
     ['a malformed minimum', 200, { minVersion: '', minVersionIos: 'v9.0.0' }],
   ])('sends nothing after %s', async (_name, status, body) => {
