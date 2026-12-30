@@ -16,8 +16,8 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | --- | --- | --- | --- |
 | @babel/code-frame | 7.29.20 | MIT | https://github.com/babel/babel |
 | @babel/compat-data | 7.29.17 | MIT | https://github.com/babel/babel |
-| @babel/core | 7.29.20 | MIT | https://github.com/babel/babel |
-| @babel/generator | 7.29.20 | MIT | https://github.com/babel/babel |
+| @babel/core | 7.29.21 | MIT | https://github.com/babel/babel |
+| @babel/generator | 7.29.21 | MIT | https://github.com/babel/babel |
 | @babel/helper-annotate-as-pure | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/helper-compilation-targets | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/helper-create-class-features-plugin | 7.29.18 | MIT | https://github.com/babel/babel |
@@ -37,7 +37,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | @babel/helper-validator-option | 7.29.17 | MIT | https://github.com/babel/babel |
 | @babel/helper-wrap-function | 7.29.18 | MIT | https://github.com/babel/babel |
 | @babel/helpers | 7.29.20 | MIT | https://github.com/babel/babel |
-| @babel/parser | 7.29.20 | MIT | https://github.com/babel/babel |
+| @babel/parser | 7.29.21 | MIT | https://github.com/babel/babel |
 | @babel/plugin-proposal-export-default-from | 7.29.7 | MIT | https://github.com/babel/babel |
 | @babel/plugin-syntax-dynamic-import | 7.8.3 | MIT | https://github.com/babel/babel/tree/master/packages/babel-plugin-syntax-dynamic-import |
 | @babel/plugin-syntax-export-default-from | 7.29.7 | MIT | https://github.com/babel/babel |
@@ -460,7 +460,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | yargs | 17.7.3 | MIT | https://github.com/yargs/yargs |
 | yocto-queue | 0.1.0 | MIT | https://github.com/sindresorhus/yocto-queue |
 | zod | 4.6.7 | MIT | https://github.com/colinhacks/zod |
-| zustand | 5.1.0 | MIT | https://github.com/pmndrs/zustand |
+| zustand | 5.1.1 | MIT | https://github.com/pmndrs/zustand |
 
 <!-- mobile-npm:end -->
 
