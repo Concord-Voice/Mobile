@@ -35,6 +35,9 @@ encrypted direct messages.
 
 ### Added
 
+- **Messages:** Added link previews. By default the app asks before it loads each one. Under Privacy & Safety you can also allow trusted sites or every site. Your phone fetches the page itself, so Concord's servers never see the link, and addresses on private networks are refused.
+- **Messages:** The GIF picker now has Trending, Recent, Categories and Saved tabs, and shows KLIPY's logo.
+- **Appearance:** The app now uses Desktop's icons. Server icons, profile photos and banners load, and a logo with a transparent background sits on a light or dark backdrop that keeps it visible.
 - **Messages:** Added encrypted attachment uploads in DMs and server text channels (native `PHPickerViewController`/`UIDocumentPickerViewController` on iOS and `ACTION_OPEN_DOCUMENT` on Android inside `ConcordCryptoModule`, streaming chunked v3 encryption via `attachmentUploadService.ts`, progress bar with cancel; inline attachment rendering remains DM-only), sensitive native clipboard copy (`EXTRA_IS_SENSITIVE` on Android 13+, `localOnly` + 60s expiry on iOS) in `MessageActionSheet`, and native tap-to-open/share fallback for `.webm` videos on iOS.
 - **Servers:** Added end-to-end encrypted server text channel chat (`ChannelChatScreen.tsx`, `channelService.ts`) with live WebSocket updates, cursor pagination, `SEND_MESSAGES` RBAC read-only gating, invite-code/URL joining (`ServersTab.tsx`), on-demand channel/member/permission hydration with highest role badges and presence sorting (`ServerDrawer.tsx`), and strictly in-memory global search (`GlobalSearchModal.tsx`, `localSearch.ts`).
 - **Messages:** Added message replies (with quote previews and reply bar), long-press message action sheet (Reply, React, Pin/Unpin, Edit, Delete with step-up refusal mapping, and Block user), pinned messages modal, DM typing indicators, a curated Unicode emoji picker, and proxied KLIPY GIF trending/search picker (`gifEnvelope.ts`).

@@ -11,6 +11,7 @@ import {
   fetchLinkPreviewHop,
   type LinkPreviewHopResponse,
 } from '../ConcordCrypto';
+import { base64ToBytes } from '../utils/base64url';
 import {
   LINK_PREVIEW_LIMITS,
   evaluateLinkPreviewPolicy,
@@ -26,6 +27,7 @@ import {
   extractHtmlMetadata,
   sniffImageMagicBytes,
 } from '../utils/linkPreviewHtml';
+import { utf8DecodeLossy } from '../utils/utf8';
 import {
   cleanInstagramMetadata,
   matchMediaProvider,
@@ -46,54 +48,6 @@ export type MobileLinkPreviewResult =
 
 const MAX_CONCURRENT = 2;
 const ALLOWED_HTML_TYPES = new Set(['text/html', 'application/xhtml+xml']);
-
-const B64_CHARS =
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-function base64ToBytes(b64: string): Uint8Array {
-  const clean = b64.replace(/[\r\n\s]/g, '');
-  if (!clean) return new Uint8Array(0);
-  const len = clean.length;
-  let pad = 0;
-  if (clean.endsWith('==')) pad = 2;
-  else if (clean.endsWith('=')) pad = 1;
-  const out = new Uint8Array(Math.floor((len * 3) / 4) - pad);
-  let p = 0;
-  for (let i = 0; i < len; i += 4) {
-    const a = B64_CHARS.indexOf(clean[i]);
-    const b = B64_CHARS.indexOf(clean[i + 1]);
-    const c = B64_CHARS.indexOf(clean[i + 2]);
-    const d = B64_CHARS.indexOf(clean[i + 3]);
-    const n = (a << 18) | (b << 12) | ((c & 63) << 6) | (d & 63); // eslint-disable-line no-bitwise
-    if (p < out.length) out[p++] = (n >> 16) & 0xff; // eslint-disable-line no-bitwise
-    if (p < out.length) out[p++] = (n >> 8) & 0xff; // eslint-disable-line no-bitwise
-    if (p < out.length) out[p++] = n & 0xff; // eslint-disable-line no-bitwise
-  }
-  return out;
-}
-
-function decodeUtf8(bytes: Uint8Array): string {
-  const TD = (
-    globalThis as {
-      TextDecoder?: new (
-        label?: string,
-        opts?: { fatal?: boolean },
-      ) => { decode(input: Uint8Array): string };
-    }
-  ).TextDecoder;
-  if (typeof TD === 'function') {
-    try {
-      return new TD('utf-8', { fatal: false }).decode(bytes);
-    } catch {
-      // Fallback below.
-    }
-  }
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) {
-    out += String.fromCharCode(bytes[i]);
-  }
-  return out;
-}
 
 export function buildMobilePreviewHeaders(
   accept: string,
@@ -236,8 +190,10 @@ async function fetchThumbnailDataUri(
       hopFn,
     );
     if (resp.status < 200 || resp.status >= 300 || resp.truncated) return null;
-    const bytes = base64ToBytes(resp.bodyBase64);
-    const sniffed = sniffImageMagicBytes(bytes);
+    // The type is in the first bytes, so a 2 MiB image is not decoded here.
+    const sniffed = sniffImageMagicBytes(
+      base64ToBytes(resp.bodyBase64.slice(0, 64)),
+    );
     if (!sniffed) return null;
     return `data:${sniffed};base64,${resp.bodyBase64}`;
   } catch {
@@ -285,7 +241,7 @@ async function fetchProviderPreview(
     );
     if (resp.status < 200 || resp.status >= 300) return null;
     const parsedJson: unknown = JSON.parse(
-      decodeUtf8(base64ToBytes(resp.bodyBase64)),
+      utf8DecodeLossy(base64ToBytes(resp.bodyBase64)),
     );
     const payload = isItunes
       ? parseItunesLookupPayload(parsedJson, provider.itunesTargetId)
@@ -389,7 +345,7 @@ export async function fetchMobileLinkPreview(input: {
       if (!ALLOWED_HTML_TYPES.has(mime)) {
         return { ok: false, reason: 'unsupported_content' };
       }
-      const html = decodeUtf8(base64ToBytes(resp.bodyBase64));
+      const html = utf8DecodeLossy(base64ToBytes(resp.bodyBase64));
       const meta = extractHtmlMetadata(html, finalUrl);
 
       let title = meta.title;

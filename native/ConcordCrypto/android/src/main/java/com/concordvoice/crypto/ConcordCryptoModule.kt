@@ -54,6 +54,8 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
   private val executor = Executors.newSingleThreadExecutor()
   // Separate thread for attachment download/decrypt/upload.
   private val attachmentExecutor = Executors.newSingleThreadExecutor()
+  /** Slow sites must not hold up attachments. */
+  private val previewExecutor = Executors.newFixedThreadPool(4)
   // Separate thread for session vault and ADR-0050 DPoP signing (never blocked by biometrics).
   private val sessionExecutor = Executors.newSingleThreadExecutor()
   // Dedicated serial thread for Account-Key Authority verification & monotonic head storage.
@@ -159,6 +161,7 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
     attachments.cancel()
     executor.shutdown()
     attachmentExecutor.shutdown()
+    previewExecutor.shutdownNow()
     sessionExecutor.shutdown()
     authorityExecutor.shutdown()
     if (!authorityExecutor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)) {
@@ -168,6 +171,7 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
       executor.shutdownNow()
     }
     attachmentExecutor.shutdownNow()
+    previewExecutor.shutdownNow()
     sessionExecutor.shutdownNow()
     service.store.releaseAll()
     super.invalidate()
@@ -1166,10 +1170,10 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
   }
 
   @ReactMethod
-  fun analyzeImageBackdrop(uri: String, headers: ReadableMap?, promise: Promise) {
-    attachmentExecutor.execute {
+  fun sampleImagePixels(uri: String, headers: ReadableMap?, promise: Promise) {
+    previewExecutor.execute {
       try {
-        promise.resolve(ConcordLinkPreviewHelper.analyzeImageBackdrop(uri, headers))
+        promise.resolve(ConcordLinkPreviewHelper.sampleImagePixels(uri, headers))
       } catch (_: Exception) {
         promise.resolve(null)
       }
@@ -1178,7 +1182,7 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
 
   @ReactMethod
   fun fetchLinkPreviewHop(url: String, headers: ReadableMap?, maxBytes: Double, promise: Promise) {
-    attachmentExecutor.execute {
+    previewExecutor.execute {
       try {
         promise.resolve(ConcordLinkPreviewHelper.fetchLinkPreviewHop(url, headers, maxBytes))
       } catch (e: LinkPreviewException) {

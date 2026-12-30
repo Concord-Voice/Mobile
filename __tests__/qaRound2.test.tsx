@@ -5,7 +5,6 @@ import {
   DARK_NEUTRAL_BACKDROP,
   LIGHT_NEUTRAL_BACKDROP,
   analyzeRgbaBuffer,
-  pickContrastingNeutralBackdrop,
 } from '../src/utils/colorMath';
 import { searchLocalInMemory } from '../src/utils/localSearch';
 import {
@@ -25,6 +24,11 @@ import { GifPickerSheet } from '../src/ui/components/GifPickerSheet';
 import { Avatar } from '../src/ui/components/Avatar';
 import { useLinkPreviewStore } from '../src/stores/linkPreviewStore';
 import { useSavedGifsStore } from '../src/stores/savedGifsStore';
+import { resetAllStores } from '../src/stores/resetAll';
+import { useImageBackdrop } from '../src/ui/components/useImageBackdrop';
+import { bytesToBase64 } from '../src/utils/base64url';
+import { DEFAULT_LINK_PREVIEW_POLICY } from '../src/utils/linkPreview';
+import { utf8DecodeLossy, utf8Encode } from '../src/utils/utf8';
 import type { ConcordApi } from '../src/core/ConcordApi';
 
 describe('QA Round 2 regressions', () => {
@@ -88,21 +92,101 @@ describe('QA Round 2 regressions', () => {
     expect(results.channels.map(c => c.id)).toEqual(['channel:ch-normal']);
   });
 
-  test('WCAG neutral backdrop picks light for dark transparent logo and dark for light logo', () => {
-    expect(pickContrastingNeutralBackdrop({ r: 10, g: 12, b: 16 }, true)).toBe(
+  test('neutral backdrop is scored per pixel and only for clearly transparent images', () => {
+    const clear = [0, 0, 0, 0];
+    const black = [10, 10, 10, 255];
+    const white = [245, 245, 245, 255];
+    const pixels = (...px: number[][]) => new Uint8Array(px.flat());
+    expect(analyzeRgbaBuffer(pixels(clear, black))).toBe(
       LIGHT_NEUTRAL_BACKDROP,
     );
+    expect(analyzeRgbaBuffer(pixels(clear, white))).toBe(DARK_NEUTRAL_BACKDROP);
+    expect(analyzeRgbaBuffer(pixels(black, white))).toBeNull();
+    expect(analyzeRgbaBuffer(pixels(clear, clear))).toBeNull();
+    // Half black, half white: either backdrop would hide half of it.
+    expect(analyzeRgbaBuffer(pixels(clear, black, white))).toBeNull();
+    // One soft corner in twenty pixels is not a transparent image.
     expect(
-      pickContrastingNeutralBackdrop({ r: 245, g: 245, b: 245 }, true),
-    ).toBe(DARK_NEUTRAL_BACKDROP);
-    expect(
-      pickContrastingNeutralBackdrop({ r: 10, g: 12, b: 16 }, false),
+      analyzeRgbaBuffer(pixels(clear, ...new Array(19).fill(black))),
     ).toBeNull();
+  });
 
-    const darkLogo = new Uint8Array([0, 0, 0, 0, 10, 10, 10, 255]);
-    expect(analyzeRgbaBuffer(darkLogo)).toBe(LIGHT_NEUTRAL_BACKDROP);
-    const opaque = new Uint8Array([10, 10, 10, 255, 250, 250, 250, 255]);
-    expect(analyzeRgbaBuffer(opaque)).toBeNull();
+  test('useImageBackdrop scores native pixels, and sign-out forgets the result', async () => {
+    const logo = new Uint8Array(32 * 32 * 4);
+    for (let i = 0; i < logo.length; i += 8) logo.set([10, 10, 10, 255], i);
+    const sample = jest.fn(async () => bytesToBase64(logo));
+    const { NativeModules } = require('react-native');
+    const saved = NativeModules.ConcordCryptoModule;
+    NativeModules.ConcordCryptoModule = { ...saved, sampleImagePixels: sample };
+    let seen: unknown;
+    const source = { uri: 'https://img.example.test/logo.png' };
+    function Probe() {
+      seen = useImageBackdrop(source);
+      return null;
+    }
+    const mount = async () => {
+      await ReactTestRenderer.act(async () => {
+        ReactTestRenderer.create(<Probe />);
+      });
+    };
+    try {
+      await mount();
+      expect(seen).toBe(LIGHT_NEUTRAL_BACKDROP);
+      await mount();
+      expect(sample).toHaveBeenCalledTimes(1);
+      resetAllStores();
+      await mount();
+      expect(sample).toHaveBeenCalledTimes(2);
+    } finally {
+      NativeModules.ConcordCryptoModule = saved;
+    }
+  });
+
+  test('link previews fetch and judge the real host for @ paths and root-relative redirects', async () => {
+    const body = (html: string) => ({
+      status: 200,
+      location: null,
+      contentType: 'text/html',
+      bodyBase64: bytesToBase64(utf8Encode(html)),
+      truncated: false,
+    });
+    const hopFn = jest
+      .fn()
+      .mockResolvedValueOnce({ ...body(''), status: 302, location: '/b/@c' })
+      .mockResolvedValueOnce(body('<title>Caf\u00e9 \u{1F600}</title>'));
+    const res = await fetchMobileLinkPreview({
+      url: 'https://example.com/a/@user',
+      trigger: 'on-demand',
+      policy: DEFAULT_LINK_PREVIEW_POLICY,
+      hopFn,
+    });
+    expect(hopFn.mock.calls.map(c => c[0])).toEqual([
+      'https://example.com/a/@user',
+      'https://example.com/b/@c',
+    ]);
+    expect(res).toMatchObject({
+      ok: true,
+      preview: { finalDomain: 'example.com', title: 'Caf\u00e9 \u{1F600}' },
+    });
+
+    const blocked = await fetchMobileLinkPreview({
+      url: 'https://evil.test/@youtube.com',
+      trigger: 'auto',
+      policy: {
+        ...DEFAULT_LINK_PREVIEW_POLICY,
+        mode: 'allow_exceptions',
+        allowDomains: ['youtube.com'],
+      },
+      hopFn,
+    });
+    expect(blocked).toEqual({ ok: false, reason: 'policy_denied' });
+    expect(hopFn).toHaveBeenCalledTimes(2);
+  });
+
+  test('utf8DecodeLossy replaces bad bytes and keeps the rest', () => {
+    expect(
+      utf8DecodeLossy(new Uint8Array([0x61, 0xff, 0x62, 0xe2, 0x82])),
+    ).toBe('a\ufffdb\ufffd\ufffd');
   });
 
   test('Avatar uses neutral background (not accent magenta) when image is present', async () => {

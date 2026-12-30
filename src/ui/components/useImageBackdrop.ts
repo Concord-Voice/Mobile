@@ -1,14 +1,11 @@
 /**
- * Cached hook that samples an image's alpha channel natively and returns a
+ * Cached hook that samples an image's pixels natively and returns a
  * WCAG-contrasting neutral backdrop (`#f0f2f5` or `#1a1d24`) for transparent
  * images, `'transparent'` for opaque images, or `null` while loading/unknown.
  */
 import { useEffect, useState } from 'react';
-import { analyzeImageBackdrop } from '../../ConcordCrypto';
-import {
-  type NeutralBackdrop,
-  pickContrastingNeutralBackdrop,
-} from '../../utils/colorMath';
+import { sampleImagePixels } from '../../ConcordCrypto';
+import { analyzeRgbaBuffer, type NeutralBackdrop } from '../../utils/colorMath';
 
 export type ImageBackdropValue = NeutralBackdrop | 'transparent' | null;
 
@@ -17,6 +14,8 @@ const backdropCache = new Map<string, NeutralBackdrop | 'transparent'>();
 const inflight = new Map<string, Promise<NeutralBackdrop | 'transparent'>>();
 
 function cacheSet(key: string, value: NeutralBackdrop | 'transparent'): void {
+  // A data: URL is the whole image, so it is not kept as a key.
+  if (key.startsWith('data:')) return;
   if (backdropCache.has(key)) {
     backdropCache.delete(key);
   } else if (backdropCache.size >= MAX_CACHE_ENTRIES) {
@@ -35,21 +34,11 @@ function resolveBackdrop(
   const existing = inflight.get(uri);
   if (existing) return existing;
 
-  const task = analyzeImageBackdrop(uri, headers)
-    .then(sample => {
-      if (!sample || !sample.hasTransparency) {
-        return 'transparent' as const;
-      }
-      if (!sample.hasOpaquePixels) {
-        return 'transparent' as const;
-      }
-      return (
-        pickContrastingNeutralBackdrop(
-          { r: sample.r, g: sample.g, b: sample.b },
-          true,
-        ) ?? ('transparent' as const)
-      );
-    })
+  const task = sampleImagePixels(uri, headers)
+    .then(
+      pixels =>
+        (pixels && analyzeRgbaBuffer(pixels)) || ('transparent' as const),
+    )
     .catch(() => 'transparent' as const)
     .finally(() => {
       inflight.delete(uri);
@@ -59,6 +48,7 @@ function resolveBackdrop(
   return task;
 }
 
+/** Called by resetAllStores(). */
 export function clearImageBackdropCache(): void {
   backdropCache.clear();
   inflight.clear();

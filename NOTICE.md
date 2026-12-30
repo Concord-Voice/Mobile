@@ -154,6 +154,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | baseline-browser-mapping | 2.11.32 | Apache-2.0 | https://github.com/web-platform-dx/baseline-browser-mapping |
 | bl | 4.1.0 | MIT | https://github.com/rvagg/bl |
 | body-parser | 2.4.0 | MIT | https://github.com/expressjs/body-parser |
+| boolbase | 1.0.0 | ISC | https://github.com/fb55/boolbase |
 | braces | 3.0.3 | MIT | https://github.com/micromatch/braces |
 | browserslist | 4.29.4 | MIT | https://github.com/browserslist/browserslist |
 | bser | 2.1.2 | MIT | https://github.com/facebook/watchman |
@@ -190,6 +191,9 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | core-js-compat | 3.51.0 | MIT | https://github.com/zloirock/core-js |
 | cosmiconfig | 9.0.2 | MIT | https://github.com/cosmiconfig/cosmiconfig |
 | cross-spawn | 7.1.2 | MIT | https://github.com/moxystudio/node-cross-spawn |
+| css-select | 5.2.2 | BSD-2-Clause | https://github.com/fb55/css-select |
+| css-tree | 1.1.3 | MIT | https://github.com/csstree/csstree |
+| css-what | 6.2.2 | BSD-2-Clause | https://github.com/fb55/css-what |
 | csstype | 3.2.3 | MIT | https://github.com/frenic/csstype |
 | dayjs | 1.11.23 | MIT | https://github.com/iamkun/dayjs |
 | debug | 2.6.9 | MIT | https://github.com/visionmedia/debug |
@@ -199,12 +203,17 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | define-lazy-prop | 2.0.0 | MIT | https://github.com/sindresorhus/define-lazy-prop |
 | depd | 2.0.0 | MIT | https://github.com/dougwilson/nodejs-depd |
 | destroy | 1.2.0 | MIT | https://github.com/stream-utils/destroy |
+| dom-serializer | 2.0.0 | MIT | https://github.com/cheeriojs/dom-serializer |
+| domelementtype | 2.3.0 | BSD-2-Clause | https://github.com/fb55/domelementtype |
+| domhandler | 5.0.3 | BSD-2-Clause | https://github.com/fb55/domhandler |
+| domutils | 3.2.2 | BSD-2-Clause | https://github.com/fb55/domutils |
 | dunder-proto | 1.0.1 | MIT | https://github.com/es-shims/dunder-proto |
 | ee-first | 1.1.1 | MIT | https://github.com/jonathanong/ee-first |
 | electron-to-chromium | 1.5.464 | ISC | https://github.com/Kilian/electron-to-chromium |
 | emoji-regex | 8.0.0 | MIT | https://github.com/mathiasbynens/emoji-regex |
 | encodeurl | 1.0.2 | MIT | https://github.com/pillarjs/encodeurl |
 | encodeurl | 2.0.0 | MIT | https://github.com/pillarjs/encodeurl |
+| entities | 4.5.0 | BSD-2-Clause | https://github.com/fb55/entities |
 | env-paths | 2.2.1 | MIT | https://github.com/sindresorhus/env-paths |
 | envinfo | 7.21.0 | MIT | https://github.com/tabrindle/envinfo |
 | error-ex | 1.3.4 | MIT | https://github.com/qix-/node-error-ex |
@@ -296,6 +305,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | loose-envify | 1.4.0 | MIT | https://github.com/zertosh/loose-envify |
 | lru-cache | 5.1.1 | ISC | https://github.com/isaacs/node-lru-cache |
 | math-intrinsics | 1.1.0 | MIT | https://github.com/es-shims/math-intrinsics |
+| mdn-data | 2.0.14 | CC0-1.0 | https://github.com/mdn/data |
 | media-typer | 1.1.1 | MIT | https://github.com/jshttp/media-typer |
 | memoize-one | 6.0.0 | MIT | https://github.com/alexreardon/memoize-one |
 | merge-stream | 2.0.0 | MIT | https://github.com/grncdr/merge-stream |
@@ -331,6 +341,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | node-releases | 2.0.60 | MIT | https://github.com/chicoxyzzy/node-releases |
 | node-stream-zip | 1.17.0 | MIT | https://github.com/antelle/node-stream-zip |
 | npm-run-path | 4.0.1 | MIT | https://github.com/sindresorhus/npm-run-path |
+| nth-check | 2.1.1 | BSD-2-Clause | https://github.com/fb55/nth-check |
 | nullthrows | 1.1.1 | MIT | https://github.com/zertosh/nullthrows |
 | ob1 | 0.88.2 | MIT | https://github.com/react/metro |
 | object-inspect | 1.13.4 | MIT | https://github.com/inspect-js/object-inspect |
@@ -366,6 +377,8 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | react-devtools-core | 8.0.1 | MIT | https://github.com/react/react |
 | react-is | 18.3.1 | MIT | https://github.com/facebook/react |
 | react-native-safe-area-context | 5.11.1 | MIT | https://github.com/appandflow/react-native-safe-area-context |
+| react-native-svg | 15.16.2 | MIT | https://github.com/software-mansion/react-native-svg |
+| react-native-url-polyfill | 4.0.0 | MIT | https://github.com/charpeni/react-native-url-polyfill |
 | react-native-video | 6.20.0 | MIT | https://github.com/TheWidlarzGroup/react-native-video |
 | react-native | 0.89.1 | MIT | https://github.com/react/react-native |
 | react-refresh | 0.14.2 | MIT | https://github.com/facebook/react |

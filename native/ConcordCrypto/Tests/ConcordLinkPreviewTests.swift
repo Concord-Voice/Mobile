@@ -14,6 +14,7 @@ final class ConcordLinkPreviewTests: XCTestCase {
     XCTAssertNotEqual(ConcordEgressPolicy.classifyAddress("fc00::1"), .publicAddress)
     XCTAssertNotEqual(ConcordEgressPolicy.classifyAddress("::ffff:127.0.0.1"), .publicAddress)
     XCTAssertNotEqual(ConcordEgressPolicy.classifyAddress("2001:db8::1"), .publicAddress)
+    XCTAssertNotEqual(ConcordEgressPolicy.classifyAddress("64:ff9b::a00:1"), .publicAddress)
     XCTAssertNotEqual(ConcordEgressPolicy.classifyAddress("0.0.0.0"), .publicAddress)
     XCTAssertNotEqual(ConcordEgressPolicy.classifyAddress("224.0.0.1"), .publicAddress)
   }
@@ -21,6 +22,7 @@ final class ConcordLinkPreviewTests: XCTestCase {
   func testClassifyAddressAllowsPublicAddresses() {
     XCTAssertEqual(ConcordEgressPolicy.classifyAddress("93.184.216.34"), .publicAddress)
     XCTAssertEqual(ConcordEgressPolicy.classifyAddress("1.1.1.1"), .publicAddress)
+    XCTAssertEqual(ConcordEgressPolicy.classifyAddress("64:ff9b::5db8:d822"), .publicAddress)
     XCTAssertEqual(ConcordEgressPolicy.classifyAddress("2606:2800:220:1:248:1893:25c8:1946"), .publicAddress)
   }
 
@@ -57,7 +59,17 @@ final class ConcordLinkPreviewTests: XCTestCase {
     )
   }
 
-  func testBackdropAnalyzerRejectsSvgDataUri() {
-    XCTAssertNil(ConcordImageBackdropAnalyzer.decodeDataUri("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="))
+  func testPixelSamplerRejectsSvgDataUri() {
+    XCTAssertNil(ConcordImagePixelSampler.decodeDataUri("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="))
+  }
+
+  func testPixelSamplerReturnsStraightRgba() throws {
+    // 2x1 PNG: a half-transparent red pixel, then a fully transparent one.
+    let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAD0lEQVR4nGP4z8DQwAAEAAqBAYANgP7nAAAAAElFTkSuQmCC"))
+    let pixels = [UInt8](try XCTUnwrap(ConcordImagePixelSampler.sampleImageData(png)))
+    XCTAssertEqual(pixels.count, 32 * 32 * 4)
+    XCTAssertEqual(Int(pixels[3]), 128, accuracy: 4)
+    XCTAssertGreaterThan(pixels[0], 240)
+    XCTAssertEqual(pixels[31 * 4 + 3], 0)
   }
 }

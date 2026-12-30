@@ -4,6 +4,8 @@
 import { dmPreviewCache } from '../services/dmPreviewCache';
 import { resetDmServiceState } from '../services/dmService';
 import { resetFriendServiceState } from '../services/friendService';
+import { clearIdentityImageSourceCache } from '../ui/components/useIdentityImageSource';
+import { clearImageBackdropCache } from '../ui/components/useImageBackdrop';
 import { useChannelStore } from './channelStore';
 import { useChatStore } from './chatStore';
 import { useDMStore } from './dmStore';
@@ -22,6 +24,8 @@ export function resetAllStores(): void {
   resetDmServiceState();
   resetFriendServiceState();
   dmPreviewCache.clear();
+  clearIdentityImageSourceCache();
+  clearImageBackdropCache();
   useChatStore.getState().reset();
   useDMStore.getState().reset();
   useFriendStore.getState().reset();

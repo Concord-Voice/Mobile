@@ -337,7 +337,7 @@ RCT_EXTERN_METHOD(copyToClipboard:(NSString *)text
 RCT_EXTERN_METHOD(pickAttachment:(NSString *)mode
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
-RCT_EXTERN_METHOD(analyzeImageBackdrop:(NSString *)uri
+RCT_EXTERN_METHOD(sampleImagePixels:(NSString *)uri
                   headers:(NSDictionary *)headers
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)

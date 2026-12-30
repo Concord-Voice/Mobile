@@ -76,6 +76,14 @@ The screen receives a local file URI. It can also request a bounded text preview
 
 Photos and videos can appear inline in DMs. Animated content respects the account's GIF preference and the phone's reduced-motion setting. On iOS, `.webm` videos skip `AVPlayer` preload and show a tap-to-open/share fallback (`Share.share` wrapped in `holdFile`); unplayable videos on either platform offer the same tap-to-open/share fallback. iOS offers Quick Look for supported documents. Android offers system share and save actions. See the [chat screen](../src/ui/Chat.tsx) and the [shared file test vectors](../native/ConcordCrypto/Tests/attachment-vectors.json).
 
+## Preview a link
+
+By default (`deny_all`) a preview loads only when the user taps for it. Another policy in Privacy & Safety can load previews on their own, for trusted sites or for all. JavaScript checks the policy against the link's host, then asks native code for one HTTPS request at a time. Native code resolves the host, refuses loopback, private, link-local and other special-use addresses, and returns redirects instead of following them, so [`linkPreviewService.ts`](../src/services/linkPreviewService.ts) checks every hop again. Requests carry no cookies or Concord credentials. HTML stops at 256 KiB. Previews stay in memory and are cleared at app lock and sign-out.
+
+React Native's own `URL` class misreads `@` and `:` in a path, which would let a link pose as a trusted host. `index.js` therefore installs `react-native-url-polyfill` first, and `jest.setup.js` installs the same class for tests.
+
+The same native module downscales an image to 32×32 pixels so that `useImageBackdrop.ts` can choose a contrasting backdrop for a transparent icon, with the same rule as Desktop.
+
 ## Platform and delivery limits
 
 The iOS deployment target is 16.0. The minimum Android API level is 26. The native validation workflow builds the iOS simulator app and the unsigned Android release app. Runtime probes exercise the native crypto bridge on a simulator and an emulator. Each run records the OS versions it tested. Physical-device behavior needs its own tests.

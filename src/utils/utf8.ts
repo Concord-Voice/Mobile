@@ -14,7 +14,8 @@ function isLowSurrogate(code: number): boolean {
 }
 
 function surrogatePairByteLength(value: string, index: number): number {
-  const next = index + 1 < value.length ? value.codePointAt(index + 1) ?? 0 : 0;
+  const next =
+    index + 1 < value.length ? (value.codePointAt(index + 1) ?? 0) : 0;
   if (isLowSurrogate(next)) {
     return 4;
   }
@@ -134,6 +135,27 @@ export function utf8Decode(bytes: Uint8Array): string {
       i += 3;
     } else {
       throw new Error('Invalid UTF-8: unexpected leading byte');
+    }
+  }
+  return result;
+}
+
+/** Like `utf8Decode`, but bad bytes become U+FFFD, for text from other people's sites. */
+export function utf8DecodeLossy(bytes: Uint8Array): string {
+  let result = '';
+  let i = 0;
+  while (i < bytes.length) {
+    const b0 = bytes[i];
+    let length = 1;
+    if (b0 >= 0xf0) length = 4;
+    else if (b0 >= 0xe0) length = 3;
+    else if (b0 >= 0xc0) length = 2;
+    try {
+      result += utf8Decode(bytes.subarray(i, i + length));
+      i += length;
+    } catch {
+      result += '\ufffd';
+      i += 1;
     }
   }
   return result;

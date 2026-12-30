@@ -9,24 +9,6 @@ public enum ConcordEgressTier: Equatable {
   case invalid
 }
 
-public struct ConcordImageBackdropSample: Equatable {
-  public let hasTransparency: Bool
-  public let hasOpaquePixels: Bool
-  public let r: Int
-  public let g: Int
-  public let b: Int
-
-  public func toDictionary() -> [String: Any] {
-    return [
-      "hasTransparency": hasTransparency,
-      "hasOpaquePixels": hasOpaquePixels,
-      "r": r,
-      "g": g,
-      "b": b,
-    ]
-  }
-}
-
 public struct ConcordLinkPreviewHopResult {
   public let status: Int
   public let location: String?
@@ -54,7 +36,19 @@ public enum ConcordLinkPreviewError: Error {
   case invalidImage
 }
 
-private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate {
+/// Refuses redirects and stops the transfer at `maxBytes`, so a large body never fills memory.
+private final class BoundedFetchDelegate: NSObject, URLSessionDataDelegate {
+  let maxBytes: Int
+  let done = DispatchSemaphore(value: 0)
+  private(set) var response: HTTPURLResponse?
+  private(set) var body = Data()
+  private(set) var truncated = false
+  private(set) var failure: Error?
+
+  init(maxBytes: Int) {
+    self.maxBytes = maxBytes
+  }
+
   func urlSession(
     _ session: URLSession,
     task: URLSessionTask,
@@ -63,6 +57,31 @@ private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate 
     completionHandler: @escaping (URLRequest?) -> Void
   ) {
     completionHandler(nil)
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    dataTask: URLSessionDataTask,
+    didReceive response: URLResponse,
+    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+  ) {
+    self.response = response as? HTTPURLResponse
+    completionHandler(self.response == nil ? .cancel : .allow)
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard !truncated else { return }
+    let room = maxBytes - body.count
+    body.append(data.prefix(room))
+    if data.count > room {
+      truncated = true
+      dataTask.cancel()
+    }
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    failure = truncated ? nil : error
+    done.signal()
   }
 }
 
@@ -146,8 +165,10 @@ public enum ConcordEgressPolicy {
       if matchPrefix(v6, [0x20, 0x02] + Array(repeating: 0, count: 14), bits: 16) {
         return .tier1("reserved")
       }
+      // IPv6-only mobile networks reach IPv4 hosts through this NAT64 prefix, so judge the
+      // IPv4 address inside it.
       if matchPrefix(v6, [0x00, 0x64, 0xFF, 0x9B] + Array(repeating: 0, count: 12), bits: 96) {
-        return .tier1("reserved")
+        return classifyAddress("\(v6[12]).\(v6[13]).\(v6[14]).\(v6[15])")
       }
       if matchPrefix(v6, [0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01] + Array(repeating: 0, count: 10), bits: 48) {
         return .tier1("reserved")
@@ -216,12 +237,14 @@ public enum ConcordEgressPolicy {
   }
 }
 
-public enum ConcordImageBackdropAnalyzer {
+public enum ConcordImagePixelSampler {
   private static let allowedDataMime = Set([
     "image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif",
   ])
   private static let maxBytes = 2 * 1024 * 1024
-  private static let sampleSize = 32
+  /// Sampling needs the full decode, so very large images are left alone.
+  private static let maxPixels = 4096 * 4096
+  static let sampleSize = 32
 
   public static func decodeDataUri(_ uri: String) -> Data? {
     guard uri.hasPrefix("data:"), let comma = uri.firstIndex(of: ",") else {
@@ -240,73 +263,52 @@ public enum ConcordImageBackdropAnalyzer {
     return data
   }
 
-  public static func sampleImageData(_ data: Data) -> ConcordImageBackdropSample? {
+  /// A 32x32 downscale as straight (not premultiplied) RGBA bytes, row by row.
+  public static func sampleImageData(_ data: Data) -> Data? {
     guard !data.isEmpty, data.count <= maxBytes else { return nil }
     guard
       let source = CGImageSourceCreateWithData(data as CFData, nil),
+      let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = props[kCGImagePropertyPixelWidth] as? Int,
+      let height = props[kCGImagePropertyPixelHeight] as? Int,
+      width > 0, height > 0, width <= maxPixels / height,
       let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
     else {
       return nil
     }
     var pixels = [UInt8](repeating: 0, count: sampleSize * sampleSize * 4)
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
-    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
-    guard
-      let ctx = CGContext(
-        data: &pixels,
-        width: sampleSize,
-        height: sampleSize,
-        bitsPerComponent: 8,
-        bytesPerRow: sampleSize * 4,
-        space: colorSpace,
-        bitmapInfo: bitmapInfo
-      )
-    else {
-      return nil
+    let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+      guard
+        let ctx = CGContext(
+          data: buffer.baseAddress,
+          width: sampleSize,
+          height: sampleSize,
+          bitsPerComponent: 8,
+          bytesPerRow: sampleSize * 4,
+          space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+      else {
+        return false
+      }
+      ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
+      return true
     }
-    ctx.clear(CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
-    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
-
-    var hasTransparency = false
-    var sumR = 0
-    var sumG = 0
-    var sumB = 0
-    var sumA = 0
+    guard drawn else { return nil }
     for i in stride(from: 0, to: pixels.count, by: 4) {
-      let a = Int(pixels[i + 3])
-      if a < 245 {
-        hasTransparency = true
-      }
-      if a > 16 {
-        // premultipliedLast: RGB are already weighted by alpha / 255.
-        sumR += Int(pixels[i])
-        sumG += Int(pixels[i + 1])
-        sumB += Int(pixels[i + 2])
-        sumA += a
+      let alpha = Int(pixels[i + 3])
+      guard alpha > 0, alpha < 255 else { continue }
+      for channel in i..<(i + 3) {
+        pixels[channel] = UInt8(min(255, (Int(pixels[channel]) * 255 + alpha / 2) / alpha))
       }
     }
-    if !hasTransparency || sumA == 0 {
-      return ConcordImageBackdropSample(
-        hasTransparency: hasTransparency,
-        hasOpaquePixels: sumA > 0,
-        r: 0,
-        g: 0,
-        b: 0
-      )
-    }
-    return ConcordImageBackdropSample(
-      hasTransparency: true,
-      hasOpaquePixels: true,
-      r: min(255, max(0, Int((Double(sumR) * 255.0 / Double(sumA)).rounded()))),
-      g: min(255, max(0, Int((Double(sumG) * 255.0 / Double(sumA)).rounded()))),
-      b: min(255, max(0, Int((Double(sumB) * 255.0 / Double(sumA)).rounded())))
-    )
+    return Data(pixels)
   }
 
-  public static func analyze(
+  public static func sample(
     uri: String,
     headers: [String: String]
-  ) -> ConcordImageBackdropSample? {
+  ) -> Data? {
     if uri.hasPrefix("data:") {
       guard let data = decodeDataUri(uri) else { return nil }
       return sampleImageData(data)
@@ -314,15 +316,18 @@ public enum ConcordImageBackdropAnalyzer {
     guard let url = URL(string: uri), url.scheme?.lowercased() == "https", url.host != nil else {
       return nil
     }
-    guard let data = ConcordHttpFetcher.fetchBoundedBytes(
-      url: url,
-      headers: headers,
-      maxBytes: maxBytes,
-      timeoutSeconds: 5.0
-    )?.body else {
+    guard
+      let resp = try? ConcordHttpFetcher.fetchBoundedBytes(
+        url: url,
+        headers: headers,
+        maxBytes: maxBytes,
+        timeoutSeconds: 5.0
+      ),
+      (200..<300).contains(resp.status), !resp.truncated
+    else {
       return nil
     }
-    return sampleImageData(data)
+    return sampleImageData(resp.body)
   }
 }
 
@@ -332,14 +337,14 @@ public enum ConcordHttpFetcher {
     headers: [String: String],
     maxBytes: Int,
     timeoutSeconds: TimeInterval
-  ) -> (status: Int, location: String?, contentType: String, body: Data, truncated: Bool)? {
+  ) throws -> (status: Int, location: String?, contentType: String, body: Data, truncated: Bool) {
     let config = URLSessionConfiguration.ephemeral
     config.httpShouldSetCookies = false
     config.httpCookieAcceptPolicy = .never
     config.urlCache = nil
     config.timeoutIntervalForRequest = timeoutSeconds
     config.timeoutIntervalForResource = timeoutSeconds + 2.0
-    let delegate = NoRedirectSessionDelegate()
+    let delegate = BoundedFetchDelegate(maxBytes: maxBytes)
     let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
 
@@ -351,24 +356,25 @@ public enum ConcordHttpFetcher {
       }
     }
 
-    let sem = DispatchSemaphore(value: 0)
-    var out: (Int, String?, String, Data, Bool)?
-    let task = session.dataTask(with: req) { data, response, error in
-      defer { sem.signal() }
-      guard error == nil, let http = response as? HTTPURLResponse else { return }
-      let raw = data ?? Data()
-      let truncated = raw.count > maxBytes
-      let body = truncated ? raw.prefix(maxBytes) : raw
-      let location = http.value(forHTTPHeaderField: "Location")
-      let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
-      out = (http.statusCode, location, contentType, Data(body), truncated)
-    }
+    let task = session.dataTask(with: req)
     task.resume()
-    if sem.wait(timeout: .now() + timeoutSeconds + 3.0) == .timedOut {
+    if delegate.done.wait(timeout: .now() + timeoutSeconds + 3.0) == .timedOut {
       task.cancel()
-      return nil
+      throw ConcordLinkPreviewError.timeout
     }
-    return out
+    if (delegate.failure as? URLError)?.code == .timedOut {
+      throw ConcordLinkPreviewError.timeout
+    }
+    guard delegate.failure == nil, let http = delegate.response else {
+      throw ConcordLinkPreviewError.networkError
+    }
+    return (
+      http.statusCode,
+      http.value(forHTTPHeaderField: "Location"),
+      http.value(forHTTPHeaderField: "Content-Type") ?? "",
+      delegate.body,
+      delegate.truncated
+    )
   }
 
   public static func fetchLinkPreviewHop(
@@ -394,17 +400,17 @@ public enum ConcordHttpFetcher {
     if ConcordEgressPolicy.isIpLiteralHost(host) {
       throw ConcordLinkPreviewError.blockedAddress
     }
+    // URLSession resolves the name again. A changed answer still has to present a certificate
+    // for this public name before the request is sent, so an internal service cannot reply.
     _ = try ConcordEgressPolicy.resolveAndVerifyPublicAddresses(host: host)
 
     let capped = max(1, min(maxBytes, 12 * 1024 * 1024))
-    guard let resp = fetchBoundedBytes(
+    let resp = try fetchBoundedBytes(
       url: url,
       headers: headers,
       maxBytes: capped,
       timeoutSeconds: 5.0
-    ) else {
-      throw ConcordLinkPreviewError.networkError
-    }
+    )
     return ConcordLinkPreviewHopResult(
       status: resp.status,
       location: resp.location,

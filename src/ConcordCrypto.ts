@@ -1,4 +1,5 @@
 import { NativeModules } from 'react-native';
+import { base64ToBytes } from './utils/base64url';
 
 /**
  * Opaque native key handle. Key bytes never cross into JavaScript, and the identity key
@@ -43,10 +44,7 @@ export type LoadedIdentityBundle = {
 
 export type NonmediaScope = 'channel' | 'dm';
 export type NonmediaBlobPurpose =
-  | 'preferences'
-  | 'saved_gifs'
-  | 'friend_organization'
-  | 'presence_overrides';
+  'preferences' | 'saved_gifs' | 'friend_organization' | 'presence_overrides';
 
 export type MessageV1Context = {
   realm: string;
@@ -455,13 +453,15 @@ function base64url43(value: unknown): string {
 }
 
 function text(value: unknown): string {
-  if (typeof value !== 'string') throw new Error('Invalid native crypto output');
+  if (typeof value !== 'string')
+    throw new Error('Invalid native crypto output');
   return value;
 }
 
 function optionalString(value: unknown): string | null {
   if (value === null || value === undefined) return null;
-  if (typeof value !== 'string') throw new Error('Invalid native crypto output');
+  if (typeof value !== 'string')
+    throw new Error('Invalid native crypto output');
   return value;
 }
 
@@ -473,7 +473,8 @@ function count(value: unknown): number {
 }
 
 function flag(value: unknown): boolean {
-  if (typeof value !== 'boolean') throw new Error('Invalid native crypto output');
+  if (typeof value !== 'boolean')
+    throw new Error('Invalid native crypto output');
   return value;
 }
 
@@ -1249,7 +1250,9 @@ export async function uploadAttachmentChunk(
   };
 }
 
-export async function resetAttachmentUpload(uploadId: KeyHandle): Promise<void> {
+export async function resetAttachmentUpload(
+  uploadId: KeyHandle,
+): Promise<void> {
   await native().resetAttachmentUpload(uploadId);
 }
 
@@ -1584,53 +1587,30 @@ export async function pickAttachment(
   return { uri, name, mimeType, size };
 }
 
-export type ImageBackdropSample = {
-  hasTransparency: boolean;
-  hasOpaquePixels: boolean;
-  r: number;
-  g: number;
-  b: number;
-};
-
 /**
- * Samples a 32x32 downscale of an image natively (no redirects/cookies, 2 MiB cap)
- * to detect transparent pixels and compute the alpha-weighted foreground RGB.
- * Returns null when the native method is unavailable (e.g. Jest) or decoding fails.
+ * Samples a 32x32 downscale of an image natively (no redirects/cookies, 2 MiB and
+ * 4096x4096 caps) as straight RGBA bytes. Returns null when the native method is
+ * unavailable (e.g. Jest) or decoding fails.
  */
-export async function analyzeImageBackdrop(
+export async function sampleImagePixels(
   uri: string,
   headers?: Record<string, string>,
-): Promise<ImageBackdropSample | null> {
+): Promise<Uint8Array | null> {
   const mod = NativeModules.ConcordCryptoModule as
     | {
-        analyzeImageBackdrop?: (
+        sampleImagePixels?: (
           u: string,
           h: Record<string, string>,
         ) => Promise<unknown>;
       }
     | undefined;
-  if (typeof mod?.analyzeImageBackdrop !== 'function') {
+  if (typeof mod?.sampleImagePixels !== 'function') {
     return null;
   }
-  const raw = await mod.analyzeImageBackdrop(uri, headers ?? {});
-  if (raw == null) return null;
-  const rec = asRecord(raw);
-  if (
-    typeof rec.hasTransparency !== 'boolean' ||
-    typeof rec.hasOpaquePixels !== 'boolean' ||
-    typeof rec.r !== 'number' ||
-    typeof rec.g !== 'number' ||
-    typeof rec.b !== 'number'
-  ) {
-    return null;
-  }
-  return {
-    hasTransparency: rec.hasTransparency,
-    hasOpaquePixels: rec.hasOpaquePixels,
-    r: rec.r,
-    g: rec.g,
-    b: rec.b,
-  };
+  const raw = await mod.sampleImagePixels(uri, headers ?? {});
+  if (typeof raw !== 'string') return null;
+  const pixels = base64ToBytes(raw);
+  return pixels.length === 32 * 32 * 4 ? pixels : null;
 }
 
 export type LinkPreviewHopResponse = {

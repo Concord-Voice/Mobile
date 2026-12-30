@@ -1094,8 +1094,16 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     }
   }
 
-  @objc(analyzeImageBackdrop:headers:resolve:reject:)
-  func analyzeImageBackdrop(
+  /// Each sample blocks on a download, so a long member list must not take a thread per avatar.
+  private static let imageSampleQueue: OperationQueue = {
+    let queue = OperationQueue()
+    queue.maxConcurrentOperationCount = 4
+    queue.qualityOfService = .utility
+    return queue
+  }()
+
+  @objc(sampleImagePixels:headers:resolve:reject:)
+  func sampleImagePixels(
     _ uri: String,
     headers: NSDictionary,
     resolve: @escaping RCTPromiseResolveBlock,
@@ -1107,12 +1115,12 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
         stringHeaders[ks] = vs
       }
     }
-    DispatchQueue.global(qos: .utility).async {
-      guard let sample = ConcordImageBackdropAnalyzer.analyze(uri: uri, headers: stringHeaders) else {
+    Self.imageSampleQueue.addOperation {
+      guard let sample = ConcordImagePixelSampler.sample(uri: uri, headers: stringHeaders) else {
         resolve(NSNull())
         return
       }
-      resolve(sample.toDictionary())
+      resolve(sample.base64EncodedString())
     }
   }
 

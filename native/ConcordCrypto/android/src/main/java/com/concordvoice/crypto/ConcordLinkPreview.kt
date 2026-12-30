@@ -11,10 +11,10 @@ import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
-import kotlin.math.roundToInt
 
 internal class LinkPreviewException(val code: String) : Exception(code)
 
@@ -61,7 +61,11 @@ internal object ConcordEgressPolicy {
       if (matchPrefix(bytes, intArrayOf(0x20, 0x01, 0x0D, 0xB8), 32)) return false
       if (matchPrefix(bytes, intArrayOf(0x3F, 0xFF, 0), 20)) return false
       if (matchPrefix(bytes, intArrayOf(0x20, 0x02), 16)) return false
-      if (matchPrefix(bytes, intArrayOf(0x00, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0), 96)) return false
+      // IPv6-only mobile networks reach IPv4 hosts through this NAT64 prefix, so judge the
+      // IPv4 address inside it.
+      if (matchPrefix(bytes, intArrayOf(0x00, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0), 96)) {
+        return isPublicIPv4(bytes.copyOfRange(12, 16))
+      }
       if (matchPrefix(bytes, intArrayOf(0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01), 48)) return false
       if (bytes.take(15).all { it.toInt() == 0 } && bytes[15].toInt() == 1) return false
       if ((bytes[0].toInt() and 0xFE) == 0xFC) return false
@@ -106,7 +110,10 @@ internal object ConcordEgressPolicy {
 
 internal object ConcordLinkPreviewHelper {
   private const val MAX_IMAGE_BYTES = 2 * 1024 * 1024
+  /** Sampling needs the full decode, so very large images are left alone. */
+  private const val MAX_IMAGE_PIXELS = 4096L * 4096L
   private const val SAMPLE_SIZE = 32
+  private const val MAX_BODY_NANOS = 10_000_000_000L
   private val ALLOWED_DATA_MIMES =
     setOf("image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif")
 
@@ -132,8 +139,11 @@ internal object ConcordLinkPreviewHelper {
     val buf = ByteArray(8192)
     var total = 0
     var truncated = false
+    // readTimeout only bounds one read, so a slow drip needs its own limit.
+    val deadline = System.nanoTime() + MAX_BODY_NANOS
     stream.use { input ->
       while (true) {
+        if (System.nanoTime() > deadline) throw SocketTimeoutException()
         val n = input.read(buf)
         if (n <= 0) break
         if (total + n > maxBytes) {
@@ -196,70 +206,47 @@ internal object ConcordLinkPreviewHelper {
     return if (bytes.size <= MAX_IMAGE_BYTES) bytes else null
   }
 
-  private fun sampleImageBytes(bytes: ByteArray): WritableMap? {
+  /** A 32x32 downscale as straight (not premultiplied) RGBA bytes, row by row. */
+  private fun sampleImageBytes(bytes: ByteArray): ByteArray? {
     if (bytes.isEmpty() || bytes.size > MAX_IMAGE_BYTES) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    if (bounds.outWidth.toLong() * bounds.outHeight > MAX_IMAGE_PIXELS) return null
     val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-    val scaled =
-      try {
-        Bitmap.createScaledBitmap(raw, SAMPLE_SIZE, SAMPLE_SIZE, true)
-      } finally {
-        if (!raw.isRecycled) raw.recycle()
-      }
-    return try {
-      val pixels = IntArray(SAMPLE_SIZE * SAMPLE_SIZE)
-      scaled.getPixels(pixels, 0, SAMPLE_SIZE, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE)
-      var hasTransparency = false
-      var sumR = 0.0
-      var sumG = 0.0
-      var sumB = 0.0
-      var sumA = 0.0
-      for (argb in pixels) {
-        val a = (argb ushr 24) and 0xFF
-        val r = (argb ushr 16) and 0xFF
-        val g = (argb ushr 8) and 0xFF
-        val b = argb and 0xFF
-        if (a < 245) hasTransparency = true
-        if (a > 16) {
-          sumR += r * a
-          sumG += g * a
-          sumB += b * a
-          sumA += a
-        }
-      }
-      Arguments.createMap().apply {
-        putBoolean("hasTransparency", hasTransparency)
-        putBoolean("hasOpaquePixels", sumA > 0.0)
-        if (hasTransparency && sumA > 0.0) {
-          putInt("r", (sumR / sumA).roundToInt().coerceIn(0, 255))
-          putInt("g", (sumG / sumA).roundToInt().coerceIn(0, 255))
-          putInt("b", (sumB / sumA).roundToInt().coerceIn(0, 255))
-        } else {
-          putInt("r", 0)
-          putInt("g", 0)
-          putInt("b", 0)
-        }
-      }
-    } finally {
-      if (!scaled.isRecycled) scaled.recycle()
+    // Returns `raw` itself when the image is already 32x32.
+    val scaled = Bitmap.createScaledBitmap(raw, SAMPLE_SIZE, SAMPLE_SIZE, true)
+    if (scaled !== raw) raw.recycle()
+    val pixels = IntArray(SAMPLE_SIZE * SAMPLE_SIZE)
+    scaled.getPixels(pixels, 0, SAMPLE_SIZE, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE)
+    scaled.recycle()
+    val out = ByteArray(pixels.size * 4)
+    pixels.forEachIndexed { i, argb ->
+      out[i * 4] = (argb ushr 16).toByte()
+      out[i * 4 + 1] = (argb ushr 8).toByte()
+      out[i * 4 + 2] = argb.toByte()
+      out[i * 4 + 3] = (argb ushr 24).toByte()
     }
+    return out
   }
 
-  fun analyzeImageBackdrop(uri: String, headers: ReadableMap?): WritableMap? {
+  fun sampleImagePixels(uri: String, headers: ReadableMap?): String? {
     val bytes =
       if (uri.startsWith("data:")) {
         decodeDataUri(uri) ?: return null
       } else {
         val parsed = try { URI(uri) } catch (_: Exception) { return null }
         if (parsed.scheme?.lowercase() != "https" || parsed.host.isNullOrEmpty()) return null
-        val (_, _, pair) =
+        val (status, _, pair) =
           try {
             fetchSingleHop(uri, headersToMap(headers), MAX_IMAGE_BYTES)
           } catch (_: Exception) {
             return null
           }
+        if (status !in 200..299 || pair.second.second) return null
         pair.second.first
       }
-    return sampleImageBytes(bytes)
+    return sampleImageBytes(bytes)?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
   }
 
   fun fetchLinkPreviewHop(rawUrl: String, headers: ReadableMap?, maxBytes: Double): WritableMap {
@@ -285,6 +272,8 @@ internal object ConcordLinkPreviewHelper {
     if (ConcordEgressPolicy.isIpLiteralHost(host)) {
       throw LinkPreviewException("E_CONCORD_PREVIEW_BLOCKED_ADDRESS")
     }
+    // The connection resolves the name again. A changed answer still has to present a certificate
+    // for this public name before the request is sent, so an internal service cannot reply.
     ConcordEgressPolicy.verifyHostPublic(host)
 
     val capped =
@@ -296,7 +285,7 @@ internal object ConcordLinkPreviewHelper {
     val (status, location, rest) =
       try {
         fetchSingleHop(rawUrl, headersToMap(headers), capped)
-      } catch (e: java.net.SocketTimeoutException) {
+      } catch (e: SocketTimeoutException) {
         throw LinkPreviewException("E_CONCORD_PREVIEW_TIMEOUT")
       } catch (_: Exception) {
         throw LinkPreviewException("E_CONCORD_PREVIEW_NETWORK_ERROR")
