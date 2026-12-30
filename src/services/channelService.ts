@@ -171,9 +171,13 @@ export async function hydrateChannelMessages(
   if (options?.before) {
     useChatStore.getState().prependMessages(channelId, decrypted);
   } else {
-    // Messages sent or received during the load are newer than this page.
-    const arrived = shown().filter(m => !known.has(m.id));
-    useChatStore.getState().setMessages(channelId, [...decrypted, ...arrived]);
+    // Rows added below the last one known before the load arrived during it, so they are newer
+    // than this page. Rows above it came from an older page and are dropped.
+    const all = shown();
+    const last = all.map(m => known.has(m.id)).lastIndexOf(true);
+    useChatStore
+      .getState()
+      .setMessages(channelId, [...decrypted, ...all.slice(last + 1)]);
   }
   const hasOlder =
     page.rawCount >= (options?.limit ?? CHANNEL_HISTORY_PAGE_SIZE) &&

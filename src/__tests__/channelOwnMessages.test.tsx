@@ -5,7 +5,11 @@
 import { AccessibilityInfo, Alert, FlatList, NativeModules } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import ReactTestRenderer from 'react-test-renderer';
-import { decryptAttachment, downloadAttachment } from '../ConcordCrypto';
+import {
+  attachmentImageSize,
+  decryptAttachment,
+  downloadAttachment,
+} from '../ConcordCrypto';
 import type { ConcordApi } from '../core/ConcordApi';
 import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import { uploadAttachmentChunked } from '../e2ee/attachmentUploadSession';
@@ -36,6 +40,7 @@ jest.mock('../ConcordCrypto', () => ({
   ...jest.requireActual('../ConcordCrypto'),
   downloadAttachment: jest.fn(),
   decryptAttachment: jest.fn(),
+  attachmentImageSize: jest.fn(),
 }));
 
 if (!NativeModules.ConcordCryptoModule) {
@@ -346,6 +351,51 @@ describe('messages the user sends in a server channel', () => {
     ).toEqual(['Older hello', 'Early']);
   });
 
+  it('keeps a message received during the load, but not an older page that arrives then', async () => {
+    const row = (id: string) => ({
+      id,
+      channel_id: CH,
+      user_id: PEER,
+      username: 'Bob',
+      content: id,
+      created_at: NOW,
+      updated_at: NOW,
+    });
+    const api = fakeApi([loadedRow()]);
+    const store = useChatStore.getState();
+    store.setMessages(CH, [row('seen before')]);
+    const load = hydrateChannelMessages(api, CH);
+    store.prependMessages(CH, [row('much older')]);
+    store.addMessage(CH, row('just in'));
+    await load;
+    expect(
+      useChatStore.getState().messagesByScope.get(CH)?.map(m => m.content),
+    ).toEqual(['Older hello', 'just in']);
+  });
+
+  it('loads the channel again after an unlock, and not while locked', async () => {
+    const api = fakeApi([loadedRow()]);
+    const { ws } = fakeWs();
+    const t = await openChannel(api, ws);
+    await act(() => useSecurityStore.getState().setLocked(true));
+    expect(api.listChannelMessagesPage).toHaveBeenCalledTimes(1);
+    await act(() => useSecurityStore.getState().setLocked(false));
+    expect(api.listChannelMessagesPage).toHaveBeenCalledTimes(2);
+    expect(ws.subscribeChannel).toHaveBeenCalledTimes(1);
+    expect(count(t, 'Older hello')).toBe(1);
+  });
+
+  it('names the sender once the member list arrives', async () => {
+    const members = useMemberStore.getState().membersByServer.get(SRV)!;
+    useMemberStore.getState().reset();
+    const t = await openChannel(fakeApi(), fakeWs().ws);
+    await sendText(t, 'Hi');
+    expect(count(t, 'You')).toBe(1);
+    await act(() => useMemberStore.getState().setMembers(SRV, members));
+    expect(count(t, 'You')).toBe(0);
+    expect(count(t, 'Alice')).toBe(1);
+  });
+
   it('adds nothing when the send fails', async () => {
     const { ws, sendMessage } = fakeWs();
     sendMessage.mockRejectedValue(new Error('no ack'));
@@ -410,6 +460,50 @@ describe('attachments in a server channel', () => {
     await act();
     expect(current).toHaveBeenCalledWith(CH);
     expect(decryptAttachment).toHaveBeenCalledWith('dl', 'key-now', 'png');
+  });
+
+  it('keeps a photo on screen when another message arrives, and opens none while locked', async () => {
+    jest.spyOn(e2eeService, 'getChannelKey').mockResolvedValue('key' as never);
+    jest
+      .mocked(downloadAttachment)
+      .mockResolvedValue({ id: 'dl', keyVersion: null, mimeType: null } as never);
+    jest
+      .mocked(decryptAttachment)
+      .mockResolvedValue({ uri: 'file:///y.png', size: 9 } as never);
+    jest.mocked(attachmentImageSize).mockResolvedValue({ width: 4, height: 3 });
+    const photo = { ...PDF, fileType: 'photo', mimeType: 'image/png' };
+    const t = await openChannel(fakeApi([loadedRow([photo])]), fakeWs().ws);
+    await act(() =>
+      t.root
+        .findByType(FlatList)
+        .props.onViewableItemsChanged({ viewableItems: [{ key: OLD }] }),
+    );
+    await act();
+    const shown = () =>
+      t.root.findAll(n => n.props.source?.uri === 'file:///y.png').length > 0;
+    expect(shown()).toBe(true);
+    // Synchronous on purpose: a reload drops the photo until the file opens again.
+    ReactTestRenderer.act(() => {
+      useChatStore.getState().addMessage(CH, {
+        id: MSG,
+        channel_id: CH,
+        user_id: PEER,
+        username: 'Bob',
+        content: 'Next',
+        created_at: NOW,
+        updated_at: NOW,
+      });
+    });
+    expect(count(t, 'Next')).toBe(1);
+    expect(shown()).toBe(true);
+
+    await act(() => useSecurityStore.getState().setLocked(true));
+    await act();
+    expect(downloadAttachment).toHaveBeenCalledTimes(1);
+    await act(() => useSecurityStore.getState().setLocked(false));
+    await act();
+    expect(downloadAttachment).toHaveBeenCalledTimes(2);
+    expect(shown()).toBe(true);
   });
 
   it.each([

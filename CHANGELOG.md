@@ -63,7 +63,8 @@ encrypted direct messages.
 
 ### Fixed
 
-- **Servers:** Text, GIFs and attachments you send in a server channel now appear right away instead of only after you reopen the channel. Attachments in server channels now show inline, as they do in DMs.
+- **Servers:** Text, GIFs and attachments you send in a server channel now appear right away instead of only after you reopen the channel. A GIF in a server channel still shows as a text label. Attachments in server channels now show inline, as they do in DMs.
+- **Servers:** An open server channel loads again after you unlock the app, so messages that arrived while it was locked are readable.
 - **Messages:** Photos and animated images sent from the app are now labeled as such, so they show inline for everyone instead of as a plain file card.
 - **Sign-in:** Replaced the placeholder CSS emblem with the real Concord Voice wordmark and crescent-sparkle PNGs rasterized from `assets/brand/*.svg`, and mirrored Desktop's **Choose how you connect** start screen (`Sign In to Existing Account`, `Create New Account`, `Connect to Self-Hosted Server`) so CVNet flows omit the server field and self-hosted IP/domain entry lives on its own screen.
 - **Registration** now checks the server’s password requirements and sends your age, Terms of Service and Privacy Policy choices separately.

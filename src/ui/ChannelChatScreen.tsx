@@ -40,7 +40,11 @@ import { useChatStore } from '../stores/chatStore';
 import { type ServerMember, useMemberStore } from '../stores/memberStore';
 import { usePermissionStore } from '../stores/permissionStore';
 import { useSecurityStore } from '../stores/securityStore';
-import type { Channel, MessageWithStatus } from '../types/chat';
+import type {
+  AttachmentSummary,
+  Channel,
+  MessageWithStatus,
+} from '../types/chat';
 import type { ServerWithRole } from '../types/server';
 import { describeDeleteRefusal } from '../utils/deleteRefusal';
 import type { MentionResolveContext } from '../utils/mentions';
@@ -76,6 +80,22 @@ export interface ChannelChatScreenProps {
   onBack: () => void;
 }
 
+// One object per stored attachment: a new one would make an open photo or video load again.
+const lineAttachments = new WeakMap<AttachmentSummary, Attachment>();
+function toLineAttachment(a: AttachmentSummary): Attachment {
+  let line = lineAttachments.get(a);
+  if (!line) {
+    line = {
+      id: a.id,
+      fileType: a.file_type,
+      mimeType: a.mime_type,
+      fileSize: a.file_size,
+    };
+    lineAttachments.set(a, line);
+  }
+  return line;
+}
+
 function toChatLine(msg: MessageWithStatus): ChatLine {
   return {
     id: msg.id,
@@ -88,12 +108,7 @@ function toChatLine(msg: MessageWithStatus): ChatLine {
     pinnedAt: msg.pinned_at,
     embedsSuppressed: msg.embeds_suppressed,
     gifSlug: msg.gif_slug,
-    attachments: msg.attachments?.map(a => ({
-      id: a.id,
-      fileType: a.file_type,
-      mimeType: a.mime_type,
-      fileSize: a.file_size,
-    })),
+    attachments: msg.attachments?.map(toLineAttachment),
     unreadable: msg.decryptFailed,
   };
 }
@@ -471,6 +486,14 @@ export function ChannelChatScreen({
   }, [locked]);
 
   useEffect(() => {
+    ws?.subscribeChannel(channel.id);
+    return () => {
+      ws?.unsubscribeChannel(channel.id);
+    };
+  }, [ws, channel.id]);
+
+  // Loads again after an unlock: nothing sent or received while locked could be decrypted.
+  useEffect(() => {
     const gen = ++loadGenRef.current;
     setDraft('');
     setReplyTarget(null);
@@ -484,8 +507,7 @@ export function ChannelChatScreen({
     setLoadingOlder(false);
     setHasOlder(false);
     oldestCursorRef.current = undefined;
-    ws?.subscribeChannel(channel.id);
-    if (api && typeof api.listChannelMessagesPage === 'function') {
+    if (!locked && api && typeof api.listChannelMessagesPage === 'function') {
       setLoading(true);
       setError(null);
       hydrateChannelMessages(api, channel.id)
@@ -508,12 +530,24 @@ export function ChannelChatScreen({
     } else {
       setLoading(false);
     }
-    return () => {
-      ws?.unsubscribeChannel(channel.id);
-    };
-  }, [api, ws, channel.id]);
+  }, [api, ws, channel.id, locked]);
 
-  const lines = useMemo(() => messages.map(toChatLine), [messages]);
+  const me = members.find(m => m.userId === myUserId);
+  const myName = me?.displayName || me?.username || '';
+  const author = useMemo(
+    () => ({ userId: myUserId, name: myName }),
+    [myUserId, myName],
+  );
+  const lines = useMemo(
+    () =>
+      messages.map(m => {
+        const line = toChatLine(m);
+        // Sent before the member list arrived.
+        if (!line.sender && line.userId === myUserId) line.sender = myName || 'You';
+        return line;
+      }),
+    [messages, myUserId, myName],
+  );
   const linesById = useMemo(
     () => new Map(lines.map(l => [l.id, l])),
     [lines],
@@ -538,8 +572,8 @@ export function ChannelChatScreen({
   const still = useReduceMotion();
   const attachmentCacheGen = useSecurityStore(s => s.attachmentCacheGen);
   const listState = useMemo(
-    () => ({ seen, autoGifs, still, attachmentCacheGen }),
-    [seen, autoGifs, still, attachmentCacheGen],
+    () => ({ seen, autoGifs, still, attachmentCacheGen, locked }),
+    [seen, autoGifs, still, attachmentCacheGen, locked],
   );
   const openFile = useCallback<OpenFile>(
     async (a, limit) => {
@@ -578,13 +612,6 @@ export function ChannelChatScreen({
       live = false;
     };
   }, [api, hasAnimated]);
-
-  const me = members.find(m => m.userId === myUserId);
-  const myName = me?.displayName || me?.username || 'You';
-  const author = useMemo(
-    () => ({ userId: myUserId, name: myName }),
-    [myUserId, myName],
-  );
 
   const loadPins = useCallback(async (): Promise<ChatLine[]> => {
     if (!api) return [];
@@ -887,7 +914,7 @@ export function ChannelChatScreen({
             isMine={item.userId === myUserId}
             theme={theme}
             mentionContext={mentionContext}
-            visible={seen.has(item.id)}
+            visible={!locked && seen.has(item.id)}
             autoGifs={autoGifs}
             still={still}
             attachmentCacheGen={attachmentCacheGen}
