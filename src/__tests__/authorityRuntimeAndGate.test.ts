@@ -51,6 +51,18 @@ import { ConcordApi } from '../core/ConcordApi';
 import type { VerifiedStatus } from '../authority/status';
 import { e2eeService } from '../e2ee/e2eeService';
 
+// clientVersionCheck.test.ts covers the check that comes before a password.
+beforeEach(() => {
+  jest
+    .spyOn(
+      ConcordApi.prototype as unknown as {
+        requireSupportedVersion(): Promise<void>;
+      },
+      'requireSupportedVersion',
+    )
+    .mockResolvedValue();
+});
+
 const mockedCrypto = jest.mocked(ConcordCrypto);
 
 describe('nativeAuthorityBackend', () => {

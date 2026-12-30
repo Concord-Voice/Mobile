@@ -223,6 +223,14 @@ export function clientVersion(bundleVersion: string): string {
   return parts.slice(0, 3).join('.');
 }
 
+/** True when version `a` ("major.minor.patch") is older than `b`. */
+function olderThan(a: string, b: string): boolean {
+  const left = a.split('.').map(Number);
+  const right = b.split('.').map(Number);
+  const at = left.findIndex((part, i) => part !== right[i]);
+  return at >= 0 && left[at] < right[at];
+}
+
 /** ADR-0050 hardware-backed ES256 session-binding key provider. */
 export type SessionBinder = {
   createKey(): Promise<{ keyId: KeyHandle; jwkThumbprint: string }>;
@@ -1768,6 +1776,7 @@ export class ConcordApi {
   ): Promise<string> {
     if (!confirmed(input))
       throw new Error('Registration requires age and policy confirmation.');
+    await this.requireSupportedVersion();
     const result = await this.call('POST', '/auth/register', {
       email: input.email,
       username: input.username,
@@ -1909,6 +1918,7 @@ export class ConcordApi {
     wrappedPrivateKey: string;
     keyDerivationSalt: string;
   }): Promise<void> {
+    await this.requireSupportedVersion();
     await this.call('POST', '/auth/recovery/reset-account', {
       recovery_token: input.recoveryToken,
       new_password: input.newPassword,
@@ -1927,6 +1937,7 @@ export class ConcordApi {
     wrappedPrivateKey: string;
     keyDerivationSalt: string;
   }): Promise<void> {
+    await this.requireSupportedVersion();
     await this.call('POST', '/auth/recovery/reset-password', {
       recovery_token: input.recoveryToken,
       new_password: input.newPassword,
@@ -1989,7 +2000,29 @@ export class ConcordApi {
     };
   }
 
+  /**
+   * Asks the server for this platform's minimum version before a password is
+   * sent, and refuses when the app is older. The server's own check covers only
+   * signed-in routes. Refuses too when the server gives no usable answer. An
+   * answer without this platform's minimum comes from an older server.
+   */
+  private async requireSupportedVersion(): Promise<void> {
+    const config = await this.request('GET', '/client/config');
+    if (typeof config.minVersion !== 'string')
+      throw new Error('Invalid client config response');
+    const minimum =
+      this.clientNow?.platform === 'ios'
+        ? config.minVersionIos
+        : config.minVersionAndroid;
+    if (minimum === undefined || minimum === '') return;
+    if (typeof minimum !== 'string' || !/^\d+\.\d+\.\d+$/.test(minimum))
+      throw new Error('Invalid client config response');
+    if (this.clientNow && olderThan(this.clientNow.version, minimum))
+      throw new ApiError(403, 'CLIENT_VERSION_TOO_OLD');
+  }
+
   async login(email: string, password: string): Promise<LoginResult> {
+    await this.requireSupportedVersion();
     const bindingKeyId = await this.ensureBindingKey();
     const extra = await this.buildAuthDPoPHeader('/auth/login', bindingKeyId);
     let result: Record<string, unknown>;
