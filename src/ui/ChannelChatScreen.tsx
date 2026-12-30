@@ -34,6 +34,7 @@ import {
   openChannelAttachment,
   sendOwnChannelMessage,
 } from '../services/channelService';
+import { e2eeService } from '../e2ee/e2eeService';
 import type { ChatLine } from '../state/conversation';
 import { describeError, useSession } from '../state/session';
 import { useChatStore } from '../stores/chatStore';
@@ -462,6 +463,8 @@ export function ChannelChatScreen({
 
   const oldestCursorRef = useRef<string | undefined>(undefined);
   const loadGenRef = useRef(0);
+  const historyGenRef = useRef(0);
+  const historyErrorRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -492,9 +495,9 @@ export function ChannelChatScreen({
     };
   }, [ws, channel.id]);
 
-  // Loads again after an unlock: nothing sent or received while locked could be decrypted.
+  // Not on a lock: a send that fails meanwhile still gives its draft back.
   useEffect(() => {
-    const gen = ++loadGenRef.current;
+    loadGenRef.current += 1;
     setDraft('');
     setReplyTarget(null);
     setEditTarget(null);
@@ -504,26 +507,38 @@ export function ChannelChatScreen({
     setEmojiTarget(null);
     setGifOpen(false);
     setSending(false);
+    setError(null);
+  }, [api, ws, channel.id]);
+
+  // Loads again after an unlock: nothing received while locked could be decrypted.
+  useEffect(() => {
+    const gen = ++historyGenRef.current;
+    const showError = (message: string | null) => {
+      const last = historyErrorRef.current;
+      historyErrorRef.current = message;
+      // Clears only a history error: one from a send stays until the user acts.
+      setError(shown => message ?? (shown === last ? null : shown));
+    };
     setLoadingOlder(false);
     setHasOlder(false);
     oldestCursorRef.current = undefined;
     if (!locked && api && typeof api.listChannelMessagesPage === 'function') {
       setLoading(true);
-      setError(null);
+      showError(null);
       hydrateChannelMessages(api, channel.id)
         .then(res => {
-          if (mountedRef.current && loadGenRef.current === gen) {
+          if (mountedRef.current && historyGenRef.current === gen) {
             setHasOlder(res.hasOlder);
             oldestCursorRef.current = res.oldestRawId;
           }
         })
         .catch(err => {
-          if (mountedRef.current && loadGenRef.current === gen) {
-            setError(describeError(err));
+          if (mountedRef.current && historyGenRef.current === gen) {
+            showError(describeError(err));
           }
         })
         .finally(() => {
-          if (mountedRef.current && loadGenRef.current === gen) {
+          if (mountedRef.current && historyGenRef.current === gen) {
             setLoading(false);
           }
         });
@@ -578,13 +593,15 @@ export function ChannelChatScreen({
   const openFile = useCallback<OpenFile>(
     async (a, limit) => {
       if (!api) throw new Error('Not signed in');
+      const epoch = e2eeService.captureTeardownEpoch();
       return openCached(
         api,
         channel.id,
         {
-          // Opens still queued when the screen closes never download.
+          // Opens still queued when the screen closes or the app locks never download.
           openAttachment: async (file, maxBytes) => {
-            if (!mountedRef.current) throw new Error('Channel closed');
+            if (!mountedRef.current || e2eeService.wasTornDownSince(epoch))
+              throw new Error('Channel closed');
             return openChannelAttachment(api, channel.id, file, maxBytes);
           },
         },
@@ -678,22 +695,22 @@ export function ChannelChatScreen({
     ) {
       return;
     }
-    const gen = loadGenRef.current;
+    const gen = historyGenRef.current;
     setLoadingOlder(true);
     hydrateChannelMessages(api, channel.id, { before: oldestCursorRef.current })
       .then(res => {
-        if (mountedRef.current && loadGenRef.current === gen) {
+        if (mountedRef.current && historyGenRef.current === gen) {
           setHasOlder(res.hasOlder);
           oldestCursorRef.current = res.oldestRawId ?? oldestCursorRef.current;
         }
       })
       .catch(err => {
-        if (mountedRef.current && loadGenRef.current === gen) {
+        if (mountedRef.current && historyGenRef.current === gen) {
           setError(describeError(err));
         }
       })
       .finally(() => {
-        if (mountedRef.current && loadGenRef.current === gen) {
+        if (mountedRef.current && historyGenRef.current === gen) {
           setLoadingOlder(false);
         }
       });

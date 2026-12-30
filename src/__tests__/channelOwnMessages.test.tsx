@@ -17,7 +17,7 @@ import { e2eeService } from '../e2ee/e2eeService';
 import { classifyAttachmentFileType } from '../services/attachmentUploadService';
 import { hydrateChannelMessages } from '../services/channelService';
 import { attachRealtimeBridge } from '../services/realtimeBridge';
-import { useSession } from '../state/session';
+import { describeError, useSession } from '../state/session';
 import { useChatStore } from '../stores/chatStore';
 import { useMemberStore } from '../stores/memberStore';
 import { usePermissionStore } from '../stores/permissionStore';
@@ -364,14 +364,57 @@ describe('messages the user sends in a server channel', () => {
     const api = fakeApi([loadedRow()]);
     const store = useChatStore.getState();
     store.setMessages(CH, [row('seen before')]);
+    const older = hydrateChannelMessages(
+      fakeApi([{ ...loadedRow(), id: 'much older' }]),
+      CH,
+      { before: 'seen before' },
+    );
     const load = hydrateChannelMessages(api, CH);
-    store.prependMessages(CH, [row('much older')]);
     store.addMessage(CH, row('just in'));
-    await load;
+    await Promise.all([older, load]);
     expect(
       useChatStore.getState().messagesByScope.get(CH)?.map(m => m.content),
     ).toEqual(['Older hello', 'just in']);
   });
+
+  it('keeps the later of two overlapping loads', async () => {
+    const page = (...ids: string[]) =>
+      fakeApi(ids.map(id => ({ ...loadedRow(), id })));
+    const first = hydrateChannelMessages(page('m1', 'm2'), CH);
+    const second = hydrateChannelMessages(page('m2', 'm3'), CH);
+    await Promise.all([first, second]);
+    expect(
+      useChatStore.getState().messagesByScope.get(CH)?.map(m => m.id),
+    ).toEqual(['m2', 'm3']);
+  });
+
+  it.each(['fails', 'is stored'])(
+    'tells the user what became of a send that %s across a lock',
+    async outcome => {
+      const { ws, sendMessage } = fakeWs();
+      let settle!: () => void;
+      sendMessage.mockImplementation(
+        () =>
+          new Promise((resolve, reject) => {
+            settle = () =>
+              outcome === 'fails' ? reject(new Error('no ack')) : resolve(MSG);
+          }),
+      );
+      const t = await openChannel(fakeApi(), ws);
+      await sendText(t, 'Hold on');
+      await act(() => {
+        e2eeService.clearKeys();
+        useSecurityStore.getState().setLocked(true);
+      });
+      if (outcome === 'fails') await act(() => settle());
+      await act(() => useSecurityStore.getState().setLocked(false));
+      if (outcome !== 'fails') await act(() => settle());
+      const input = t.root.findByProps({ accessibilityLabel: 'Channel message' });
+      expect(input.props.value).toBe(outcome === 'fails' ? 'Hold on' : '');
+      expect(count(t, describeError(new Error('no ack')))).toBe(outcome === 'fails' ? 1 : 0);
+      expect(count(t, 'Hold on')).toBe(outcome === 'fails' ? 0 : 1);
+    },
+  );
 
   it('loads the channel again after an unlock, and not while locked', async () => {
     const api = fakeApi([loadedRow()]);
@@ -407,7 +450,10 @@ describe('messages the user sends in a server channel', () => {
   it('adds nothing when the user signs out before the ack', async () => {
     const { ws } = fakeWs();
     const t = await openChannel(fakeApi(), ws);
-    jest.spyOn(e2eeService, 'wasTornDownSince').mockReturnValue(true);
+    jest.mocked(ws.sendMessage).mockImplementation(async () => {
+      useSession.setState({ api: fakeApi() });
+      return MSG;
+    });
     await sendText(t, 'Secret');
     expect(useChatStore.getState().messagesByScope.get(CH)).toEqual([]);
   });
@@ -505,6 +551,41 @@ describe('attachments in a server channel', () => {
     expect(downloadAttachment).toHaveBeenCalledTimes(2);
     expect(shown()).toBe(true);
   });
+
+  it.each(['queued', 'downloading'])(
+    'opens no file that was still %s when the app locked',
+    async stage => {
+      jest.spyOn(e2eeService, 'getChannelKey').mockResolvedValue('key' as never);
+      let finish!: () => void;
+      jest.mocked(downloadAttachment).mockImplementation(
+        () =>
+          new Promise(resolve => {
+            finish = () =>
+              resolve({ id: 'dl', keyVersion: null, mimeType: null } as never);
+          }),
+      );
+      const photo = { ...PDF, fileType: 'photo', mimeType: 'image/png' };
+      const files = [photo, { ...photo, id: MSG }];
+      const t = await openChannel(
+        fakeApi([loadedRow(stage === 'queued' ? files : [photo])]),
+        fakeWs().ws,
+      );
+      await act(() =>
+        t.root
+          .findByType(FlatList)
+          .props.onViewableItemsChanged({ viewableItems: [{ key: OLD }] }),
+      );
+      expect(downloadAttachment).toHaveBeenCalledTimes(1);
+      await act(() => {
+        e2eeService.clearKeys();
+        useSecurityStore.getState().setLocked(true);
+      });
+      await act(() => finish());
+      await act();
+      expect(downloadAttachment).toHaveBeenCalledTimes(1);
+      expect(decryptAttachment).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ['the user turned GIF loading off', async () => false],

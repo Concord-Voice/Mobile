@@ -12,6 +12,7 @@ import {
 import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import { e2eeService } from '../e2ee/e2eeService';
 import { extension, keyVersion as parseKeyVersion } from '../state/conversation';
+import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
 import { useChatStore } from '../stores/chatStore';
 import { useMemberStore } from '../stores/memberStore';
@@ -93,6 +94,7 @@ export async function openChannelAttachment(
   attachment: Attachment,
   maxBytes: number,
 ): Promise<{ uri: string; size: number }> {
+  const epoch = e2eeService.captureTeardownEpoch();
   const { url, headers } = await api.attachmentRequest(attachment.id);
   const file = await downloadAttachment(url, headers, maxBytes);
   const version = parseKeyVersion(file.keyVersion);
@@ -100,6 +102,8 @@ export async function openChannelAttachment(
     version === null
       ? await e2eeService.getChannelKey(channelId)
       : await e2eeService.getChannelKeyByVersion(channelId, version);
+  // Locked meanwhile: the screen no longer tracks this file, so nothing would delete it.
+  if (e2eeService.wasTornDownSince(epoch)) throw new Error('App locked');
   return decryptAttachment(
     file.id,
     key,
@@ -150,12 +154,17 @@ async function decryptChannelRow(
   }
 }
 
+/** Counts each channel's newest-page loads, so a slower earlier load cannot write over a later one. */
+const newestLoads = new Map<string, number>();
+
 export async function hydrateChannelMessages(
   api: ConcordApi,
   channelId: string,
   options?: { before?: string; limit?: number },
 ): Promise<{ hasOlder: boolean; oldestRawId?: string }> {
   const epoch = e2eeService.captureTeardownEpoch();
+  const newest = (newestLoads.get(channelId) ?? 0) + (options?.before ? 0 : 1);
+  newestLoads.set(channelId, newest);
   const shown = () => useChatStore.getState().messagesByScope.get(channelId) ?? [];
   const known = new Set(shown().map(m => m.id));
   const page = await api.listChannelMessagesPage(channelId, {
@@ -165,19 +174,18 @@ export async function hydrateChannelMessages(
   const decrypted = await Promise.all(
     page.messages.map(m => decryptChannelRow(channelId, m)),
   );
-  if (e2eeService.wasTornDownSince(epoch)) {
+  if (
+    e2eeService.wasTornDownSince(epoch) ||
+    newestLoads.get(channelId) !== newest
+  ) {
     return { hasOlder: false, oldestRawId: undefined };
   }
   if (options?.before) {
     useChatStore.getState().prependMessages(channelId, decrypted);
   } else {
-    // Rows added below the last one known before the load arrived during it, so they are newer
-    // than this page. Rows above it came from an older page and are dropped.
-    const all = shown();
-    const last = all.map(m => known.has(m.id)).lastIndexOf(true);
-    useChatStore
-      .getState()
-      .setMessages(channelId, [...decrypted, ...all.slice(last + 1)]);
+    // Messages sent or received during the load are newer than this page.
+    const arrived = shown().filter(m => !known.has(m.id));
+    useChatStore.getState().setMessages(channelId, [...decrypted, ...arrived]);
   }
   const hasOlder =
     page.rawCount >= (options?.limit ?? CHANNEL_HISTORY_PAGE_SIZE) &&
@@ -227,14 +235,15 @@ export async function sendOwnChannelMessage(
   options?: { replyToId?: string; gifSlug?: string; attachment?: Attachment },
 ): Promise<void> {
   const { attachment, replyToId, gifSlug } = options ?? {};
-  const epoch = e2eeService.captureTeardownEpoch();
+  const { api } = useSession.getState();
   const id = await sendChannelTextMessage(ws, channelId, text, {
     replyToId,
     gifSlug,
     attachmentIds: attachment ? [attachment.id] : undefined,
   });
-  // Signed out while waiting: leave no plaintext behind.
-  if (e2eeService.wasTornDownSince(epoch)) return;
+  // Signed out while waiting: leave no plaintext behind. A lock keeps the channel's messages,
+  // and the reload after it may have come before the server stored this one.
+  if (useSession.getState().api !== api) return;
   const now = new Date().toISOString();
   useChatStore.getState().addMessage(channelId, {
     id,
