@@ -35,7 +35,7 @@ encrypted direct messages.
 
 ### Added
 
-- **Messages:** Added encrypted attachment uploads in DMs and server text channels (native `PHPickerViewController`/`UIDocumentPickerViewController` on iOS and `ACTION_OPEN_DOCUMENT` on Android inside `ConcordCryptoModule`, streaming chunked v3 encryption via `attachmentUploadService.ts`, progress bar with cancel; inline attachment rendering remains DM-only), sensitive native clipboard copy (`EXTRA_IS_SENSITIVE` on Android 13+, `localOnly` + 60s expiry on iOS) in `MessageActionSheet`, and native tap-to-open/share fallback for `.webm` videos on iOS.
+- **Messages:** Added encrypted attachment uploads in DMs and server text channels (native `PHPickerViewController`/`UIDocumentPickerViewController` on iOS and `ACTION_OPEN_DOCUMENT` on Android inside `ConcordCryptoModule`, streaming chunked v3 encryption via `attachmentUploadService.ts`, progress bar with cancel), sensitive native clipboard copy (`EXTRA_IS_SENSITIVE` on Android 13+, `localOnly` + 60s expiry on iOS) in `MessageActionSheet`, and native tap-to-open/share fallback for `.webm` videos on iOS.
 - **Servers:** Added end-to-end encrypted server text channel chat (`ChannelChatScreen.tsx`, `channelService.ts`) with live WebSocket updates, cursor pagination, `SEND_MESSAGES` RBAC read-only gating, invite-code/URL joining (`ServersTab.tsx`), on-demand channel/member/permission hydration with highest role badges and presence sorting (`ServerDrawer.tsx`), and strictly in-memory global search (`GlobalSearchModal.tsx`, `localSearch.ts`).
 - **Messages:** Added message replies (with quote previews and reply bar), long-press message action sheet (Reply, React, Pin/Unpin, Edit, Delete with step-up refusal mapping, and Block user), pinned messages modal, DM typing indicators, a curated Unicode emoji picker, and proxied KLIPY GIF trending/search picker (`gifEnvelope.ts`).
 - **Messages:** Added safe pure-RN Markdown, `@mention`, and HTTPS-only link rendering, grouped message layout with theme tokens and `(edited)` indicators, cursor-based older-page DM pagination (preserving read-receipt suppression), in-memory per-conversation drafts, RBAC-gated `ServerDrawer` channel selection with inline unavailable reasons, and live `Alerts` tab states (pending friend requests with Accept/Decline, error retry, and empty state only after successful empty loads).
@@ -63,6 +63,8 @@ encrypted direct messages.
 
 ### Fixed
 
+- **Servers:** Text, GIFs and attachments you send in a server channel now appear right away instead of only after you reopen the channel. Attachments in server channels now show inline, as they do in DMs.
+- **Messages:** Photos and animated images sent from the app are now labeled as such, so they show inline for everyone instead of as a plain file card.
 - **Sign-in:** Replaced the placeholder CSS emblem with the real Concord Voice wordmark and crescent-sparkle PNGs rasterized from `assets/brand/*.svg`, and mirrored Desktop's **Choose how you connect** start screen (`Sign In to Existing Account`, `Create New Account`, `Connect to Self-Hosted Server`) so CVNet flows omit the server field and self-hosted IP/domain entry lives on its own screen.
 - **Registration** now checks the server’s password requirements and sends your age, Terms of Service and Privacy Policy choices separately.
 - **Messages:** A rejected direct message now reports when the server has reached its message storage limit and keeps your draft.

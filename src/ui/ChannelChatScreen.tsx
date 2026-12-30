@@ -3,7 +3,14 @@
  * subscription, cursor pagination, RBAC SEND_MESSAGES gating, and reusable
  * PR 2 messaging sheets (all auto-closing on App Lock).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import {
   Alert,
   FlatList,
@@ -13,17 +20,19 @@ import {
   Text,
   TextInput,
   View,
+  type ListViewToken,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { copyToClipboard } from '../ConcordCrypto';
-import type { ConcordApi } from '../core/ConcordApi';
+import type { Attachment, ConcordApi } from '../core/ConcordApi';
 import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import {
   deleteChannelTextMessage,
   editChannelTextMessage,
   hydrateChannelMessages,
   loadChannelPins,
-  sendChannelTextMessage,
+  openChannelAttachment,
+  sendOwnChannelMessage,
 } from '../services/channelService';
 import type { ChatLine } from '../state/conversation';
 import { describeError, useSession } from '../state/session';
@@ -36,6 +45,12 @@ import type { ServerWithRole } from '../types/server';
 import { describeDeleteRefusal } from '../utils/deleteRefusal';
 import type { MentionResolveContext } from '../utils/mentions';
 import { SEND_MESSAGES } from '../utils/permissions';
+import {
+  AttachmentView,
+  openCached,
+  type OpenFile,
+  useReduceMotion,
+} from './Chat';
 import { Avatar } from './components/Avatar';
 import { EmojiPickerSheet } from './components/EmojiPickerSheet';
 import { EmptyState } from './components/EmptyState';
@@ -73,6 +88,12 @@ function toChatLine(msg: MessageWithStatus): ChatLine {
     pinnedAt: msg.pinned_at,
     embedsSuppressed: msg.embeds_suppressed,
     gifSlug: msg.gif_slug,
+    attachments: msg.attachments?.map(a => ({
+      id: a.id,
+      fileType: a.file_type,
+      mimeType: a.mime_type,
+      fileSize: a.file_size,
+    })),
     unreadable: msg.decryptFailed,
   };
 }
@@ -156,6 +177,11 @@ function ChannelMessageBubble({
   isMine,
   theme,
   mentionContext,
+  visible,
+  autoGifs,
+  still,
+  attachmentCacheGen,
+  openFile,
   onLongPress,
 }: Readonly<{
   item: ChatLine;
@@ -163,6 +189,11 @@ function ChannelMessageBubble({
   isMine: boolean;
   theme: ReturnType<typeof useTheme>;
   mentionContext: MentionResolveContext;
+  visible: boolean;
+  autoGifs: boolean | null;
+  still: boolean;
+  attachmentCacheGen: number;
+  openFile: OpenFile;
   onLongPress: (line: ChatLine) => void;
 }>) {
   return (
@@ -217,6 +248,16 @@ function ChannelMessageBubble({
           </Text>
         ) : null}
       </Pressable>
+      {item.attachments?.map(a => (
+        <AttachmentView
+          key={`${a.id}:${attachmentCacheGen}`}
+          attachment={a}
+          openFile={openFile}
+          visible={visible}
+          auto={autoGifs}
+          still={still}
+        />
+      ))}
     </View>
   );
 }
@@ -483,6 +524,68 @@ export function ChannelChatScreen({
     [members],
   );
 
+  // null until the privacy setting arrives; a failed read counts as off, as in DMs.
+  const [autoGifs, setAutoGifs] = useState<boolean | null>(null);
+  // Messages that have been on screen; their attachments may load.
+  const [seen, markSeen] = useReducer(
+    (prev: ReadonlySet<string>, ids: string[]) =>
+      ids.every(id => prev.has(id)) ? prev : new Set([...prev, ...ids]),
+    new Set<string>(),
+  );
+  const onViewable = useRef((info: { viewableItems: ListViewToken[] }) =>
+    markSeen(info.viewableItems.map(v => v.key)),
+  ).current;
+  const still = useReduceMotion();
+  const attachmentCacheGen = useSecurityStore(s => s.attachmentCacheGen);
+  const listState = useMemo(
+    () => ({ seen, autoGifs, still, attachmentCacheGen }),
+    [seen, autoGifs, still, attachmentCacheGen],
+  );
+  const openFile = useCallback<OpenFile>(
+    async (a, limit) => {
+      if (!api) throw new Error('Not signed in');
+      return openCached(
+        api,
+        channel.id,
+        {
+          // Opens still queued when the screen closes never download.
+          openAttachment: async (file, maxBytes) => {
+            if (!mountedRef.current) throw new Error('Channel closed');
+            return openChannelAttachment(api, channel.id, file, maxBytes);
+          },
+        },
+        a,
+        limit,
+      );
+    },
+    [api, channel.id],
+  );
+  const hasAnimated = lines.some(l =>
+    l.attachments?.some(a => a.fileType === 'animated'),
+  );
+  useEffect(() => {
+    if (!api || !hasAnimated) return;
+    let live = true;
+    api.loadGifsAutomatically().then(
+      on => {
+        if (live) setAutoGifs(on);
+      },
+      () => {
+        if (live) setAutoGifs(false);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, hasAnimated]);
+
+  const me = members.find(m => m.userId === myUserId);
+  const myName = me?.displayName || me?.username || 'You';
+  const author = useMemo(
+    () => ({ userId: myUserId, name: myName }),
+    [myUserId, myName],
+  );
+
   const loadPins = useCallback(async (): Promise<ChatLine[]> => {
     if (!api) return [];
     const rows = await loadChannelPins(api, channel.id);
@@ -588,7 +691,7 @@ export function ChannelChatScreen({
         }
         await editChannelTextMessage(api, channel.id, activeEdit.id, text);
       } else if (ws) {
-        await sendChannelTextMessage(ws, channel.id, text, {
+        await sendOwnChannelMessage(ws, channel.id, author, text, {
           replyToId: activeReply?.id,
         });
       } else {
@@ -613,7 +716,7 @@ export function ChannelChatScreen({
     const gen = loadGenRef.current;
     setSending(true);
     setError(null);
-    sendChannelTextMessage(ws, channel.id, '', {
+    sendOwnChannelMessage(ws, channel.id, author, '', {
       gifSlug: slug,
       replyToId: replyTarget?.id,
     })
@@ -701,20 +804,19 @@ export function ChannelChatScreen({
     [channel.id],
   );
   const handleAttachmentUploaded = useCallback(
-    async (fileId: string) => {
+    async (attachment: Attachment) => {
       if (!canSend || !ws) {
         throw new Error('Not connected to server.');
       }
-      const replyId = replyTarget?.id;
-      await sendChannelTextMessage(ws, channel.id, '', {
-        attachmentIds: [fileId],
-        ...(replyId ? { replyToId: replyId } : {}),
+      await sendOwnChannelMessage(ws, channel.id, author, '', {
+        attachment,
+        replyToId: replyTarget?.id,
       });
       if (mountedRef.current) {
         setReplyTarget(null);
       }
     },
-    [canSend, ws, channel.id, replyTarget],
+    [canSend, ws, channel.id, author, replyTarget],
   );
   const attachmentUpload = useAttachmentUpload({
     api,
@@ -770,6 +872,8 @@ export function ChannelChatScreen({
         inverted
         data={reversedLines}
         keyExtractor={item => item.id}
+        extraData={listState}
+        onViewableItemsChanged={onViewable}
         contentContainerStyle={styles.list}
         onEndReached={handleLoadOlder}
         onEndReachedThreshold={0.2}
@@ -783,6 +887,11 @@ export function ChannelChatScreen({
             isMine={item.userId === myUserId}
             theme={theme}
             mentionContext={mentionContext}
+            visible={seen.has(item.id)}
+            autoGifs={autoGifs}
+            still={still}
+            attachmentCacheGen={attachmentCacheGen}
+            openFile={openFile}
             onLongPress={setActionTarget}
           />
         )}

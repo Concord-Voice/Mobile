@@ -2,13 +2,20 @@
  * Server channel hydration, E2EE send/edit/delete orchestration, and drawer
  * data loading for server text channels.
  */
-import { ApiError, type ConcordApi, type DmEncrypted } from '../core/ConcordApi';
+import { decryptAttachment, downloadAttachment } from '../ConcordCrypto';
+import {
+  ApiError,
+  type Attachment,
+  type ConcordApi,
+  type DmEncrypted,
+} from '../core/ConcordApi';
 import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import { e2eeService } from '../e2ee/e2eeService';
+import { extension, keyVersion as parseKeyVersion } from '../state/conversation';
 import { useChannelStore } from '../stores/channelStore';
 import { useChatStore } from '../stores/chatStore';
 import { useMemberStore } from '../stores/memberStore';
-import type { MessageWithStatus } from '../types/chat';
+import type { AttachmentSummary, MessageWithStatus } from '../types/chat';
 import type { DeleteRefusalView } from '../utils/deleteRefusal';
 import { unwrapGifEnvelope, wrapGifEnvelope } from '../utils/gifEnvelope';
 
@@ -56,6 +63,50 @@ export async function hydrateServerDrawerData(
   await Promise.allSettled(tasks);
 }
 
+const FILE_TYPES: ReadonlySet<string> = new Set<AttachmentSummary['file_type']>([
+  'photo',
+  'animated',
+  'video',
+  'audio',
+  'file',
+]);
+
+/** The store's form of an attachment. A kind this app does not know is a plain file. */
+function toSummary(a: Attachment): AttachmentSummary {
+  return {
+    id: a.id,
+    file_type: FILE_TYPES.has(a.fileType)
+      ? (a.fileType as AttachmentSummary['file_type'])
+      : 'file',
+    mime_type: a.mimeType,
+    file_size: a.fileSize,
+  };
+}
+
+/**
+ * Downloads and decrypts a channel attachment natively (at most `maxBytes` of ciphertext),
+ * under the key version the server names for the file, else the channel's current key.
+ */
+export async function openChannelAttachment(
+  api: ConcordApi,
+  channelId: string,
+  attachment: Attachment,
+  maxBytes: number,
+): Promise<{ uri: string; size: number }> {
+  const { url, headers } = await api.attachmentRequest(attachment.id);
+  const file = await downloadAttachment(url, headers, maxBytes);
+  const version = parseKeyVersion(file.keyVersion);
+  const key =
+    version === null
+      ? await e2eeService.getChannelKey(channelId)
+      : await e2eeService.getChannelKeyByVersion(channelId, version);
+  return decryptAttachment(
+    file.id,
+    key,
+    extension(attachment.mimeType || file.mimeType || ''),
+  );
+}
+
 async function decryptChannelRow(
   channelId: string,
   row: DmEncrypted,
@@ -73,6 +124,9 @@ async function decryptChannelRow(
     ...(row.replyToId ? { reply_to_id: row.replyToId } : {}),
     ...(row.pinnedAt ? { pinned_at: row.pinnedAt } : {}),
     ...(row.embedsSuppressed ? { embeds_suppressed: true } : {}),
+    ...(row.attachments?.length
+      ? { attachments: row.attachments.map(toSummary) }
+      : {}),
   };
   try {
     const plaintext = await e2eeService.decryptForChannelWithVersion(
@@ -151,6 +205,41 @@ export async function sendChannelTextMessage(
     randomNonce(),
     Object.keys(extras).length > 0 ? extras : undefined,
   );
+}
+
+/**
+ * Sends a channel message and, once the server has stored it, adds it to the open chat: the
+ * server leaves the sender out of the broadcast, so no event brings it back.
+ */
+export async function sendOwnChannelMessage(
+  ws: MobileWebSocketClient,
+  channelId: string,
+  author: { userId: string; name: string },
+  text: string,
+  options?: { replyToId?: string; gifSlug?: string; attachment?: Attachment },
+): Promise<void> {
+  const { attachment, replyToId, gifSlug } = options ?? {};
+  const epoch = e2eeService.captureTeardownEpoch();
+  const id = await sendChannelTextMessage(ws, channelId, text, {
+    replyToId,
+    gifSlug,
+    attachmentIds: attachment ? [attachment.id] : undefined,
+  });
+  // Signed out while waiting: leave no plaintext behind.
+  if (e2eeService.wasTornDownSince(epoch)) return;
+  const now = new Date().toISOString();
+  useChatStore.getState().addMessage(channelId, {
+    id,
+    channel_id: channelId,
+    user_id: author.userId,
+    username: author.name,
+    content: text,
+    created_at: now,
+    updated_at: now,
+    ...(replyToId ? { reply_to_id: replyToId } : {}),
+    ...(gifSlug ? { gif_slug: gifSlug } : {}),
+    ...(attachment ? { attachments: [toSummary(attachment)] } : {}),
+  });
 }
 
 export async function editChannelTextMessage(

@@ -485,7 +485,7 @@ const EXPANDED_CHARS = 64 * 1024;
 /** A narrow guess at characters per line, so a line that wraps counts as several. */
 const LINE_CHARS = 25;
 
-type OpenFile = (a: Attachment, limit: number) => Promise<string>;
+export type OpenFile = (a: Attachment, limit: number) => Promise<string>;
 
 const TRY_AGAIN = "Couldn't open. Tap to try again";
 const HOLD_HINT = 'Hold to share or save';
@@ -591,7 +591,7 @@ function openError(error: unknown): string {
  * a card that downloads only when tapped, then opens in the iOS previewer. A long press on any
  * of them is the only way to share or save it.
  */
-function AttachmentView({
+export function AttachmentView({
   attachment,
   openFile,
   visible,
@@ -1042,7 +1042,7 @@ function holdFile(uri: string): () => void {
   };
 }
 
-function openCached(
+export function openCached(
   api: ConcordApi,
   chat: string,
   conversation: Pick<Conversation, 'openAttachment'>,
@@ -1098,7 +1098,7 @@ function openCached(
 }
 
 /** The phone's reduce-motion setting, live. */
-function useReduceMotion(): boolean {
+export function useReduceMotion(): boolean {
   const [still, setStill] = useState(false);
   useEffect(() => {
     let live = true;
@@ -1746,11 +1746,11 @@ export function Chat({
     [dm.id],
   );
   const handleAttachmentUploaded = useCallback(
-    async (fileId: string) => {
+    async ({ id }: Attachment) => {
       if (!conversation) throw new Error('Not connected');
       const replyId = replyTarget?.id;
       await conversation.send('', {
-        attachmentIds: [fileId],
+        attachmentIds: [id],
         ...(replyId ? { replyToId: replyId } : {}),
       });
       setReplyTarget(null);

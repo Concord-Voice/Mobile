@@ -1,0 +1,443 @@
+/**
+ * The server leaves the sender out of a channel `message` broadcast, so the app itself must
+ * show what the user just sent. Also covers attachments on received and loaded messages.
+ */
+import { AccessibilityInfo, Alert, FlatList, NativeModules } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import ReactTestRenderer from 'react-test-renderer';
+import { decryptAttachment, downloadAttachment } from '../ConcordCrypto';
+import type { ConcordApi } from '../core/ConcordApi';
+import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
+import { uploadAttachmentChunked } from '../e2ee/attachmentUploadSession';
+import { e2eeService } from '../e2ee/e2eeService';
+import { classifyAttachmentFileType } from '../services/attachmentUploadService';
+import { hydrateChannelMessages } from '../services/channelService';
+import { attachRealtimeBridge } from '../services/realtimeBridge';
+import { useSession } from '../state/session';
+import { useChatStore } from '../stores/chatStore';
+import { useMemberStore } from '../stores/memberStore';
+import { usePermissionStore } from '../stores/permissionStore';
+import { useSecurityStore } from '../stores/securityStore';
+import type { Channel } from '../types/chat';
+import type { ServerWithRole } from '../types/server';
+import { ChannelChatScreen } from '../ui/ChannelChatScreen';
+import { GifPickerSheet } from '../ui/components/GifPickerSheet';
+import {
+  READ_MESSAGE_HISTORY,
+  SEND_MESSAGES,
+  VIEW_TEXT_CHANNELS,
+} from '../utils/permissions';
+
+jest.mock('../e2ee/attachmentUploadSession', () => ({
+  ...jest.requireActual('../e2ee/attachmentUploadSession'),
+  uploadAttachmentChunked: jest.fn(),
+}));
+jest.mock('../ConcordCrypto', () => ({
+  ...jest.requireActual('../ConcordCrypto'),
+  downloadAttachment: jest.fn(),
+  decryptAttachment: jest.fn(),
+}));
+
+if (!NativeModules.ConcordCryptoModule) {
+  NativeModules.ConcordCryptoModule = {};
+}
+const nativeMock = NativeModules.ConcordCryptoModule as {
+  pickAttachment: jest.Mock;
+};
+
+const SRV = '11111111-1111-4111-8111-111111111111';
+const CH = '22222222-2222-4222-8222-222222222222';
+const ME = '33333333-3333-4333-8333-333333333333';
+const PEER = '44444444-4444-4444-8444-444444444444';
+const MSG = '55555555-5555-4555-8555-555555555555';
+const FILE = '66666666-6666-4666-8666-666666666666';
+const OLD = '77777777-7777-4777-8777-777777777777';
+const NOW = '2026-01-01T00:00:00Z';
+
+const SERVER: ServerWithRole = {
+  id: SRV,
+  name: 'HQ',
+  owner_id: ME,
+  role: 'member',
+  member_count: 2,
+  online_count: 1,
+  allow_embedded_content: true,
+  created_at: NOW,
+  updated_at: NOW,
+};
+const CHANNEL: Channel = {
+  id: CH,
+  server_id: SRV,
+  name: 'general',
+  type: 'text',
+  position: 0,
+  created_at: NOW,
+  updated_at: NOW,
+};
+
+const PDF = {
+  id: FILE,
+  fileType: 'file',
+  mimeType: 'application/pdf',
+  fileSize: 2048,
+};
+const loadedRow = (attachments: unknown[] = []) => ({
+  id: OLD,
+  userId: PEER,
+  sender: 'Bob',
+  content: 'cipher',
+  keyVersion: 1,
+  createdAt: NOW,
+  attachments,
+});
+
+function fakeApi(rows: unknown[] = []): ConcordApi {
+  return {
+    listChannelMessagesPage: jest.fn(async () => ({
+      messages: rows,
+      rawCount: rows.length,
+      oldestRawId: OLD,
+    })),
+    loadGifsAutomatically: jest.fn(async () => true),
+    attachmentRequest: jest.fn(async () => ({
+      url: 'https://concord.example/file',
+      headers: {},
+    })),
+    trendingGifs: jest.fn(async () => []),
+  } as unknown as ConcordApi;
+}
+
+type Handler = (event: unknown) => void;
+function fakeWs() {
+  const handlers = new Map<string, Handler>();
+  const ws = {
+    on: jest.fn((name: string, cb: Handler) => {
+      handlers.set(name, cb);
+      return () => handlers.delete(name);
+    }),
+    onConnectionState: jest.fn(() => () => {}),
+    subscribeChannel: jest.fn(),
+    unsubscribeChannel: jest.fn(),
+    // Like the server: an ack for the sender and no `message` broadcast back.
+    sendMessage: jest.fn(async () => MSG),
+  };
+  return {
+    ws: ws as unknown as MobileWebSocketClient,
+    sendMessage: ws.sendMessage,
+    emit: (name: string, event: unknown) => handlers.get(name)?.(event),
+  };
+}
+
+const initialSession = useSession.getState();
+let tree: ReactTestRenderer.ReactTestRenderer | null = null;
+
+async function act(run: () => void = () => {}): Promise<void> {
+  await ReactTestRenderer.act(async () => {
+    run();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  });
+}
+
+async function openChannel(api: ConcordApi, ws: MobileWebSocketClient) {
+  await act(() => {
+    tree = ReactTestRenderer.create(
+      <SafeAreaProvider
+        initialMetrics={{
+          frame: { x: 0, y: 0, width: 390, height: 844 },
+          insets: { top: 0, left: 0, right: 0, bottom: 0 },
+        }}
+      >
+        <ChannelChatScreen
+          server={SERVER}
+          channel={CHANNEL}
+          api={api}
+          ws={ws}
+          onBack={() => {}}
+        />
+      </SafeAreaProvider>,
+    );
+  });
+  await act();
+  return tree!;
+}
+
+function textOf(node: ReactTestRenderer.ReactTestInstance | string): string {
+  return typeof node === 'string' ? node : node.children.map(textOf).join('');
+}
+const count = (t: ReactTestRenderer.ReactTestRenderer, needle: string) =>
+  textOf(t.root).split(needle).length - 1;
+const pressable = (t: ReactTestRenderer.ReactTestRenderer, label: string) =>
+  t.root.findAll(
+    n => n.props.accessibilityLabel === label && n.props.onPress,
+  )[0];
+
+async function sendText(t: ReactTestRenderer.ReactTestRenderer, text: string) {
+  const input = t.root.findByProps({ accessibilityLabel: 'Channel message' });
+  await act(() => input.props.onChangeText(text));
+  await act(() => pressable(t, 'Send message').props.onPress());
+}
+
+/** Picks a file through the composer's paperclip, as a user does. */
+async function sendFile(
+  t: ReactTestRenderer.ReactTestRenderer,
+  picked: { name: string; mimeType: string },
+  fileType: string,
+) {
+  nativeMock.pickAttachment = jest.fn(async () => ({
+    uri: `file:///tmp/${picked.name}`,
+    size: 2000,
+    ...picked,
+  }));
+  jest.mocked(uploadAttachmentChunked).mockResolvedValue({
+    file_id: FILE,
+    storage_key: 'k',
+    file_type: fileType,
+    file_size: 2048,
+  });
+  jest.spyOn(Alert, 'alert').mockImplementation((_t, _m, buttons) => {
+    buttons?.find(b => b.text === 'File')?.onPress?.();
+  });
+  await act(() => pressable(t, 'Attach file').props.onPress());
+  await act();
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  jest
+    .spyOn(e2eeService, 'encryptForChannelWithVersion')
+    .mockResolvedValue({ ciphertext: 'cipher', keyVersion: 1 });
+  jest
+    .spyOn(e2eeService, 'decryptForChannelWithVersion')
+    .mockResolvedValue('Older hello');
+  jest
+    .spyOn(e2eeService, 'createChannelOperationGuard')
+    .mockReturnValue({ assertCurrent: jest.fn() } as never);
+  jest
+    .spyOn(e2eeService, 'getChannelKeyMaterial')
+    .mockResolvedValue({ channelKey: 'key', keyVersion: 1 } as never);
+  useSession.setState({
+    ...initialSession,
+    stage: { kind: 'signed_in', userId: ME },
+  });
+  useChatStore.getState().reset();
+  useMemberStore.getState().reset();
+  useMemberStore.getState().setMembers(SRV, [
+    {
+      userId: ME,
+      username: 'alice',
+      displayName: 'Alice',
+      status: 'online',
+      roles: [],
+    },
+  ]);
+  usePermissionStore.getState().reset();
+  usePermissionStore
+    .getState()
+    .setServerPermissions(
+      SRV,
+      VIEW_TEXT_CHANNELS + READ_MESSAGE_HISTORY + SEND_MESSAGES,
+    );
+  useSecurityStore.getState().setLocked(false);
+});
+
+afterEach(async () => {
+  await act(() => tree?.unmount());
+  tree = null;
+  jest.restoreAllMocks();
+});
+
+describe('messages the user sends in a server channel', () => {
+  it('shows sent text once, under their name, with no reload', async () => {
+    const api = fakeApi([loadedRow()]);
+    const { ws } = fakeWs();
+    const t = await openChannel(api, ws);
+    await sendText(t, 'Sent from here');
+    expect(count(t, 'Sent from here')).toBe(1);
+    expect(count(t, 'Alice')).toBe(1);
+    expect(count(t, 'Older hello')).toBe(1);
+    expect(api.listChannelMessagesPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a sent GIF once with no reload', async () => {
+    const api = fakeApi();
+    const { ws } = fakeWs();
+    const t = await openChannel(api, ws);
+    await act(() => t.root.findByType(GifPickerSheet).props.onSelect('happy-cat'));
+    expect(count(t, 'happy-cat')).toBe(1);
+    expect(api.listChannelMessagesPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a sent attachment once with no reload', async () => {
+    const api = fakeApi([loadedRow()]);
+    const { ws, sendMessage } = fakeWs();
+    const t = await openChannel(api, ws);
+    await sendFile(t, { name: 'a.pdf', mimeType: 'application/pdf' }, 'file');
+    expect(sendMessage).toHaveBeenCalledWith(
+      CH,
+      'cipher',
+      1,
+      expect.any(String),
+      { attachment_ids: [FILE] },
+    );
+    expect(count(t, 'File, 2.0 KB')).toBe(1);
+    expect(count(t, 'Older hello')).toBe(1);
+    expect(api.listChannelMessagesPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps one copy when the server also sends the message', async () => {
+    const { ws, emit } = fakeWs();
+    const t = await openChannel(fakeApi(), ws);
+    const detach = attachRealtimeBridge(ws, fakeApi());
+    await sendText(t, 'Only once');
+    jest
+      .mocked(e2eeService.decryptForChannelWithVersion)
+      .mockResolvedValue('Only once');
+    await act(() =>
+      emit('message', {
+        type: 'message',
+        data: {
+          id: MSG,
+          channel_id: CH,
+          user_id: ME,
+          username: 'alice',
+          content: 'cipher',
+          key_version: 1,
+          created_at: NOW,
+          updated_at: NOW,
+        },
+      }),
+    );
+    expect(count(t, 'Only once')).toBe(1);
+    detach();
+  });
+
+  it('adds nothing when the send fails', async () => {
+    const { ws, sendMessage } = fakeWs();
+    sendMessage.mockRejectedValue(new Error('no ack'));
+    const t = await openChannel(fakeApi(), ws);
+    await sendText(t, 'Lost');
+    expect(useChatStore.getState().messagesByScope.get(CH)).toEqual([]);
+  });
+
+  it('adds nothing when the user signs out before the ack', async () => {
+    const { ws } = fakeWs();
+    const t = await openChannel(fakeApi(), ws);
+    jest.spyOn(e2eeService, 'wasTornDownSince').mockReturnValue(true);
+    await sendText(t, 'Secret');
+    expect(useChatStore.getState().messagesByScope.get(CH)).toEqual([]);
+  });
+});
+
+describe('attachments in a server channel', () => {
+  it('keeps attachments on loaded messages, and opens one with its own key version', async () => {
+    const byVersion = jest
+      .spyOn(e2eeService, 'getChannelKeyByVersion')
+      .mockResolvedValue('key-3' as never);
+    jest.mocked(downloadAttachment).mockResolvedValue({
+      id: 'dl',
+      keyVersion: '3',
+      mimeType: 'application/pdf',
+    } as never);
+    jest
+      .mocked(decryptAttachment)
+      .mockResolvedValue({ uri: 'file:///x.pdf', size: 2048 } as never);
+    const t = await openChannel(fakeApi([loadedRow([PDF])]), fakeWs().ws);
+    expect(count(t, 'File, 2.0 KB')).toBe(1);
+
+    const card = t.root
+      .findAll(n => n.props.onPress && textOf(n).includes('File, 2.0 KB'))
+      .pop()!;
+    await act(() => card.props.onPress());
+    await act();
+    expect(byVersion).toHaveBeenCalledWith(CH, 3);
+    expect(decryptAttachment).toHaveBeenCalledWith('dl', 'key-3', 'pdf');
+  });
+
+  it('opens a file with no key version under the current key', async () => {
+    const current = jest
+      .spyOn(e2eeService, 'getChannelKey')
+      .mockResolvedValue('key-now' as never);
+    jest
+      .mocked(downloadAttachment)
+      .mockResolvedValue({ id: 'dl', keyVersion: null, mimeType: null } as never);
+    jest
+      .mocked(decryptAttachment)
+      .mockResolvedValue({ uri: 'file:///x.png', size: 9 } as never);
+    const photo = { ...PDF, fileType: 'photo', mimeType: 'image/png' };
+    const t = await openChannel(fakeApi([loadedRow([photo])]), fakeWs().ws);
+    expect(downloadAttachment).not.toHaveBeenCalled();
+    // A photo loads by itself once its message is on screen.
+    await act(() =>
+      t.root
+        .findByType(FlatList)
+        .props.onViewableItemsChanged({ viewableItems: [{ key: OLD }] }),
+    );
+    await act();
+    expect(current).toHaveBeenCalledWith(CH);
+    expect(decryptAttachment).toHaveBeenCalledWith('dl', 'key-now', 'png');
+  });
+
+  it.each([
+    ['the user turned GIF loading off', async () => false],
+    ['the setting cannot be read', () => Promise.reject(new Error('offline'))],
+  ])('waits for a tap on an animated image when %s', async (_why, setting) => {
+    const gif = { ...PDF, fileType: 'animated', mimeType: 'image/gif' };
+    const api = fakeApi([loadedRow([gif])]);
+    jest.mocked(api.loadGifsAutomatically).mockImplementation(setting);
+    const t = await openChannel(api, fakeWs().ws);
+    await act(() =>
+      t.root
+        .findByType(FlatList)
+        .props.onViewableItemsChanged({ viewableItems: [{ key: OLD }] }),
+    );
+    expect(count(t, 'Tap to load GIF')).toBe(1);
+    expect(downloadAttachment).not.toHaveBeenCalled();
+  });
+
+  it('shows an attachment kind it does not know as a file', async () => {
+    await hydrateChannelMessages(
+      fakeApi([loadedRow([{ ...PDF, fileType: 'hologram' }])]),
+      CH,
+    );
+    expect(
+      useChatStore.getState().messagesByScope.get(CH)?.[0].attachments,
+    ).toEqual([
+      { id: FILE, file_type: 'file', mime_type: 'application/pdf', file_size: 2048 },
+    ]);
+  });
+
+  it('keeps attachments on live messages, without the blank body sent beside them', async () => {
+    const { ws, emit } = fakeWs();
+    const t = await openChannel(fakeApi(), ws);
+    const detach = attachRealtimeBridge(ws, fakeApi());
+    jest.mocked(e2eeService.decryptForChannelWithVersion).mockResolvedValue(' ');
+    await act(() =>
+      emit('message', {
+        type: 'message',
+        data: {
+          id: MSG,
+          channel_id: CH,
+          user_id: PEER,
+          username: 'bob',
+          content: 'cipher',
+          key_version: 1,
+          created_at: NOW,
+          updated_at: NOW,
+          attachments: [
+            { id: FILE, file_type: 'file', mime_type: 'application/pdf', file_size: 2048 },
+          ],
+        },
+      }),
+    );
+    expect(count(t, 'File, 2.0 KB')).toBe(1);
+    expect(useChatStore.getState().messagesByScope.get(CH)?.[0].content).toBe('');
+    detach();
+  });
+
+  it('labels uploads with the kinds the server stores, so photos are not plain files', () => {
+    expect(classifyAttachmentFileType('image/jpeg')).toBe('photo');
+    expect(classifyAttachmentFileType('IMAGE/GIF; q=1')).toBe('animated');
+    expect(classifyAttachmentFileType('image/svg+xml')).toBe('file');
+  });
+});
