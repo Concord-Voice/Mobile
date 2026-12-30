@@ -336,7 +336,7 @@ no entry there, so the check does not depend on local pre-commit hooks.
 
 ### Not built yet
 
-- Voice, video, push notifications, and server mention alerts (Servers tab, invite join, RBAC-gated `ServerDrawer`, live E2EE text `ChannelChatScreen`, encrypted attachment uploads [inline rendering DM-only], sensitive clipboard copy, iOS `.webm` tap-to-open/share fallback, and in-memory `GlobalSearchModal` are built, and `AlertsTab` shows pending friend requests and unread DMs; calling and push notifications remain to be wired).
+- Voice, video, push notifications, and server mention alerts (Servers tab, invite join, RBAC-gated `ServerDrawer`, live E2EE text `ChannelChatScreen`, encrypted attachment uploads and inline rendering, sensitive clipboard copy, iOS `.webm` tap-to-open/share fallback, and in-memory `GlobalSearchModal` are built, and `AlertsTab` shows pending friend requests and unread DMs; calling and push notifications remain to be wired).
 - WebAuthn (passkey) MFA.
 - Store-release CI.
 

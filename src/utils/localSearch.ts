@@ -187,7 +187,7 @@ function collectScopeMessages(
     hits.push({
       kind: 'message',
       id: `msg:${scopeId}:${msg.id}`,
-      title: `${msg.username} in ${scopeLabel}`,
+      title: `${msg.username || 'You'} in ${scopeLabel}`,
       subtitle: msg.content,
       scopeId,
       messageId: msg.id,

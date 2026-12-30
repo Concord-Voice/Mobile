@@ -458,7 +458,7 @@ const EXPANDED_CHARS = 64 * 1024;
 /** A narrow guess at characters per line, so a line that wraps counts as several. */
 const LINE_CHARS = 25;
 
-type OpenFile = (a: Attachment, limit: number) => Promise<string>;
+export type OpenFile = (a: Attachment, limit: number) => Promise<string>;
 
 const TRY_AGAIN = "Couldn't open. Tap to try again";
 const HOLD_HINT = 'Hold to share or save';
@@ -1721,11 +1721,11 @@ export function Chat({
     [dm.id],
   );
   const handleAttachmentUploaded = useCallback(
-    async (fileId: string) => {
+    async ({ id }: Attachment) => {
       if (!conversation) throw new Error('Not connected');
       const replyId = replyTarget?.id;
       await conversation.send('', {
-        attachmentIds: [fileId],
+        attachmentIds: [id],
         ...(replyId ? { replyToId: replyId } : {}),
       });
       setReplyTarget(null);

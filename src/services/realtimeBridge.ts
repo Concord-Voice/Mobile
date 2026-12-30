@@ -211,23 +211,14 @@ async function handleChannelMessage(
       version,
     );
     const unwrapped = unwrapGifEnvelope(plaintext);
-    content = unwrapped.text.trim().length === 0 ? '' : unwrapped.text;
+    // An attachment sent without text carries a blank body.
+    content = unwrapped.text.trim() ? unwrapped.text : '';
     gifSlug = unwrapped.gifSlug ?? gifSlug;
     decryptFailed = false;
   } catch {
     // Keep safe decryptFailed placeholder.
   }
   if (!isActive()) return;
-  const mappedAttachments = d.attachments?.length
-    ? d.attachments.map(a => ({
-        id: a.id,
-        file_type: a.file_type,
-        mime_type: a.mime_type,
-        file_size: a.file_size,
-        width: a.width,
-        height: a.height,
-      }))
-    : undefined;
   useChatStore.getState().addMessage(d.channel_id, {
     id: d.id,
     channel_id: d.channel_id,
@@ -239,7 +230,7 @@ async function handleChannelMessage(
     updated_at: d.updated_at,
     ...(d.reply_to_id ? { reply_to_id: d.reply_to_id } : {}),
     ...(gifSlug ? { gif_slug: gifSlug } : {}),
-    ...(mappedAttachments ? { attachments: mappedAttachments } : {}),
+    ...(d.attachments?.length ? { attachments: d.attachments } : {}),
     ...(d.embeds_suppressed ? { embeds_suppressed: true } : {}),
     ...(decryptFailed ? { decryptFailed: true } : {}),
   });
