@@ -1714,6 +1714,7 @@ export class ConcordApi {
       publicKey: string;
       wrappedPrivateKey: string;
       keyDerivationSalt: string;
+      serviceInviteCode?: string;
     },
   ): Promise<string> {
     if (!confirmed(input))
@@ -1729,6 +1730,8 @@ export class ConcordApi {
       wrapped_private_key: input.wrappedPrivateKey,
       key_derivation_salt: input.keyDerivationSalt,
       key_derivation_alg: 'argon2id',
+      // JSON.stringify drops this when no code was entered.
+      service_invite_code: input.serviceInviteCode,
     });
     return text(result.pending_id);
   }
@@ -1748,6 +1751,13 @@ export class ConcordApi {
     await this.call('POST', '/auth/register/resend', {
       pending_id: pendingId,
     });
+  }
+
+  async abandonRegistration(pendingId: string): Promise<void> {
+    await this.call(
+      'DELETE',
+      `/auth/register/${encodeURIComponent(pendingId)}`,
+    );
   }
 
   async recoveryBegin(

@@ -92,6 +92,7 @@ export type SessionState = {
     username: string,
     password: string,
     consent: RegistrationConsent,
+    serviceInviteCode?: string,
   ): Promise<void>;
   verifyRegistration(code: string): Promise<void>;
   resendRegistrationCode(): Promise<void>;
@@ -207,6 +208,10 @@ const API_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   email_already_registered: 'An account with this email already exists.',
   username_taken: 'That username is already taken.',
   registration_disabled: 'This server is not accepting new accounts.',
+  service_invite_required:
+    'This server requires a valid invite code. Ask its operator for one.',
+  service_invite_invalid:
+    'That invite code is not valid for this server. It may have expired or already been used.',
   registration_pending:
     'A verification code was already sent to this email. Check your inbox or try again shortly.',
   invalid_code: 'That code is not valid. Check it and try again.',
@@ -703,7 +708,14 @@ export function createSessionStore(
           await finish(api, result.keys, password);
         }),
 
-      beginRegister: (server, email, username, password, consent) => {
+      beginRegister: (
+        server,
+        email,
+        username,
+        password,
+        consent,
+        serviceInviteCode,
+      ) => {
         if (registeringInFlight) return Promise.resolve();
         if (!confirmed(consent) || !isRegistrationPasswordValid(password)) {
           return run(async () => {
@@ -746,6 +758,9 @@ export function createSessionStore(
                 publicKey: created.publicKeySpkiBase64,
                 wrappedPrivateKey: created.wrappedPrivateKeyBase64,
                 keyDerivationSalt: created.keyDerivationSalt,
+                // A pasted code can carry line breaks from the message it came in.
+                serviceInviteCode:
+                  serviceInviteCode?.replaceAll(/\s+/g, '') || undefined,
               });
             } catch (error) {
               await releasePendingRegistration();
@@ -777,7 +792,16 @@ export function createSessionStore(
           try {
             await api.confirm(stage.pendingId, code.trim());
           } catch (error) {
-            if (error instanceof ApiError && error.code === 'pending_expired') {
+            if (
+              get().api === api &&
+              error instanceof ApiError &&
+              ['pending_expired', 'service_invite_invalid'].includes(
+                error.code ?? '',
+              )
+            ) {
+              // The server keeps the row after a refused invite, which would
+              // block a new attempt with the same email. An expired row is a 404.
+              api.abandonRegistration(stage.pendingId).catch(ignoreCleanupError);
               await releasePendingRegistration();
               set({ stage: { kind: 'signed_out' }, api: null });
             }
@@ -823,7 +847,11 @@ export function createSessionStore(
         }),
 
       cancelRegistration: async () => {
-        get().api?.wsReconnect.retire();
+        const { api, stage } = get();
+        // Best effort: frees the invite code the server holds for this attempt.
+        if (api && stage.kind === 'register_verify')
+          api.abandonRegistration(stage.pendingId).catch(ignoreCleanupError);
+        api?.wsReconnect.retire();
         await releasePendingRegistration();
         setPendingPassword(null);
         set({

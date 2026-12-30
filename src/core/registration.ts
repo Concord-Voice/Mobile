@@ -64,6 +64,13 @@ function policyLink(value: unknown, fallback: string): string {
   }
 }
 
+/** Self-hosted servers can require a one-time invite to create an account. */
+export function serviceInviteRequired(payload: unknown): boolean {
+  const auth = (payload as { auth?: { serviceInviteRequired?: unknown } } | null)
+    ?.auth;
+  return auth?.serviceInviteRequired === true;
+}
+
 export function registrationPolicies(payload: unknown) {
   const auth = (
     payload as {
