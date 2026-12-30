@@ -1,3 +1,6 @@
 scripts/
 .github/
 .semgrep/
+# Published picomatch code, kept as is apart from the documented security fix
+vendor/picomatch-2/
+vendor/picomatch-4/
