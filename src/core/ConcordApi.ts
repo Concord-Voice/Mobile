@@ -339,6 +339,8 @@ export type Gif = { uri: string; width?: number; height?: number };
 export type KlipyGifItem = Gif & {
   slug: string;
   title: string;
+  /** The rendition that `gif()` returns for this slug. */
+  full?: Gif;
 };
 
 type KlipyRendition = { url?: unknown; width?: number; height?: number };
@@ -494,6 +496,7 @@ function parseKlipyGif(raw: unknown, base: string): KlipyGifItem | null {
   return {
     slug,
     title: typeof item.title === 'string' ? item.title : '',
+    full: parseKlipySingleGif(raw, base) ?? undefined,
     uri: `${base}/klipy/media?url=${encodeURIComponent(gif.url)}`,
     width: Number.isFinite(gif.width) ? gif.width : undefined,
     height: Number.isFinite(gif.height) ? gif.height : undefined,
@@ -2442,8 +2445,16 @@ export class ConcordApi {
     return out;
   }
 
+  /**
+   * The lasting ID that KLIPY personalizes with. Null unless the user's privacy settings share
+   * it, as on Desktop. Without it there is no Recent tab and shares are unattributed.
+   */
   async klipyCustomerId(): Promise<string | null> {
     try {
+      const { privacy } = await this.call('GET', '/users/me/privacy');
+      if (record(privacy).share_personalization_with_gif_provider !== true) {
+        return null;
+      }
       await this.fresh();
       const result = await this.call(
         'POST',

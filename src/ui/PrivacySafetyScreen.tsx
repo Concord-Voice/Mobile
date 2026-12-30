@@ -31,7 +31,6 @@ const LINK_PREVIEW_MODES: ReadonlyArray<{
 }> = [
   { mode: 'deny_all', label: 'Ask every time' },
   { mode: 'allow_exceptions', label: 'Trusted only' },
-  { mode: 'deny_exceptions', label: 'Allow except blocked' },
   { mode: 'allow_all', label: 'Allow all' },
 ];
 
@@ -74,7 +73,6 @@ export function PrivacySafetyScreen({
     s => s.setStripTrackingParams,
   );
   const removeAllowDomain = useLinkPreviewStore(s => s.removeAllowDomain);
-  const removeDenyDomain = useLinkPreviewStore(s => s.removeDenyDomain);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [attestStatus, setAttestStatus] = useState('Checking…');
   const [busy, setBusy] = useState(false);
@@ -443,29 +441,6 @@ export function PrivacySafetyScreen({
                   },
                 ]}
                 onPress={() => removeAllowDomain(domain)}
-              >
-                <Text style={[bodyFontStyle(12), { color: theme.textSecondary }]}>
-                  {domain} ×
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        ) : null}
-        {linkPreviewPolicy.denyDomains.length > 0 ? (
-          <View style={styles.chipRow}>
-            {linkPreviewPolicy.denyDomains.map(domain => (
-              <Pressable
-                key={`deny-${domain}`}
-                accessibilityRole="button"
-                accessibilityLabel={`Remove blocked domain ${domain}`}
-                style={[
-                  styles.chip,
-                  {
-                    borderColor: theme.danger,
-                    backgroundColor: theme.bgPrimary,
-                  },
-                ]}
-                onPress={() => removeDenyDomain(domain)}
               >
                 <Text style={[bodyFontStyle(12), { color: theme.textSecondary }]}>
                   {domain} ×

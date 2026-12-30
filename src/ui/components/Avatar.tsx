@@ -27,7 +27,6 @@ export interface AvatarProps {
   imageUrl?: string | null;
   serverBase?: string | null;
   status?: PresenceStatus;
-  square?: boolean;
   borderColor?: string;
 }
 
@@ -38,7 +37,6 @@ export function Avatar({
   imageUrl,
   serverBase,
   status,
-  square = false,
   borderColor,
 }: Readonly<AvatarProps>) {
   const theme = useTheme();
@@ -50,7 +48,7 @@ export function Avatar({
   const activeSource =
     imageSource && imageSource.uri !== failedUri ? imageSource : undefined;
   const imageBackdrop = useImageBackdrop(activeSource);
-  const borderRadius = square ? Math.round(size * 0.32) : size / 2;
+  const borderRadius = size / 2;
   const dotSize = Math.max(10, Math.round(size * 0.3));
   let dotColor: string | undefined;
   if (status === 'online') {

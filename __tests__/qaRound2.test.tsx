@@ -19,22 +19,25 @@ import {
   buildMobilePreviewHeaders,
   fetchMobileLinkPreview,
 } from '../src/services/linkPreviewService';
-import { extractPreviewUrls } from '../src/ui/components/LinkPreviewList';
 import { GifPickerSheet } from '../src/ui/components/GifPickerSheet';
 import { Avatar } from '../src/ui/components/Avatar';
 import { useLinkPreviewStore } from '../src/stores/linkPreviewStore';
-import { useSavedGifsStore } from '../src/stores/savedGifsStore';
+import { useSecurityStore } from '../src/stores/securityStore';
 import { resetAllStores } from '../src/stores/resetAll';
 import { useImageBackdrop } from '../src/ui/components/useImageBackdrop';
 import { bytesToBase64 } from '../src/utils/base64url';
 import { DEFAULT_LINK_PREVIEW_POLICY } from '../src/utils/linkPreview';
 import { utf8DecodeLossy, utf8Encode } from '../src/utils/utf8';
-import type { ConcordApi } from '../src/core/ConcordApi';
+import { ConcordApi } from '../src/core/ConcordApi';
+import { getCachedGif } from '../src/services/gifLookupCache';
+import {
+  LinkPreviewList,
+  extractPreviewUrls,
+} from '../src/ui/components/LinkPreviewList';
 
 describe('QA Round 2 regressions', () => {
   beforeEach(() => {
-    useLinkPreviewStore.getState().clearCache();
-    useSavedGifsStore.getState().reset();
+    useLinkPreviewStore.getState().reset();
   });
 
   test('parseKeyVersion handles string, number, null, and rejects invalid', () => {
@@ -183,6 +186,171 @@ describe('QA Round 2 regressions', () => {
     expect(hopFn).toHaveBeenCalledTimes(2);
   });
 
+  test('hostile pages parse in linear time', () => {
+    const size = 256 * 1024;
+    const pages = [
+      `<meta property="og:title" content="${'&'.repeat(size)}">`,
+      `<meta property="og:image" content="${'&'.repeat(size)}">`,
+      '<title>'.repeat(size / 7),
+    ];
+    const started = Date.now();
+    for (const page of pages) {
+      extractHtmlMetadata(page, 'https://example.com/');
+    }
+    utf8DecodeLossy(new Uint8Array(size).fill(0xff));
+    // Linear work takes milliseconds; the quadratic version took tens of seconds.
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  test('extractHtmlMetadata keeps offsets when lower case changes the length', () => {
+    expect(
+      extractHtmlMetadata(
+        '<TITLE>\u0130stanbul</TITLE>',
+        'https://example.com/',
+      ).title,
+    ).toBe('\u0130stanbul');
+  });
+
+  test('sign-out restores the default link-preview policy, and app lock keeps it', () => {
+    const store = useLinkPreviewStore.getState();
+    store.setMode('allow_all');
+    store.trustDomain('example.com');
+    store.clearCache();
+    expect(useLinkPreviewStore.getState().policy.mode).toBe('allow_all');
+    resetAllStores();
+    expect(useLinkPreviewStore.getState().policy).toEqual(
+      DEFAULT_LINK_PREVIEW_POLICY,
+    );
+  });
+
+  test('preview thumbnails are kept only when the native decoder accepts them', async () => {
+    const png = bytesToBase64(
+      new Uint8Array([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
+      ]),
+    );
+    const { NativeModules } = require('react-native');
+    const saved = NativeModules.ConcordCryptoModule;
+    const sample = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(bytesToBase64(new Uint8Array(32 * 32 * 4)));
+    NativeModules.ConcordCryptoModule = { ...saved, sampleImagePixels: sample };
+    const urls: string[] = [];
+    const load = () =>
+      fetchMobileLinkPreview({
+        url: 'https://example.com/?q=a|b',
+        trigger: 'on-demand',
+        policy: DEFAULT_LINK_PREVIEW_POLICY,
+        hopFn: async url => {
+          urls.push(url);
+          const image = url.endsWith('.png');
+          return {
+            status: 200,
+            location: null,
+            contentType: image ? 'image/png' : 'text/html',
+            bodyBase64: image
+              ? png
+              : bytesToBase64(
+                  utf8Encode(
+                    '<title>T</title><meta property="og:image" content="/i.png">',
+                  ),
+                ),
+            truncated: false,
+          };
+        },
+      });
+    try {
+      expect(await load()).toMatchObject({
+        ok: true,
+        preview: { thumbnailDataUri: null },
+      });
+      expect(await load()).toMatchObject({
+        ok: true,
+        preview: { thumbnailDataUri: `data:image/png;base64,${png}` },
+      });
+    } finally {
+      NativeModules.ConcordCryptoModule = saved;
+    }
+    // The native URL parsers refuse a bare "|".
+    expect(urls[0]).toBe('https://example.com/?q=a%7Cb');
+  });
+
+  test('a preview card offers a retry, shows the real host, and forgets at app lock', async () => {
+    const { NativeModules } = require('react-native');
+    const saved = NativeModules.ConcordCryptoModule;
+    const hop = jest
+      .fn()
+      .mockRejectedValueOnce({ code: 'E_CONCORD_PREVIEW_NETWORK_ERROR' })
+      .mockResolvedValue({
+        status: 200,
+        location: null,
+        contentType: 'text/html',
+        bodyBase64: bytesToBase64(
+          utf8Encode(
+            '<title>Offer</title><meta property="og:site_name" content="Your Bank">',
+          ),
+        ),
+        truncated: false,
+      });
+    NativeModules.ConcordCryptoModule = { ...saved, fetchLinkPreviewHop: hop };
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    const press = (label: string) =>
+      ReactTestRenderer.act(async () => {
+        tree.root.findByProps({ accessibilityLabel: label }).props.onPress();
+      });
+    const shown = () => JSON.stringify(tree.toJSON());
+    try {
+      await ReactTestRenderer.act(async () => {
+        tree = ReactTestRenderer.create(
+          <LinkPreviewList messageId="m1" text="see https://example.com/a" />,
+        );
+      });
+      await press('Preview link from example.com');
+      await press('Retry preview for example.com');
+      expect(shown()).toContain('Your Bank');
+      expect(shown()).toMatch(/"example\.com"/);
+      await ReactTestRenderer.act(async () => {
+        useSecurityStore.getState().setLocked(true);
+      });
+      await ReactTestRenderer.act(async () => {
+        useSecurityStore.getState().setLocked(false);
+      });
+      expect(shown()).not.toContain('Your Bank');
+      expect(hop).toHaveBeenCalledTimes(2);
+    } finally {
+      await ReactTestRenderer.act(async () => tree.unmount());
+      NativeModules.ConcordCryptoModule = saved;
+    }
+  });
+
+  test('the lasting KLIPY ID is requested only when the privacy setting shares it', async () => {
+    const paths: string[] = [];
+    let share = false;
+    const fetchImpl = jest.fn(async (url: string) => {
+      paths.push(new URL(url).pathname);
+      const body = url.endsWith('/privacy')
+        ? { privacy: { share_personalization_with_gif_provider: share } }
+        : { customer_id: 'cust-1' };
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      };
+    });
+    const api = new ConcordApi(
+      'https://api.example.test',
+      'machine',
+      fetchImpl as never,
+    );
+    expect(await api.klipyCustomerId()).toBeNull();
+    expect(paths.some(p => p.endsWith('/klipy/customer-id'))).toBe(false);
+    share = true;
+    expect(await api.klipyCustomerId()).toBe('cust-1');
+  });
+
   test('utf8DecodeLossy replaces bad bytes and keeps the rest', () => {
     expect(
       utf8DecodeLossy(new Uint8Array([0x61, 0xff, 0x62, 0xe2, 0x82])),
@@ -227,11 +395,11 @@ describe('QA Round 2 regressions', () => {
 
     const crossDomainHtml = `
       <head>
-        <link rel="alternate" media="handheld" href="https://evil.other/article" />
+        <link rel="alternate" media="handheld" href="https://evil.co.uk/article" />
       </head>
     `;
     expect(
-      extractHtmlMetadata(crossDomainHtml, 'https://example.com/article')
+      extractHtmlMetadata(crossDomainHtml, 'https://example.co.uk/article')
         .mobileUrl,
     ).toBeNull();
   });
@@ -318,6 +486,7 @@ describe('QA Round 2 regressions', () => {
           slug: 'happy-cat',
           title: 'Happy Cat',
           uri: 'https://api.example/klipy/media?url=x',
+          full: { uri: 'https://api.example/klipy/media?url=hd' },
         },
       ]),
       searchGifs: jest.fn().mockResolvedValue([]),
@@ -348,7 +517,7 @@ describe('QA Round 2 regressions', () => {
     expect(allText).toContain('Powered by');
     expect(allText).toContain('Trending');
     expect(allText).toContain('Categories');
-    expect(allText).toContain('Saved');
+    expect(allText).not.toContain('Recent');
 
     const input = renderer.root.findByProps({ placeholder: 'Search KLIPY' });
     expect(input).toBeTruthy();
@@ -362,6 +531,7 @@ describe('QA Round 2 regressions', () => {
       gifBtn.props.onPress();
     });
     expect(onSelect).toHaveBeenCalledWith('happy-cat');
+    expect(getCachedGif(fakeApi, 'happy-cat')?.uri).toContain('url=hd');
     expect(onClose).toHaveBeenCalled();
     expect(notifyGifShared).toHaveBeenCalledWith('happy-cat', {
       q: undefined,

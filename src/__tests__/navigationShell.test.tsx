@@ -166,7 +166,7 @@ describe('UI primitive components', () => {
 
   it('renders Avatar initial fallback, sanitized https image, and presence dot', async () => {
     const fallbackTree = await renderNode(
-      <Avatar name="alice" status="online" square colorScheme="leviathan" />,
+      <Avatar name="alice" status="online" colorScheme="leviathan" />,
     );
     expect(allText(fallbackTree)).toContain('A');
     expect(

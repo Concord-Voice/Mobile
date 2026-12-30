@@ -19,7 +19,17 @@ final class ConcordLinkPreviewTests: XCTestCase {
     XCTAssertNotEqual(ConcordEgressPolicy.classifyAddress("224.0.0.1"), .publicAddress)
   }
 
+  func testClassifyAddressBlocksSpecialUseRanges() {
+    for address in [
+      "192.0.2.1", "192.88.99.1", "198.51.100.7", "203.0.113.9", "2001::1", "2001:20::1",
+      "2002:a00:1::1", "3fff::1", "100::1", "64:ff9b:1::1", "::1.2.3.4", "4000::1",
+    ] {
+      XCTAssertNotEqual(ConcordEgressPolicy.classifyAddress(address), .publicAddress, address)
+    }
+  }
+
   func testClassifyAddressAllowsPublicAddresses() {
+    XCTAssertEqual(ConcordEgressPolicy.classifyAddress("2001:4860:4860::8888"), .publicAddress)
     XCTAssertEqual(ConcordEgressPolicy.classifyAddress("93.184.216.34"), .publicAddress)
     XCTAssertEqual(ConcordEgressPolicy.classifyAddress("1.1.1.1"), .publicAddress)
     XCTAssertEqual(ConcordEgressPolicy.classifyAddress("64:ff9b::5db8:d822"), .publicAddress)

@@ -1176,6 +1176,8 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
         promise.resolve(ConcordLinkPreviewHelper.sampleImagePixels(uri, headers))
       } catch (_: Exception) {
         promise.resolve(null)
+      } catch (_: OutOfMemoryError) {
+        promise.resolve(null)
       }
     }
   }

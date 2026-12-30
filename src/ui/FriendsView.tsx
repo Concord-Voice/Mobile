@@ -636,13 +636,16 @@ export function FriendsView({
         animationType="fade"
         onRequestClose={() => setMenuFriend(null)}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close friend options"
-          style={styles.sheetBackdrop}
-          onPress={() => setMenuFriend(null)}
-        >
+        <View style={styles.sheetBackdrop}>
+          {/* Beside the sheet, not around it: a screen reader cannot reach buttons in a button. */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close friend options"
+            style={StyleSheet.absoluteFill}
+            onPress={() => setMenuFriend(null)}
+          />
           <View
+            accessibilityViewIsModal
             style={[
               styles.sheet,
               {
@@ -711,7 +714,7 @@ export function FriendsView({
               </>
             ) : null}
           </View>
-        </Pressable>
+        </View>
       </Modal>
     </View>
   );

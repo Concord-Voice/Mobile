@@ -7,20 +7,20 @@ import type { MobileLinkPreviewData } from '../services/linkPreviewService';
 import {
   DEFAULT_LINK_PREVIEW_POLICY,
   applyTrustDomainToPolicy,
-  normalizeDomainEntry,
   sanitizeLinkPreviewPolicy,
   type LinkPreviewPolicy,
   type LinkPreviewPolicyMode,
 } from '../utils/linkPreview';
 
 const MAX_CACHE_ENTRIES = 64;
+/** Thumbnails are base64 text of up to 2.7 million characters each. */
+const MAX_CACHE_CHARS = 24_000_000;
 
 export interface LinkPreviewStoreState {
   policy: LinkPreviewPolicy;
   cache: Map<string, MobileLinkPreviewData>;
   onDemandUnlocked: Set<string>;
   dismissed: Set<string>;
-  setPolicy: (policy: LinkPreviewPolicy) => void;
   setMode: (mode: LinkPreviewPolicyMode) => void;
   setStripTrackingParams: (enabled: boolean) => void;
   trustDomain: (rawHostname: string) => {
@@ -28,15 +28,14 @@ export interface LinkPreviewStoreState {
     error?: 'invalid_domain' | 'list_full';
   };
   removeAllowDomain: (domain: string) => void;
-  addDenyDomain: (rawHostname: string) => boolean;
-  removeDenyDomain: (domain: string) => void;
   cachePreview: (url: string, preview: MobileLinkPreviewData) => void;
   getCachedPreview: (url: string) => MobileLinkPreviewData | undefined;
   unlockOnDemand: (key: string) => void;
-  isOnDemandUnlocked: (key: string) => boolean;
   dismiss: (key: string) => void;
-  isDismissed: (key: string) => boolean;
+  /** App lock: forgets fetched content and keeps the policy. */
   clearCache: () => void;
+  /** Sign-out: forgets the policy too, so the next account starts with the default. */
+  reset: () => void;
 }
 
 export const useLinkPreviewStore = create<LinkPreviewStoreState>(
@@ -45,8 +44,6 @@ export const useLinkPreviewStore = create<LinkPreviewStoreState>(
     cache: new Map(),
     onDemandUnlocked: new Set(),
     dismissed: new Set(),
-
-    setPolicy: policy => set({ policy: sanitizeLinkPreviewPolicy(policy) }),
 
     setMode: mode =>
       set(state => ({
@@ -75,36 +72,18 @@ export const useLinkPreviewStore = create<LinkPreviewStoreState>(
         },
       })),
 
-    addDenyDomain: rawHostname => {
-      const normalized = normalizeDomainEntry(rawHostname);
-      if (!normalized) return false;
-      set(state => ({
-        policy: sanitizeLinkPreviewPolicy({
-          ...state.policy,
-          denyDomains: [...state.policy.denyDomains, normalized],
-        }),
-      }));
-      return true;
-    },
-
-    removeDenyDomain: domain =>
-      set(state => ({
-        policy: {
-          ...state.policy,
-          denyDomains: state.policy.denyDomains.filter(d => d !== domain),
-        },
-      })),
-
     cachePreview: (url, preview) =>
       set(state => {
         const next = new Map(state.cache);
-        if (next.has(url)) {
-          next.delete(url);
-        } else if (next.size >= MAX_CACHE_ENTRIES) {
-          const oldest = next.keys().next().value;
-          if (oldest !== undefined) next.delete(oldest);
-        }
+        next.delete(url);
         next.set(url, preview);
+        let chars = 0;
+        for (const p of next.values()) chars += p.thumbnailDataUri?.length ?? 0;
+        for (const [key, p] of next) {
+          if (next.size <= MAX_CACHE_ENTRIES && chars <= MAX_CACHE_CHARS) break;
+          next.delete(key);
+          chars -= p.thumbnailDataUri?.length ?? 0;
+        }
         return { cache: next };
       }),
 
@@ -118,8 +97,6 @@ export const useLinkPreviewStore = create<LinkPreviewStoreState>(
         return { onDemandUnlocked: next };
       }),
 
-    isOnDemandUnlocked: key => get().onDemandUnlocked.has(key),
-
     dismiss: key =>
       set(state => {
         if (state.dismissed.has(key)) return state;
@@ -128,13 +105,16 @@ export const useLinkPreviewStore = create<LinkPreviewStoreState>(
         return { dismissed: next };
       }),
 
-    isDismissed: key => get().dismissed.has(key),
-
     clearCache: () =>
       set({
         cache: new Map(),
         onDemandUnlocked: new Set(),
         dismissed: new Set(),
       }),
+
+    reset: () => {
+      get().clearCache();
+      set({ policy: DEFAULT_LINK_PREVIEW_POLICY });
+    },
   }),
 );

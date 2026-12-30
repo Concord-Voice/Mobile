@@ -18,7 +18,6 @@ export interface MatchedMediaProvider {
   readonly oembedUrl?: string;
   readonly itunesLookupUrl?: string;
   readonly itunesTargetId?: string;
-  readonly prefersHtmlAudio?: boolean;
 }
 
 export interface ParsedProviderPayload {
@@ -28,7 +27,6 @@ export interface ParsedProviderPayload {
   readonly siteName: string | null;
   readonly durationSeconds: number | null;
   readonly thumbnailUrl: string | null;
-  readonly audioPreviewUrl: string | null;
 }
 
 const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -132,11 +130,7 @@ function matchSpotify(url: URL, host: string): MatchedMediaProvider | null {
   const match = SPOTIFY_TYPE_RE.exec(url.pathname.replace(/^\/+/, ''));
   if (!match) return null;
   const rawType = match[1] as
-    | 'track'
-    | 'album'
-    | 'playlist'
-    | 'episode'
-    | 'show';
+    'track' | 'album' | 'playlist' | 'episode' | 'show';
   const id = match[2];
   const canonical = `https://open.spotify.com/${rawType}/${id}`;
   return {
@@ -145,7 +139,6 @@ function matchSpotify(url: URL, host: string): MatchedMediaProvider | null {
     mediaType: rawType,
     aspectRatio: '1:1',
     oembedUrl: `https://open.spotify.com/oembed?url=${encodeURIComponent(canonical)}`,
-    prefersHtmlAudio: true,
   };
 }
 
@@ -157,8 +150,7 @@ function matchAppleMusic(url: URL, host: string): MatchedMediaProvider | null {
   const kind = match[2].toLowerCase();
   const pathId = match[3];
   const trackParam = url.searchParams.get('i');
-  const lookupId =
-    trackParam && /^\d+$/.test(trackParam) ? trackParam : pathId;
+  const lookupId = trackParam && /^\d+$/.test(trackParam) ? trackParam : pathId;
 
   let mediaType: LinkPreviewMediaType = 'album';
   let aspectRatio: LinkPreviewAspectRatio = '1:1';
@@ -266,7 +258,6 @@ export function parseOembedPayload(
     siteName,
     durationSeconds: null,
     thumbnailUrl,
-    audioPreviewUrl: null,
   };
 }
 
@@ -323,7 +314,6 @@ export function parseItunesLookupPayload(
   );
   const rawArt = sanitizeHttpsUrl(entry.artworkUrl100 ?? entry.artworkUrl60);
   const thumbnailUrl = upgradeAppleArtworkUrl(rawArt);
-  const audioPreviewUrl = sanitizeHttpsUrl(entry.previewUrl);
   const millis =
     typeof entry.trackTimeMillis === 'number' ? entry.trackTimeMillis : 0;
   const durationSeconds =
@@ -337,7 +327,6 @@ export function parseItunesLookupPayload(
     siteName: 'Apple Music',
     durationSeconds,
     thumbnailUrl,
-    audioPreviewUrl,
   };
 }
 

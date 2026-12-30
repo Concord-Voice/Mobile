@@ -9,6 +9,7 @@
 import { Platform } from 'react-native';
 import {
   fetchLinkPreviewHop,
+  sampleImagePixels,
   type LinkPreviewHopResponse,
 } from '../ConcordCrypto';
 import { base64ToBytes } from '../utils/base64url';
@@ -102,6 +103,17 @@ function validateUrl(raw: string): { url: URL; domain: string } | null {
   return { url: new URL(cleanUrl), domain };
 }
 
+/**
+ * The URL parser leaves a few characters bare that the native parsers refuse, such as "|"
+ * in a query and a stray "%".
+ */
+function toNativeUrl(url: URL): string {
+  return url
+    .toString()
+    .replace(/[|\\^`{}[\]"<>]/g, encodeURIComponent)
+    .replace(/%(?![0-9a-fA-F]{2})/g, '%25');
+}
+
 function isRedirect(status: number): boolean {
   return (
     status === 301 ||
@@ -147,7 +159,7 @@ async function fetchWithRedirects(
   }
   const headers = buildMobilePreviewHeaders(accept);
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
-    const resp = await hopFn(current.toString(), headers, maxBytes);
+    const resp = await hopFn(toNativeUrl(current), headers, maxBytes);
     if (!isRedirect(resp.status)) {
       return { resp, finalUrl: current.toString(), finalDomain: currentDomain };
     }
@@ -195,7 +207,10 @@ async function fetchThumbnailDataUri(
       base64ToBytes(resp.bodyBase64.slice(0, 64)),
     );
     if (!sniffed) return null;
-    return `data:${sniffed};base64,${resp.bodyBase64}`;
+    const dataUri = `data:${sniffed};base64,${resp.bodyBase64}`;
+    // A small file can decode to a huge bitmap. The native sampler reads the size first and
+    // returns nothing for an image that is too large or broken.
+    return (await sampleImagePixels(dataUri)) ? dataUri : null;
   } catch {
     return null;
   }
@@ -223,29 +238,28 @@ async function fetchProviderPreview(
   requestedUrl: string,
   finalUrl: string,
   finalDomain: string,
-  providerUrl: string,
-  isItunes: boolean,
-  siteName: string,
   provider: NonNullable<ReturnType<typeof matchMediaProvider>>,
   policyGate: ((domain: string) => boolean) | null,
   hopFn: LinkPreviewHopFn,
 ): Promise<MobileLinkPreviewData | null> {
+  const providerUrl = provider.itunesLookupUrl ?? provider.oembedUrl;
+  if (!providerUrl) return null;
   try {
     const { resp } = await fetchWithRedirects(
       providerUrl,
       'application/json',
       LINK_PREVIEW_LIMITS.maxOembedJsonBytes,
       2,
-      null,
+      policyGate,
       hopFn,
     );
     if (resp.status < 200 || resp.status >= 300) return null;
     const parsedJson: unknown = JSON.parse(
       utf8DecodeLossy(base64ToBytes(resp.bodyBase64)),
     );
-    const payload = isItunes
+    const payload = provider.itunesLookupUrl
       ? parseItunesLookupPayload(parsedJson, provider.itunesTargetId)
-      : parseOembedPayload(parsedJson, siteName);
+      : parseOembedPayload(parsedJson, provider.siteName);
     if (!payload) return null;
     const thumbnailDataUri = payload.thumbnailUrl
       ? await fetchThumbnailDataUri(payload.thumbnailUrl, policyGate, hopFn)
@@ -302,33 +316,17 @@ export async function fetchMobileLinkPreview(input: {
   const work = withSlot<MobileLinkPreviewResult>(async () => {
     try {
       const matched = matchMediaProvider(validated.url);
-      if (matched?.itunesLookupUrl) {
-        const rich = await fetchProviderPreview(
+      const rich =
+        matched &&
+        (await fetchProviderPreview(
           input.url,
           targetUrl,
           validated.domain,
-          matched.itunesLookupUrl,
-          true,
-          matched.siteName,
           matched,
           policyGate,
           hopFn,
-        );
-        if (rich) return { ok: true, preview: rich };
-      } else if (matched?.oembedUrl) {
-        const rich = await fetchProviderPreview(
-          input.url,
-          targetUrl,
-          validated.domain,
-          matched.oembedUrl,
-          false,
-          matched.siteName,
-          matched,
-          policyGate,
-          hopFn,
-        );
-        if (rich) return { ok: true, preview: rich };
-      }
+        ));
+      if (rich) return { ok: true, preview: rich };
 
       const { resp, finalUrl, finalDomain } = await fetchWithRedirects(
         targetUrl,

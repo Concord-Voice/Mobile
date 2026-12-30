@@ -13,7 +13,6 @@ export interface ParsedLinkMetadata {
   readonly description: string | null;
   readonly siteName: string | null;
   readonly imageUrl: string | null;
-  readonly audioUrl: string | null;
   readonly durationSeconds: number | null;
   readonly mobileUrl: string | null;
 }
@@ -60,14 +59,14 @@ export function decodeHtmlEntities(input: string): string {
       break;
     }
     out += input.slice(i, amp);
-    const semi = input.indexOf(';', amp + 1);
+    // Look only where an entity can end, or a page of bare "&" takes quadratic time.
+    const entity = input.slice(amp + 1, amp + 13);
+    const semi = entity.indexOf(';');
     const decoded =
-      semi !== -1 && semi - amp <= 12
-        ? decodeEntityToken(input.slice(amp + 1, semi))
-        : null;
+      semi === -1 ? null : decodeEntityToken(entity.slice(0, semi));
     if (decoded !== null) {
       out += decoded;
-      i = semi + 1;
+      i = amp + semi + 2;
     } else {
       out += '&';
       i = amp + 1;
@@ -160,8 +159,6 @@ interface MetaAccumulator {
   ogImage?: string;
   twitterImage?: string;
   twitterImageSrc?: string;
-  ogAudioSecure?: string;
-  ogAudio?: string;
   musicDuration?: string;
   videoDuration?: string;
   mobileAlternate?: string;
@@ -178,8 +175,6 @@ const META_KEY_MAP: Readonly<Record<string, keyof MetaAccumulator>> = {
   'og:image': 'ogImage',
   'twitter:image': 'twitterImage',
   'twitter:image:src': 'twitterImageSrc',
-  'og:audio:secure_url': 'ogAudioSecure',
-  'og:audio': 'ogAudio',
   'music:duration': 'musicDuration',
   'video:duration': 'videoDuration',
 };
@@ -233,10 +228,9 @@ function resolveImageUrl(
   }
 }
 
-function registrableTail(hostname: string): string {
-  const parts = hostname.toLowerCase().split('.').filter(Boolean);
-  if (parts.length <= 2) return parts.join('.');
-  return parts.slice(-2).join('.');
+/** The host without a leading www, m or mobile label. */
+function siteHost(hostname: string): string {
+  return hostname.replace(/^(?:www|m|mobile)\./, '');
 }
 
 function resolveMobileAlternateUrl(
@@ -250,8 +244,8 @@ function resolveMobileAlternateUrl(
     const alt = new URL(resolved);
     if (alt.username || alt.password) return null;
     if (alt.port !== '' && alt.port !== '443') return null;
-    // Only accept mobile alternates on the same registrable domain.
-    if (registrableTail(alt.hostname) !== registrableTail(base.hostname)) {
+    // Comparing the last two labels would accept another site under co.uk or github.io.
+    if (siteHost(alt.hostname) !== siteHost(base.hostname)) {
       return null;
     }
     return alt.toString();
@@ -310,6 +304,7 @@ function stepHtmlHeadToken(
       acc.docTitle = html.slice(next, closeTitle);
       return skipToClosingTag(lowerHtml, closeTitle, 'title');
     }
+    acc.docTitle = ''; // Never closed, so later titles need no search.
     return next;
   }
   if (tagName === 'meta') {
@@ -332,7 +327,8 @@ export function extractHtmlMetadata(
   baseUrl: string,
 ): ParsedLinkMetadata {
   const acc: MetaAccumulator = {};
-  const lowerHtml = html.toLowerCase();
+  // ASCII only: some letters change length in lower case, which would shift the offsets.
+  const lowerHtml = html.replace(/[A-Z]+/g, s => s.toLowerCase());
   let i = 0;
 
   while (i < html.length) {
@@ -360,7 +356,6 @@ export function extractHtmlMetadata(
         acc.twitterImageSrc,
       baseUrl,
     ),
-    audioUrl: resolveImageUrl(acc.ogAudioSecure ?? acc.ogAudio, baseUrl),
     durationSeconds: parseDurationSeconds(
       acc.musicDuration ?? acc.videoDuration,
     ),

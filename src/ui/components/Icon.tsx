@@ -6,7 +6,6 @@ import Svg, {
   Line,
   Path,
   Polyline,
-  Rect,
 } from 'react-native-svg';
 
 export type IconName =
@@ -23,46 +22,25 @@ export type IconName =
   | 'chevron-down'
   | 'more-horizontal'
   | 'reply'
-  | 'pencil'
-  | 'copy'
-  | 'trash-2'
   | 'user-minus'
   | 'ban'
   | 'message-square'
   | 'users'
   | 'bell'
-  | 'settings'
-  | 'palette'
-  | 'lock'
-  | 'plus'
   | 'x'
-  | 'check'
-  | 'send'
-  | 'folder'
-  | 'shield'
-  | 'key-round';
+  | 'folder';
 
 export interface IconProps {
   name: IconName;
   size?: number;
   color: string;
-  strokeWidth?: number;
 }
 
 type SvgNode =
   | { tag: 'path'; d: string }
   | { tag: 'circle'; cx: number; cy: number; r: number }
   | { tag: 'line'; x1: number; y1: number; x2: number; y2: number }
-  | { tag: 'polyline'; points: string }
-  | {
-      tag: 'rect';
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-      rx?: number;
-      ry?: number;
-    };
+  | { tag: 'polyline'; points: string };
 
 const ICON_PATHS: Readonly<Record<IconName, readonly SvgNode[]>> = {
   search: [
@@ -134,27 +112,6 @@ const ICON_PATHS: Readonly<Record<IconName, readonly SvgNode[]>> = {
     { tag: 'polyline', points: '9 17 4 12 9 7' },
     { tag: 'path', d: 'M20 18v-2a4 4 0 0 0-4-4H4' },
   ],
-  pencil: [
-    {
-      tag: 'path',
-      d: 'M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z',
-    },
-    { tag: 'path', d: 'm15 5 4 4' },
-  ],
-  copy: [
-    { tag: 'rect', x: 8, y: 8, width: 14, height: 14, rx: 2, ry: 2 },
-    {
-      tag: 'path',
-      d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2',
-    },
-  ],
-  'trash-2': [
-    { tag: 'path', d: 'M3 6h18' },
-    { tag: 'path', d: 'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6' },
-    { tag: 'path', d: 'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2' },
-    { tag: 'line', x1: 10, y1: 11, x2: 10, y2: 17 },
-    { tag: 'line', x1: 14, y1: 11, x2: 14, y2: 17 },
-  ],
   'user-minus': [
     { tag: 'path', d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' },
     { tag: 'circle', cx: 9, cy: 7, r: 4 },
@@ -180,62 +137,9 @@ const ICON_PATHS: Readonly<Record<IconName, readonly SvgNode[]>> = {
     { tag: 'path', d: 'M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9' },
     { tag: 'path', d: 'M10.3 21a1.94 1.94 0 0 0 3.4 0' },
   ],
-  settings: [
-    {
-      tag: 'path',
-      d: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z',
-    },
-    { tag: 'circle', cx: 12, cy: 12, r: 3 },
-  ],
-  palette: [
-    {
-      tag: 'circle',
-      cx: 13.5,
-      cy: 6.5,
-      r: 0.5,
-    },
-    {
-      tag: 'circle',
-      cx: 17.5,
-      cy: 10.5,
-      r: 0.5,
-    },
-    {
-      tag: 'circle',
-      cx: 8.5,
-      cy: 7.5,
-      r: 0.5,
-    },
-    {
-      tag: 'circle',
-      cx: 6.5,
-      cy: 12.5,
-      r: 0.5,
-    },
-    {
-      tag: 'path',
-      d: 'M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z',
-    },
-  ],
-  lock: [
-    { tag: 'rect', x: 3, y: 11, width: 18, height: 11, rx: 2, ry: 2 },
-    { tag: 'path', d: 'M7 11V7a5 5 0 0 1 10 0v4' },
-  ],
-  plus: [
-    { tag: 'path', d: 'M5 12h14' },
-    { tag: 'path', d: 'M12 5v14' },
-  ],
   x: [
     { tag: 'path', d: 'M18 6 6 18' },
     { tag: 'path', d: 'm6 6 12 12' },
-  ],
-  check: [{ tag: 'path', d: 'M20 6 9 17l-5-5' }],
-  send: [
-    {
-      tag: 'path',
-      d: 'M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z',
-    },
-    { tag: 'path', d: 'm21.854 2.147-10.94 10.939' },
   ],
   folder: [
     {
@@ -243,31 +147,17 @@ const ICON_PATHS: Readonly<Record<IconName, readonly SvgNode[]>> = {
       d: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z',
     },
   ],
-  shield: [
-    {
-      tag: 'path',
-      d: 'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z',
-    },
-  ],
-  'key-round': [
-    {
-      tag: 'path',
-      d: 'M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z',
-    },
-    { tag: 'circle', cx: 16.5, cy: 7.5, r: 0.5 },
-  ],
 };
 
 function renderNode(
   node: SvgNode,
   index: number,
   color: string,
-  strokeWidth: number,
 ) {
   const key = `${node.tag}-${index}`;
   const common = {
     stroke: color,
-    strokeWidth,
+    strokeWidth: 2,
     strokeLinecap: 'round' as const,
     strokeLinejoin: 'round' as const,
     fill: 'none',
@@ -298,19 +188,6 @@ function renderNode(
       );
     case 'polyline':
       return <Polyline key={key} points={node.points} {...common} />;
-    case 'rect':
-      return (
-        <Rect
-          key={key}
-          x={node.x}
-          y={node.y}
-          width={node.width}
-          height={node.height}
-          rx={node.rx}
-          ry={node.ry}
-          {...common}
-        />
-      );
   }
 }
 
@@ -318,7 +195,6 @@ export function Icon({
   name,
   size = 20,
   color,
-  strokeWidth = 2,
 }: Readonly<IconProps>) {
   const nodes = ICON_PATHS[name];
   return (
@@ -329,7 +205,7 @@ export function Icon({
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      {nodes.map((node, index) => renderNode(node, index, color, strokeWidth))}
+      {nodes.map((node, index) => renderNode(node, index, color))}
     </Svg>
   );
 }

@@ -2,24 +2,17 @@
  * Client-side link preview card matching Desktop LinkPreviewCard.tsx standards:
  * - Explicit IP-disclosure prompt for untrusted domains
  * - Rich provider metadata & CTA (YouTube, Spotify, Apple Music, TikTok, Instagram)
- * - Redirect domain badge when finalDomain differs from original hostname
+ * - The real host always shown, and confirmed before the link opens
  * - Prefers safe mobile alternate URL (`preferredUrl ?? finalUrl`) when opening
  */
 import { useEffect, useState } from 'react';
-import {
-  Alert,
-  Image,
-  Linking,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   fetchMobileLinkPreview,
   type MobileLinkPreviewData,
 } from '../../services/linkPreviewService';
 import { useLinkPreviewStore } from '../../stores/linkPreviewStore';
+import { useSecurityStore } from '../../stores/securityStore';
 import {
   deriveTrustDomain,
   evaluateLinkPreviewPolicy,
@@ -29,6 +22,7 @@ import {
 } from '../../utils/linkPreview';
 import { bodyFontStyle, radii, useTheme } from '../theme';
 import { Icon } from './Icon';
+import { confirmOpenLink } from './MessageMarkdown';
 
 export interface LinkPreviewCardProps {
   readonly messageId: string;
@@ -45,6 +39,7 @@ const ERROR_COPY: Readonly<Partial<Record<LinkPreviewErrorReason, string>>> = {
   rate_limited: 'Too many previews requested. Try again shortly.',
   unsupported_content: 'This link is not a previewable web page.',
   no_metadata: 'No preview metadata available.',
+  policy_denied: 'This link leads to a site you have not trusted.',
 };
 
 const PROVIDER_CTA: Readonly<Record<LinkPreviewProvider, string>> = {
@@ -60,12 +55,6 @@ function formatDuration(seconds: number | null | undefined): string | null {
   const mins = Math.floor(seconds / 60);
   const secs = Math.floor(seconds % 60);
   return `${mins}:${String(secs).padStart(2, '0')}`;
-}
-
-function openExternalUrl(url: string): void {
-  Linking.openURL(url).catch(() => {
-    Alert.alert('Unable to open link', 'Could not open this link on your device.');
-  });
 }
 
 export function LinkPreviewCard({
@@ -89,9 +78,17 @@ export function LinkPreviewCard({
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<LinkPreviewErrorReason | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const locked = useSecurityStore(s => s.locked);
   const [trustError, setTrustError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (locked) {
+      // The card stays mounted under the lock screen, so it drops its copy too.
+      setPreview(null);
+      setLoading(false);
+      return;
+    }
     if (mode === 'prompt' || isDismissed) return;
     const cached = getCachedPreview(canonicalUrl);
     if (cached) {
@@ -126,7 +123,16 @@ export function LinkPreviewCard({
     return () => {
       live = false;
     };
-  }, [mode, isDismissed, canonicalUrl, policy, getCachedPreview, cachePreview]);
+  }, [
+    locked,
+    attempt,
+    mode,
+    isDismissed,
+    canonicalUrl,
+    policy,
+    getCachedPreview,
+    cachePreview,
+  ]);
 
   if (isDismissed) return null;
 
@@ -217,8 +223,8 @@ export function LinkPreviewCard({
   }
 
   if (error && !preview) {
-    const msg = ERROR_COPY[error];
-    if (!msg) return null;
+    const msg = ERROR_COPY[error] ?? 'Could not load this preview.';
+    const canRetry = error === 'network_error' || error === 'timeout';
     return (
       <View
         style={[
@@ -229,6 +235,18 @@ export function LinkPreviewCard({
         <Text style={[bodyFontStyle(12), { color: theme.textMuted }]}>
           {msg}
         </Text>
+        {canRetry ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Retry preview for ${hostname}`}
+            hitSlop={8}
+            onPress={() => setAttempt(n => n + 1)}
+          >
+            <Text style={[bodyFontStyle(12, true), { color: theme.linkColor }]}>
+              Retry
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
     );
   }
@@ -236,7 +254,9 @@ export function LinkPreviewCard({
   if (!preview) return null;
 
   const targetUrl = preview.preferredUrl ?? preview.finalUrl;
-  const redirected = preview.finalDomain !== hostname.toLowerCase();
+  // The page picks its own site name, so the real host always stands beside it.
+  const showSiteName =
+    preview.siteName && preview.siteName.toLowerCase() !== preview.finalDomain;
   const meta = preview.mediaMeta;
   const durationLabel = formatDuration(meta?.durationSeconds);
   const subParts = [
@@ -262,8 +282,8 @@ export function LinkPreviewCard({
             { color: theme.textSecondary },
           ]}
         >
-          {preview.siteName || preview.finalDomain}
-          {redirected ? ` → ${preview.finalDomain}` : ''}
+          {preview.finalDomain}
+          {showSiteName ? ` · ${preview.siteName}` : ''}
         </Text>
         <Pressable
           accessibilityRole="button"
@@ -277,7 +297,7 @@ export function LinkPreviewCard({
       <Pressable
         accessibilityRole="link"
         accessibilityLabel={preview.title || targetUrl}
-        onPress={() => openExternalUrl(targetUrl)}
+        onPress={() => confirmOpenLink(targetUrl, new URL(targetUrl).hostname)}
         style={styles.body}
       >
         {preview.thumbnailDataUri ? (
@@ -285,6 +305,7 @@ export function LinkPreviewCard({
             source={{ uri: preview.thumbnailDataUri }}
             style={styles.thumbnail}
             resizeMode="cover"
+            resizeMethod="resize"
           />
         ) : null}
         <Text

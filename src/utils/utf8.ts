@@ -147,16 +147,25 @@ export function utf8DecodeLossy(bytes: Uint8Array): string {
   while (i < bytes.length) {
     const b0 = bytes[i];
     let length = 1;
-    if (b0 >= 0xf0) length = 4;
-    else if (b0 >= 0xe0) length = 3;
-    else if (b0 >= 0xc0) length = 2;
-    try {
-      result += utf8Decode(bytes.subarray(i, i + length));
-      i += length;
-    } catch {
-      result += '\ufffd';
-      i += 1;
+    let min = 0;
+    let code = b0;
+    if (b0 >= 0xf0) {
+      [length, min, code] = [4, 0x10000, b0 & 0x0f];
+    } else if (b0 >= 0xe0) {
+      [length, min, code] = [3, 0x800, b0 & 0x0f];
+    } else if (b0 >= 0xc0) {
+      [length, min, code] = [2, 0x80, b0 & 0x1f];
+    } else if (b0 >= 0x80) {
+      code = -1;
     }
+    for (let k = 1; k < length && code >= 0; k += 1) {
+      const b = bytes[i + k];
+      code = (b & 0xc0) === 0x80 ? (code << 6) | (b & 0x3f) : -1;
+    }
+    const valid =
+      code >= min && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+    result += valid ? String.fromCodePoint(code) : '\ufffd';
+    i += valid ? length : 1;
   }
   return result;
 }

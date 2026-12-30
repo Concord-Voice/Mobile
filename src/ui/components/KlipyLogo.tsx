@@ -1,22 +1,19 @@
 /**
  * Official KLIPY brand wordmark ported verbatim from Desktop
- * `desktop/public/branding/KLIPY/klipy-logo-{dark,light}.svg` to satisfy
+ * `desktop/public/branding/KLIPY/klipy-logo-dark.svg` to satisfy
  * KLIPY ToS Section 4 (no recoloring or modification).
  */
 import Svg, { G, Path } from 'react-native-svg';
 
 export interface KlipyLogoProps {
-  /** Use the white wordmark for dark backgrounds (default true). */
-  dark?: boolean;
   height?: number;
 }
 
 const VIEWBOX_W = 397.7;
 const VIEWBOX_H = 137.1;
 
-export function KlipyLogo({ dark = true, height = 14 }: Readonly<KlipyLogoProps>) {
+export function KlipyLogo({ height = 14 }: Readonly<KlipyLogoProps>) {
   const width = (VIEWBOX_W / VIEWBOX_H) * height;
-  const wordmarkFill = dark ? '#FFFFFF' : '#000000';
   return (
     <Svg
       width={width}
@@ -26,19 +23,19 @@ export function KlipyLogo({ dark = true, height = 14 }: Readonly<KlipyLogoProps>
     >
       <G>
         <Path
-          fill={wordmarkFill}
+          fill="#FFFFFF"
           d="M217.8,137.1h-21c-2.4,0-4.3-1.9-4.3-4.3V42.9c0-2.4,1.9-4.3,4.3-4.3h21c2.4,0,4.3,1.9,4.3,4.3v89.9C222.1,135.2,220.2,137.1,217.8,137.1z"
         />
         <Path
-          fill={wordmarkFill}
+          fill="#FFFFFF"
           d="M144.8,106.9v-64c0-2.4-1.9-4.3-4.3-4.3h-21c-2.4,0-4.3,1.9-4.3,4.3v68.3v21.6c0,2.4,1.9,4.3,4.3,4.3h25.2H182c2.4,0,4.3-1.9,4.3-4.3v-17.3c0-2.4-1.9-4.3-4.3-4.3h-33C146.7,111.2,144.8,109.3,144.8,106.9z"
         />
         <Path
-          fill={wordmarkFill}
+          fill="#FFFFFF"
           d="M269.3,38.6c-1.1,0-3.4,0-3.5,0h-10.4h-23.1c-2.4,0-4.3,1.9-4.3,4.3v89.9c0,2.4,1.9,4.3,4.3,4.3h21c2.4,0,4.3-1.9,4.3-4.3V108c0-0.8,0.7-1.3,1.4-1.1c10.5,3.1,24.3,3.4,36.2-8.4C320.5,73.2,296.6,38.6,269.3,38.6z M276.7,81.8c-11.2,7.9-23.6-4.5-15.7-15.7c0.3-0.4,0.6-0.7,1-1c11.2-7.9,23.6,4.5,15.7,15.7C277.4,81.2,277,81.5,276.7,81.8z"
         />
         <Path
-          fill={wordmarkFill}
+          fill="#FFFFFF"
           d="M396.5,54.2l-14.4-14.4c-1.6-1.6-4.2-1.6-5.9,0l-23,23c-0.6,0.6-1.7,0.6-2.3,0l-23-23c-1.6-1.6-4.2-1.6-5.9,0l-14.4,14.4c-1.6,1.6-1.6,4.2,0,5.9l29.6,29.6c0.3,0.3,0.5,0.8,0.5,1.2V133c0,2.3,1.9,4.1,4.1,4.1h20.4c2.3,0,4.1-1.9,4.1-4.1V90.9c0-0.5,0.2-0.9,0.5-1.2l29.6-29.6C398.1,58.5,398.1,55.8,396.5,54.2z"
         />
         <G>

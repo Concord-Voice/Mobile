@@ -426,7 +426,7 @@ describe('#199 PR 2 — Action, Pins, Emoji, and GIF UI sheets', () => {
     const gifTree = await renderNode(
       <GifPickerSheet
         visible
-        api={{ trendingGifs, searchGifs: jest.fn().mockResolvedValue([]), mediaSource } as unknown as ConcordApi}
+        api={{ klipyCustomerId: jest.fn().mockResolvedValue(null), notifyGifShared: jest.fn().mockResolvedValue(undefined), trendingGifs, searchGifs: jest.fn().mockResolvedValue([]), mediaSource } as unknown as ConcordApi}
         onSelect={jest.fn()}
         onClose={jest.fn()}
       />,
@@ -502,7 +502,7 @@ describe('#199 PR 2 — Action, Pins, Emoji, and GIF UI sheets', () => {
     const tree = await renderNode(
       <GifPickerSheet
         visible
-        api={{ trendingGifs, searchGifs: jest.fn(), mediaSource } as unknown as ConcordApi}
+        api={{ klipyCustomerId: jest.fn().mockResolvedValue(null), notifyGifShared: jest.fn().mockResolvedValue(undefined), trendingGifs, searchGifs: jest.fn(), mediaSource } as unknown as ConcordApi}
         onSelect={onSelect}
         onClose={jest.fn()}
       />,
@@ -620,6 +620,8 @@ describe('#199 PR 2 — Action, Pins, Emoji, and GIF UI sheets', () => {
       api: {
         gif: jest.fn().mockResolvedValue(null),
         blockUser,
+        klipyCustomerId: jest.fn().mockResolvedValue(null),
+        notifyGifShared: jest.fn().mockResolvedValue(undefined),
         trendingGifs,
         searchGifs: jest.fn().mockResolvedValue([]),
         mediaSource,
@@ -859,6 +861,11 @@ describe('#199 PR 2 — ConcordApi message actions & KLIPY search', () => {
         uri: 'https://api.example.com/api/v1/klipy/media?url=https%3A%2F%2Fcdn.klipy.example%2Fcat.gif',
         width: 120,
         height: 90,
+        full: {
+          uri: 'https://api.example.com/api/v1/klipy/media?url=https%3A%2F%2Fcdn.klipy.example%2Fcat.gif',
+          width: 120,
+          height: 90,
+        },
       },
     ]);
     expect(await api.searchGifs('   ')).toEqual([]);

@@ -129,7 +129,11 @@ public enum ConcordEgressPolicy {
       if matchPrefix(v4, [224, 0, 0, 0], bits: 4) { return .tier1("multicast") }
       if matchPrefix(v4, [255, 255, 255, 255], bits: 32) { return .tier1("broadcast") }
       if matchPrefix(v4, [192, 0, 0, 0], bits: 24) { return .tier1("reserved") }
+      if matchPrefix(v4, [192, 0, 2, 0], bits: 24) { return .tier1("reserved") }
+      if matchPrefix(v4, [192, 88, 99, 0], bits: 24) { return .tier1("reserved") }
       if matchPrefix(v4, [198, 18, 0, 0], bits: 15) { return .tier1("reserved") }
+      if matchPrefix(v4, [198, 51, 100, 0], bits: 24) { return .tier1("reserved") }
+      if matchPrefix(v4, [203, 0, 113, 0], bits: 24) { return .tier1("reserved") }
       if matchPrefix(v4, [240, 0, 0, 0], bits: 4) { return .tier1("reserved") }
       if matchPrefix(v4, [127, 0, 0, 0], bits: 8) { return .tier2("loopback") }
       if matchPrefix(v4, [10, 0, 0, 0], bits: 8) { return .tier2("private") }
@@ -153,9 +157,6 @@ public enum ConcordEgressPolicy {
       if matchPrefix(v6, [0xFE, 0xC0] + Array(repeating: 0, count: 14), bits: 10) {
         return .tier1("deprecated_site_local")
       }
-      if matchPrefix(v6, [0x01, 0x00] + Array(repeating: 0, count: 14), bits: 64) {
-        return .tier1("reserved")
-      }
       if matchPrefix(v6, [0x20, 0x01, 0x0D, 0xB8] + Array(repeating: 0, count: 12), bits: 32) {
         return .tier1("reserved")
       }
@@ -170,14 +171,15 @@ public enum ConcordEgressPolicy {
       if matchPrefix(v6, [0x00, 0x64, 0xFF, 0x9B] + Array(repeating: 0, count: 12), bits: 96) {
         return classifyAddress("\(v6[12]).\(v6[13]).\(v6[14]).\(v6[15])")
       }
-      if matchPrefix(v6, [0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01] + Array(repeating: 0, count: 10), bits: 48) {
-        return .tier1("reserved")
-      }
       if v6.prefix(15).allSatisfy({ $0 == 0 }) && v6[15] == 1 {
         return .tier2("loopback")
       }
       if (v6[0] & 0xFE) == 0xFC { return .tier2("ula") }
-      return .publicAddress
+      if matchPrefix(v6, [0x20, 0x01] + Array(repeating: 0, count: 14), bits: 23) {
+        return .tier1("reserved")
+      }
+      // Everything routable is in 2000::/3.
+      return (v6[0] & 0xE0) == 0x20 ? .publicAddress : .tier1("reserved")
     }
 
     return .invalid
@@ -242,7 +244,7 @@ public enum ConcordImagePixelSampler {
     "image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif",
   ])
   private static let maxBytes = 2 * 1024 * 1024
-  /// Sampling needs the full decode, so very large images are left alone.
+  /// Larger images are refused, both for sampling and as preview thumbnails.
   private static let maxPixels = 4096 * 4096
   static let sampleSize = 32
 
@@ -272,7 +274,10 @@ public enum ConcordImagePixelSampler {
       let width = props[kCGImagePropertyPixelWidth] as? Int,
       let height = props[kCGImagePropertyPixelHeight] as? Int,
       width > 0, height > 0, width <= maxPixels / height,
-      let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+      let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceThumbnailMaxPixelSize: sampleSize * 4,
+      ] as CFDictionary)
     else {
       return nil
     }
@@ -400,8 +405,9 @@ public enum ConcordHttpFetcher {
     if ConcordEgressPolicy.isIpLiteralHost(host) {
       throw ConcordLinkPreviewError.blockedAddress
     }
-    // URLSession resolves the name again. A changed answer still has to present a certificate
-    // for this public name before the request is sent, so an internal service cannot reply.
+    // URLSession resolves the name again. A changed answer can still get a TLS hello to a
+    // private address, but it has to present a certificate for this public name before the
+    // request is sent.
     _ = try ConcordEgressPolicy.resolveAndVerifyPublicAddresses(host: host)
 
     let capped = max(1, min(maxBytes, 12 * 1024 * 1024))

@@ -1,10 +1,10 @@
 /**
  * Proxied KLIPY GIF picker matching Desktop `GifPicker.tsx` & KLIPY brand
- * guidelines (Trending / Recent / Categories / Saved tabs, "Search KLIPY"
- * placeholder, save/bookmark toggle, "Powered by" + verbatim KLIPY logo).
+ * guidelines (Trending / Recent / Categories tabs, "Search KLIPY" placeholder,
+ * "Powered by" + verbatim KLIPY logo).
  * All image requests route through Concord's authenticated `/klipy/media` proxy.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FlatList,
   Image,
@@ -18,14 +18,13 @@ import {
 import type { ConcordApi, KlipyGifItem } from '../../core/ConcordApi';
 import { seedGifLookup } from '../../services/gifLookupCache';
 import { describeError } from '../../state/session';
-import { useSavedGifsStore } from '../../stores/savedGifsStore';
 import { bodyFontStyle, radii, spacing, useTheme } from '../theme';
 import { EmptyState } from './EmptyState';
 import { Icon } from './Icon';
 import { KlipyLogo } from './KlipyLogo';
 import { SkeletonList } from './SkeletonList';
 
-type Tab = 'trending' | 'recent' | 'categories' | 'saved';
+type Tab = 'trending' | 'recent' | 'categories';
 
 type ResolvedGifItem = KlipyGifItem & {
   source: { uri: string; headers?: Record<string, string> };
@@ -49,8 +48,19 @@ const TAB_LABELS: Readonly<Record<Tab, string>> = {
   trending: 'Trending',
   recent: 'Recent',
   categories: 'Categories',
-  saved: 'Saved',
 };
+
+async function withSources<T extends { uri: string }>(
+  api: ConcordApi,
+  list: T[],
+) {
+  return Promise.all(
+    list.map(async item => ({
+      ...item,
+      source: await api.mediaSource(item.uri),
+    })),
+  );
+}
 
 export function GifPickerSheet({
   visible,
@@ -59,9 +69,6 @@ export function GifPickerSheet({
   onClose,
 }: Readonly<GifPickerSheetProps>) {
   const theme = useTheme();
-  const savedSlugs = useSavedGifsStore(s => s.slugs);
-  const addSlug = useSavedGifsStore(s => s.addSlug);
-  const removeSlug = useSavedGifsStore(s => s.removeSlug);
 
   const [activeTab, setActiveTab] = useState<Tab>('trending');
   const [query, setQuery] = useState('');
@@ -70,18 +77,10 @@ export function GifPickerSheet({
   const [categories, setCategories] = useState<ResolvedCategoryItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const mountedRef = useRef(true);
   const genRef = useRef(0);
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!visible || !api || typeof api.klipyCustomerId !== 'function') return;
+    if (!visible || !api) return;
     let live = true;
     api
       .klipyCustomerId()
@@ -94,199 +93,82 @@ export function GifPickerSheet({
     };
   }, [visible, api]);
 
-  const visibleTabs = useMemo<Tab[]>(() => {
-    const tabs: Tab[] = ['trending'];
-    if (customerId && typeof api?.recentGifs === 'function') {
-      tabs.push('recent');
-    }
-    if (typeof api?.gifCategories === 'function') {
-      tabs.push('categories');
-    }
-    tabs.push('saved');
-    return tabs;
-  }, [customerId, api]);
+  const visibleTabs: Tab[] = customerId
+    ? ['trending', 'recent', 'categories']
+    : ['trending', 'categories'];
 
+  // Only the Recent tab reads the ID, so its late arrival must not reload Trending.
+  const recentId = activeTab === 'recent' ? customerId : null;
   const loadGifs = useCallback(
-    (tab: Tab, q: string) => {
-      if (!api || typeof api.mediaSource !== 'function') {
-        setItems([]);
-        setCategories([]);
-        setError(null);
-        setLoading(false);
-        return;
-      }
-      const trimmed = q.trim();
+    async (tab: Tab, q: string) => {
+      if (!api) return;
       const gen = ++genRef.current;
+      const live = () => genRef.current === gen;
       setLoading(true);
       setError(null);
-
-      const execute = async () => {
-        try {
-          if (trimmed) {
-            if (typeof api.searchGifs !== 'function') {
-              if (mountedRef.current && genRef.current === gen) setItems([]);
-              return;
-            }
-            const results = await api.searchGifs(trimmed);
-            const resolved = await Promise.all(
-              results.map(async item => ({
-                ...item,
-                source: await api.mediaSource(item.uri),
-              })),
-            );
-            if (mountedRef.current && genRef.current === gen) {
-              setItems(resolved);
-              setCategories([]);
-            }
-            return;
-          }
-
-          if (tab === 'categories' && typeof api.gifCategories === 'function') {
-            const rawCats = await api.gifCategories();
-            const resolvedCats = await Promise.all(
-              rawCats.map(async cat => ({
-                ...cat,
-                source: await api.mediaSource(cat.uri),
-              })),
-            );
-            if (mountedRef.current && genRef.current === gen) {
-              setCategories(resolvedCats);
-              setItems([]);
-            }
-            return;
-          }
-
-          if (
-            tab === 'recent' &&
-            customerId &&
-            typeof api.recentGifs === 'function'
-          ) {
-            const results = await api.recentGifs(customerId);
-            const resolved = await Promise.all(
-              results.map(async item => ({
-                ...item,
-                source: await api.mediaSource(item.uri),
-              })),
-            );
-            if (mountedRef.current && genRef.current === gen) {
-              setItems(resolved);
-              setCategories([]);
-            }
-            return;
-          }
-
-          if (tab === 'saved') {
-            const currentSlugs = useSavedGifsStore.getState().slugs;
-            if (currentSlugs.length === 0 || typeof api.gif !== 'function') {
-              if (mountedRef.current && genRef.current === gen) {
-                setItems([]);
-                setCategories([]);
-              }
-              return;
-            }
-            const settled = await Promise.allSettled(
-              currentSlugs.map(async slug => {
-                const gif = await api.gif(slug);
-                if (!gif) return null;
-                return {
-                  slug,
-                  title: '',
-                  uri: gif.uri,
-                  width: gif.width,
-                  height: gif.height,
-                  source: await api.mediaSource(gif.uri),
-                } as ResolvedGifItem;
-              }),
-            );
-            const resolved: ResolvedGifItem[] = [];
-            for (const entry of settled) {
-              if (entry.status === 'fulfilled' && entry.value) {
-                resolved.push(entry.value);
-              }
-            }
-            if (mountedRef.current && genRef.current === gen) {
-              setItems(resolved);
-              setCategories([]);
-            }
-            return;
-          }
-
-          if (typeof api.trendingGifs !== 'function') {
-            if (mountedRef.current && genRef.current === gen) setItems([]);
-            return;
-          }
-          const results = await api.trendingGifs();
-          const resolved = await Promise.all(
-            results.map(async item => ({
-              ...item,
-              source: await api.mediaSource(item.uri),
-            })),
-          );
-          if (mountedRef.current && genRef.current === gen) {
-            setItems(resolved);
-            setCategories([]);
-          }
-        } catch (err) {
-          if (mountedRef.current && genRef.current === gen) {
-            setError(describeError(err));
-          }
-        } finally {
-          if (mountedRef.current && genRef.current === gen) {
-            setLoading(false);
-          }
+      try {
+        if (tab === 'categories' && !q) {
+          const list = await withSources(api, await api.gifCategories());
+          if (live()) setCategories(list);
+          return;
         }
-      };
-      execute().catch(() => {});
+        let found: Promise<KlipyGifItem[]>;
+        if (q) found = api.searchGifs(q);
+        else if (recentId) found = api.recentGifs(recentId);
+        else found = api.trendingGifs();
+        const list = await withSources(api, await found);
+        if (live()) setItems(list);
+      } catch (err) {
+        if (live()) setError(describeError(err));
+      } finally {
+        if (live()) setLoading(false);
+      }
     },
-    [api, customerId],
+    [api, recentId],
   );
 
+  const searchText = query.trim();
   useEffect(() => {
+    // Each view starts empty, so one tab's result never shows as another's.
+    setItems([]);
+    setCategories([]);
+    setError(null);
+    setLoading(visible);
     if (!visible) {
-      genRef.current += 1;
       setQuery('');
       setActiveTab('trending');
-      setItems([]);
-      setCategories([]);
-      setError(null);
-      setLoading(false);
       return;
     }
-    if (!query.trim()) {
-      loadGifs(activeTab, query);
-      return;
-    }
-    const timer = setTimeout(() => loadGifs(activeTab, query), 250);
-    return () => clearTimeout(timer);
-  }, [visible, activeTab, query, loadGifs]);
+    const timer = setTimeout(
+      () => loadGifs(activeTab, searchText),
+      searchText ? 250 : 0,
+    );
+    return () => {
+      clearTimeout(timer);
+      genRef.current += 1;
+    };
+  }, [visible, activeTab, searchText, loadGifs]);
 
   if (!visible) return null;
 
-  const isSearching = query.trim().length > 0;
+  const isSearching = searchText.length > 0;
 
   const handleSelectGif = (item: ResolvedGifItem) => {
     if (api) {
-      seedGifLookup(api, item.slug, {
-        uri: item.uri,
-        width: item.width,
-        height: item.height,
-      });
-      if (typeof api.notifyGifShared === 'function') {
-        api
-          .notifyGifShared(item.slug, {
-            q: isSearching ? query.trim() : undefined,
-            customerId,
-          })
-          .catch(() => {});
-      }
+      if (item.full) seedGifLookup(api, item.slug, item.full);
+      api
+        .notifyGifShared(item.slug, {
+          q: searchText || undefined,
+          customerId,
+        })
+        .catch(() => {});
     }
     onSelect(item.slug);
     onClose();
   };
 
   const renderEmptyMessage = (): string => {
-    if (isSearching) return `No GIFs found for "${query.trim()}"`;
-    if (activeTab === 'saved') return 'No saved GIFs yet.';
+    if (isSearching) return `No GIFs found for "${searchText}"`;
     if (activeTab === 'recent') {
       return "You haven't shared any GIFs yet. Send one to see it here.";
     }
@@ -295,10 +177,10 @@ export function GifPickerSheet({
   };
 
   const renderContent = () => {
-    if (loading && items.length === 0 && categories.length === 0) {
+    if (loading) {
       return <SkeletonList rows={3} />;
     }
-    if (error && items.length === 0 && categories.length === 0) {
+    if (error) {
       return (
         <View style={styles.errorWrap}>
           <EmptyState title="Couldn't load GIFs" body={error} />
@@ -306,7 +188,7 @@ export function GifPickerSheet({
             accessibilityRole="button"
             accessibilityLabel="Retry loading GIFs"
             style={[styles.retryBtn, { backgroundColor: theme.accent }]}
-            onPress={() => loadGifs(activeTab, query)}
+            onPress={() => loadGifs(activeTab, searchText)}
           >
             <Text style={[bodyFontStyle(14, true), { color: theme.onAccent }]}>
               Retry
@@ -333,7 +215,10 @@ export function GifPickerSheet({
               accessibilityLabel={`Browse ${item.name}`}
               style={[
                 styles.card,
-                { backgroundColor: theme.bgTertiary, borderColor: theme.border },
+                {
+                  backgroundColor: theme.bgTertiary,
+                  borderColor: theme.border,
+                },
               ]}
               onPress={() => setQuery(item.query)}
             >
@@ -364,46 +249,23 @@ export function GifPickerSheet({
         numColumns={2}
         contentContainerStyle={styles.grid}
         columnWrapperStyle={styles.row}
-        renderItem={({ item }) => {
-          const isSaved = savedSlugs.includes(item.slug);
-          return (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={item.title || `Send GIF ${item.slug}`}
-              style={[
-                styles.card,
-                { backgroundColor: theme.bgTertiary, borderColor: theme.border },
-              ]}
-              onPress={() => handleSelectGif(item)}
-            >
-              <Image
-                source={item.source}
-                style={styles.thumb}
-                resizeMode="cover"
-              />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={isSaved ? 'Remove from saved' : 'Save GIF'}
-                hitSlop={6}
-                style={[
-                  styles.saveOverlay,
-                  isSaved ? { backgroundColor: theme.accent } : null,
-                ]}
-                onPress={e => {
-                  e.stopPropagation();
-                  if (isSaved) removeSlug(item.slug);
-                  else addSlug(item.slug);
-                }}
-              >
-                <Icon
-                  name="pin"
-                  size={13}
-                  color={isSaved ? theme.onAccent : '#ffffff'}
-                />
-              </Pressable>
-            </Pressable>
-          );
-        }}
+        renderItem={({ item }) => (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={item.title || `Send GIF ${item.slug}`}
+            style={[
+              styles.card,
+              { backgroundColor: theme.bgTertiary, borderColor: theme.border },
+            ]}
+            onPress={() => handleSelectGif(item)}
+          >
+            <Image
+              source={item.source}
+              style={styles.thumb}
+              resizeMode="cover"
+            />
+          </Pressable>
+        )}
       />
     );
   };
@@ -481,38 +343,18 @@ export function GifPickerSheet({
             </View>
           </View>
 
-          {error && items.length > 0 ? (
-            <View style={styles.inlineError}>
-              <Text
-                accessibilityRole="alert"
-                style={[
-                  bodyFontStyle(13),
-                  styles.inlineErrorText,
-                  { color: theme.danger },
-                ]}
-              >
-                {error}
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Retry loading GIFs"
-                style={[styles.inlineRetryBtn, { borderColor: theme.border }]}
-                onPress={() => loadGifs(activeTab, query)}
-              >
-                <Text style={[bodyFontStyle(12, true), { color: theme.text }]}>
-                  Retry
-                </Text>
-              </Pressable>
-            </View>
-          ) : null}
-
           <View style={styles.body}>{renderContent()}</View>
 
           <View style={[styles.footer, { borderTopColor: theme.border }]}>
-            <Text style={[bodyFontStyle(10.5, true), { color: theme.textSecondary }]}>
+            <Text
+              style={[
+                bodyFontStyle(10.5, true),
+                { color: theme.textSecondary },
+              ]}
+            >
               Powered by
             </Text>
-            <KlipyLogo dark height={14} />
+            <KlipyLogo height={14} />
           </View>
         </View>
       </View>
@@ -597,17 +439,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#ffffff',
   },
-  saveOverlay: {
-    position: 'absolute',
-    top: 4,
-    right: 4,
-    width: 24,
-    height: 24,
-    borderRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(0,0,0,0.55)',
-  },
   footer: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -621,20 +452,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: radii.md,
-  },
-  inlineError: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    paddingHorizontal: spacing.md,
-    paddingBottom: 6,
-  },
-  inlineErrorText: { flex: 1 },
-  inlineRetryBtn: {
-    borderWidth: 1,
-    borderRadius: radii.sm,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
   },
 });
