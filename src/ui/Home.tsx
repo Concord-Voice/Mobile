@@ -137,7 +137,6 @@ export function Home() {
   const stage = useSession(s => s.stage);
   const notice = useSession(s => s.notice);
   const connectionState = useUIStore(s => s.connectionState);
-  const setConnectionState = useUIStore(s => s.setConnectionState);
   const serverUnread = useUnreadStore(s => s.getTotalUnread());
   const conversations = useDMStore(s => s.conversations);
   const dmUnread = useMemo(
@@ -394,7 +393,7 @@ export function Home() {
       />
       <ConnectionBanner
         state={connectionState}
-        onRetry={() => setConnectionState('reconnecting')}
+        onRetry={() => wsClient?.connect()}
       />
       <View style={styles.headerRow}>
         {drawerServer ? (

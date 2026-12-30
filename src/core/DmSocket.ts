@@ -477,14 +477,17 @@ export class DmSocket {
     }
   }
 
-  /** Sends ciphertext and resolves with the server-assigned message id. */
+  /**
+   * Sends ciphertext and resolves with the server-assigned message id and the attachments it
+   * stored: the ack is all the sender gets, as the server does not normally echo a DM back.
+   */
   async send(
     conversationId: string,
     ciphertext: string,
     keyVersion: number,
     nonce: string,
     options?: { replyToId?: string; attachmentIds?: string[] },
-  ): Promise<string> {
+  ): Promise<{ id: string; attachments: Attachment[] }> {
     const data: Record<string, unknown> = {
       conversation_id: conversationId,
       content: ciphertext,
@@ -503,7 +506,7 @@ export class DmSocket {
         f.type === 'dm_message_ack' &&
         f.data.nonce === nonce &&
         typeof f.data.id === 'string'
-          ? f.data.id
+          ? { id: f.data.id, attachments: attachments(f.data.attachments) }
           : undefined,
       'dm_message_ack',
       { conversationId, nonce },

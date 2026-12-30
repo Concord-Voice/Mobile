@@ -232,10 +232,10 @@ describe('#199 PR 2 — DmSocket reply_to_id and dm_typing', () => {
       { conversationId: CID, userId: 'peer-1', username: 'Alice', isTyping: true },
     ]);
 
-    const ackId = await socket.send(CID, 'cipher', 1, 'nonce-1', {
+    const ack = await socket.send(CID, 'cipher', 1, 'nonce-1', {
       replyToId: MID2,
     });
-    expect(ackId).toBe(MID);
+    expect(ack).toEqual({ id: MID, attachments: [] });
     const frames = sent.map(s => JSON.parse(s) as { type: string; data: Record<string, unknown> });
     expect(frames[0]).toEqual({
       type: 'dm_typing',
@@ -726,7 +726,7 @@ describe('#199 PR 2 — Action, Pins, Emoji, and GIF UI sheets', () => {
 
   it('tracks typing expiry and sends replyToId + gifSlug through Conversation.send', async () => {
     const socket = {
-      send: jest.fn().mockResolvedValue(MID),
+      send: jest.fn().mockResolvedValue({ id: MID, attachments: [] }),
       sendTyping: jest.fn(),
       close: jest.fn(),
     };

@@ -163,7 +163,7 @@ test('reaction events cannot satisfy or interfere with a pending send acknowledg
   const sent = socket.send(conversation, 'fixture', 1, 'outgoing');
   emit('message_reaction_added', { ...payload, conversation_id: conversation });
   emit('dm_message_ack', { id: message, nonce: 'outgoing' });
-  await expect(sent).resolves.toBe(message);
+  await expect(sent).resolves.toEqual({ id: message, attachments: [] });
   expect(onReaction).toHaveBeenCalledTimes(1);
   socket.close();
 });

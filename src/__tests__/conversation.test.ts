@@ -110,7 +110,7 @@ function setup(history = [row('m1', '1:hi'), row('m2', '2:rotated', 2)]) {
     onMessageDeleted: null as DmSocket['onMessageDeleted'],
     onDropped: null as (() => void) | null,
     subscribe: jest.fn(async () => {}),
-    send: jest.fn(async () => 'sent-1'),
+    send: jest.fn(async () => ({ id: 'sent-1', attachments: [] as Attachment[] })),
     close: jest.fn(),
   };
   const openSocket = jest.fn(
@@ -882,6 +882,52 @@ test('sends under the current epoch and shows the stored message once', async ()
   ]);
   // Our own echo is not a read receipt; start() sent the only one.
   expect(api.markDmRead).toHaveBeenCalledTimes(1);
+});
+
+test('shows the attachments the server acknowledged on our own message', async () => {
+  const { conv, openSocket } = setup([]);
+  // A real DmSocket over a fake wire: the server sends the sender only this ack, no echo.
+  const reply = (type: string, data: Record<string, unknown>) =>
+    setImmediate(() => wire.onmessage?.({ data: JSON.stringify({ type, data }) }));
+  const wire: SocketLike = {
+    send: raw => {
+      const { type, data } = JSON.parse(raw);
+      if (type === 'subscribe_dm')
+        reply('dm_subscribed', { conversation_id: data.conversation_id });
+      if (type === 'dm_message')
+        reply('dm_message_ack', {
+          id: 'sent-1',
+          nonce: data.nonce,
+          conversation_id: data.conversation_id,
+          attachments: [
+            { id: 'f1', file_type: 'photo', mime_type: 'image/png', file_size: 9 },
+            { id: 'malformed' },
+          ],
+        });
+    },
+    close: jest.fn(),
+    onopen: null,
+    onmessage: null,
+    onerror: null,
+    onclose: null,
+  };
+  openSocket.mockImplementationOnce(
+    async () => Reflect.construct(DmSocket, [wire, 5000, {}]) as DmSocket,
+  );
+  await conv.start();
+  await conv.send('', { attachmentIds: ['f1'] });
+  expect(conv.lines).toEqual([
+    {
+      id: 'sent-1',
+      userId: ME,
+      sender: 'You',
+      text: '',
+      attachments: [
+        { id: 'f1', fileType: 'photo', fileSize: 9, mimeType: 'image/png' },
+      ],
+    },
+  ]);
+  conv.close();
 });
 
 test('moves to a newer epoch a peer uses and retries the lookup after a failure', async () => {
