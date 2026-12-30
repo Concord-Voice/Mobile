@@ -23,7 +23,8 @@ import {
 import { checkBaseUrl, type MfaCodeMethod } from '../core/ConcordApi';
 import { isPasskeyMfaSupported } from '../core/passkey';
 import { isSsoSupported, type SsoProvider } from '../core/sso';
-import { biometricName, useSession } from '../state/session';
+import { forgetServer } from '../e2ee/accountMemory';
+import { biometricName, describeError, useSession } from '../state/session';
 import { BrandMark, ConcordWordmark } from './components/BrandMark';
 import {
   bodyFontStyle,
@@ -184,6 +185,17 @@ export function AuthSubmit(
         </Text>
       )}
     </Pressable>
+  );
+}
+
+/** What `isRegistrationPasswordValid` accepts, in words. */
+export function PasswordRule() {
+  const theme = useTheme();
+  return (
+    <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
+      Use 12–128 UTF-8 bytes and at least three types of characters. Choose
+      from uppercase and lowercase English letters, digits and ASCII symbols.
+    </Text>
   );
 }
 
@@ -750,10 +762,7 @@ function RegisterView({
         secure
         placeholder="12–128 bytes"
       />
-      <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
-        Use 12–128 UTF-8 bytes and at least three types of characters. Choose
-        from uppercase and lowercase English letters, digits and ASCII symbols.
-      </Text>
+      <PasswordRule />
       {showInvite ? (
         <>
           <AuthField
@@ -899,7 +908,7 @@ function ForgotPasswordView({
 export function SignIn() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { signIn, restore, canResume } = useSession();
+  const { signIn, restore, canResume, busy } = useSession();
   const [mode, setMode] = useState<AuthMode>('connection-select');
   const [customServer, setCustomServer] = useState<string | null>(null);
   const [email, setEmail] = useState('');
@@ -920,6 +929,19 @@ export function SignIn() {
 
   // An error about one server must not show on another server's form.
   const clearError = () => useSession.setState({ error: null });
+
+  const forget = () => {
+    clearError();
+    forgetServer(activeServer).then(
+      done => {
+        if (done)
+          useSession.setState({
+            notice: `This device forgot your accounts on ${displayServerHost(activeServer)}.`,
+          });
+      },
+      (error: unknown) => useSession.setState({ error: describeError(error) }),
+    );
+  };
 
   const handleSelectOption = (option: ConnectionOption) => {
     clearError();
@@ -1098,6 +1120,21 @@ export function SignIn() {
                 Don&apos;t have an account? Create one
               </Text>
             </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={forget}
+            >
+              <Text
+                style={[
+                  bodyFontStyle(12.5),
+                  styles.centerLink,
+                  { color: theme.textMuted },
+                ]}
+              >
+                Forget my accounts on this server
+              </Text>
+            </Pressable>
           </View>
         ) : null}
       </ScrollView>
@@ -1155,6 +1192,7 @@ export function MfaCode({
       <Text style={[displayFontStyle(26), { color: theme.text }]}>
         Two-step check
       </Text>
+      <AuthNoticeLine />
       {usable.length === 0 ? (
         <Text style={[bodyFontStyle(15), { color: theme.textSecondary }]}>
           This account needs a passkey, which the app cannot use yet.

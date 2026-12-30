@@ -2,39 +2,12 @@
  * Tests for session app-lock lifecycle:
  * - lockSessionKeys() sets locked=true, clears E2EE keys, nulls handles, calls releaseAll()
  * - reunlockWithBiometrics() re-hydrates handles and unlocks security store
- * - reunlockWithPassword() re-derives handles from closure-only activeLoginKeys and clears on signOut
+ * - reunlockWithPassword() opens the account key again with the descriptor and wrapped key that only the closure holds
  */
-jest.mock('../ConcordCrypto', () => ({
-  clearAttachments: jest.fn(async () => undefined),
-  createIdentityWithPreferences: jest.fn(),
-  createSessionBindingKey: jest.fn(async () => ({
-    keyId: 'bind-1',
-    jwkThumbprint: 'thumb',
-  })),
-  deleteAllSessionBindingKeys: jest.fn(async () => undefined),
-  deleteIdentity: jest.fn(async () => undefined),
-  deleteSession: jest.fn(async () => undefined),
-  deleteSessionBindingKey: jest.fn(async () => undefined),
-  loadIdentityWithPreferences: jest.fn(async () => ({
-    privateKeyHandle: 'bio-id-handle',
-    preferencesKeyHandle: 'bio-prefs-handle',
-    publicKeySpkiBase64: 'spki',
-  })),
-  loadSession: jest.fn(async () => null),
-  nativeErrorCode: () => null,
-  persistIdentityWithPreferences: jest.fn(async () => undefined),
-  randomId: jest.fn(async () => 'machine-1'),
-  releaseAll: jest.fn(async () => undefined),
-  releaseKey: jest.fn(async () => undefined),
-  rewrapIdentityWithPassword: jest.fn(),
-  saveSession: jest.fn(async () => undefined),
-  signSessionRefreshProof: jest.fn(async () => 'proof'),
-  unlockIdentityWithPreferences: jest.fn(async () => ({
-    privateKeyHandle: 'pwd-id-handle',
-    preferencesKeyHandle: 'pwd-prefs-handle',
-    publicKeySpkiBase64: 'spki',
-  })),
-}));
+jest.mock(
+  '../ConcordCrypto',
+  () => jest.requireActual('./support/splitCrypto').native,
+);
 
 jest.mock('../e2ee/e2eeService', () => ({
   e2eeService: {
@@ -61,49 +34,27 @@ jest.mock('../ConcordSecurity', () => ({
   setSecurityPrefs: jest.fn(async () => undefined),
 }));
 
-import * as ConcordCrypto from '../ConcordCrypto';
-import type { ConcordApi, LoginKeys } from '../core/ConcordApi';
+import type { ConcordApi } from '../core/ConcordApi';
 import { e2eeService } from '../e2ee/e2eeService';
 import { createSessionStore } from '../state/session';
 import { useSecurityStore } from '../stores/securityStore';
+import { device, live, native } from './support/splitCrypto';
+import { splitAccount } from './support/splitServer';
 
-const mockedCrypto = jest.mocked(ConcordCrypto);
 const mockedE2ee = jest.mocked(e2eeService);
-
-function makeFakeApi(): ConcordApi {
-  const loginKeys: LoginKeys = {
-    wrappedPrivateKey: 'wrap-b64',
-    keyDerivationSalt: 'salt-b64',
-    keyDerivationAlg: 'argon2id',
-  };
-  return {
-    userId: 'user-1',
-    wsReconnect: { retire: jest.fn() },
-    onExpired: undefined,
-    onTokenRefreshed: undefined,
-    login: jest.fn(async () => ({ kind: 'signed_in' as const, keys: loginKeys })),
-    logout: jest.fn(async () => undefined),
-    saved: jest.fn(() => ({
-      accessToken: 'a1',
-      refreshToken: 'r1',
-      sessionId: 's1',
-      userId: 'user-1',
-    })),
-    restore: jest.fn(),
-    attest: jest.fn(async () => undefined),
-    ensureAttested: jest.fn(async () => undefined),
-  } as unknown as ConcordApi;
-}
 
 describe('session app-lock lifecycle', () => {
   beforeEach(() => {
     useSecurityStore.getState().resetLockState();
     jest.clearAllMocks();
+    live.clear();
+    device.memory = null;
   });
 
   it('locks keys, re-unlocks with biometrics, re-unlocks with password, and clears on signOut', async () => {
-    const fakeApi = makeFakeApi();
-    const store = createSessionStore(() => fakeApi);
+    const server = splitAccount('a@b.c', 'secret');
+    const fakeApi = server.api();
+    const store = createSessionStore(() => fakeApi as unknown as ConcordApi);
 
     await store.getState().signIn('https://api.example.test', 'a@b.c', 'secret');
     expect(store.getState().stage.kind).toBe('signed_in');
@@ -114,37 +65,42 @@ describe('session app-lock lifecycle', () => {
     expect(store.getState().identity).toBeNull();
     expect(store.getState().preferencesKeyHandle).toBeNull();
     expect(mockedE2ee.clearKeys).toHaveBeenCalled();
-    expect(mockedCrypto.releaseAll).toHaveBeenCalled();
-    expect(mockedCrypto.clearAttachments).toHaveBeenCalled();
+    expect(native.releaseAll).toHaveBeenCalled();
+    expect(native.clearAttachments).toHaveBeenCalled();
 
     // Biometric re-unlock restores handles and clears lock state.
     const bioOk = await store.getState().reunlockWithBiometrics();
     expect(bioOk).toBe(true);
     expect(useSecurityStore.getState().locked).toBe(false);
-    expect(store.getState().identity).toBe('bio-id-handle');
-    expect(mockedE2ee.initialize).toHaveBeenCalledWith(
+    const bio = store.getState();
+    expect(live.get(bio.identity as string)).toBe('saved key');
+    expect(mockedE2ee.initialize).toHaveBeenLastCalledWith(
       fakeApi,
-      'bio-id-handle',
-      'bio-prefs-handle',
+      bio.identity,
+      bio.preferencesKeyHandle,
     );
 
-    // Lock again and re-unlock with password using closure-only activeLoginKeys.
+    // Lock again and re-unlock with password using what only the closure holds.
     await store.getState().lockSessionKeys();
     await store.getState().reunlockWithPassword('secret');
     expect(useSecurityStore.getState().locked).toBe(false);
-    expect(store.getState().identity).toBe('pwd-id-handle');
+    const pwd = store.getState();
+    expect(live.get(pwd.identity as string)).toBe(server.accountKey);
+    expect([...live.keys()].sort()).toEqual(
+      [pwd.identity, pwd.preferencesKeyHandle].sort(),
+    );
+    // Nothing went to the server for it.
+    expect(server.requests).toHaveLength(2);
 
     // Wrong password surfaces error and keeps lock active.
     await store.getState().lockSessionKeys();
-    mockedCrypto.unlockIdentityWithPreferences.mockRejectedValueOnce(
-      new Error('Wrong password'),
-    );
     await expect(
       store.getState().reunlockWithPassword('bad'),
-    ).rejects.toThrow('Wrong password');
+    ).rejects.toBeTruthy();
+    expect(live.size).toBe(0);
     expect(useSecurityStore.getState().locked).toBe(true);
 
-    // Sign out clears activeLoginKeys and lock state.
+    // Sign out forgets the wrapped key and lock state.
     await store.getState().signOut();
     expect(store.getState().stage.kind).toBe('signed_out');
     expect(useSecurityStore.getState().locked).toBe(false);

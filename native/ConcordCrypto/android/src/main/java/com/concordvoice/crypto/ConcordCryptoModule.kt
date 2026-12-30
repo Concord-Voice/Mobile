@@ -69,6 +69,7 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
   private val identities =
     ConcordIdentityVault(File(context.noBackupFilesDir, "concord-identity"), strongBox, ::authenticate)
   private val sessions = ConcordSessionVault(File(context.noBackupFilesDir, "concord-session.bin"))
+  private val accountMemory = ConcordAccountMemory(File(context.noBackupFilesDir, "concord-accounts.json"))
   private val bindingVault = ConcordSessionBindingVault(strongBox)
   private val attachments = ConcordAttachmentFiles(File(context.cacheDir, "concord-attachments"))
 
@@ -268,14 +269,6 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
     run(promise) { mapFromStrings(service.createIdentity(password)) }
 
   @ReactMethod
-  fun createIdentityWithPreferences(password: String, promise: Promise) =
-    run(promise) { mapFromStrings(service.createIdentityWithPreferences(password)) }
-
-  @ReactMethod
-  fun rewrapIdentityWithPassword(privateKeyHandle: String, newPassword: String, promise: Promise) =
-    run(promise) { mapFromStrings(service.rewrapIdentityWithPassword(privateKeyHandle, newPassword)) }
-
-  @ReactMethod
   fun publicKeySpki(privateKeyHandle: String, promise: Promise) =
     run(promise) { service.publicKeySpki(privateKeyHandle) }
 
@@ -383,6 +376,15 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
     }
 
   @ReactMethod fun loadSession(promise: Promise) = run(promise, sessionExecutor) { sessions.load() }
+
+  @ReactMethod
+  fun saveAccountMemory(record: String, promise: Promise) =
+    run(promise, sessionExecutor) {
+      accountMemory.save(record)
+      null
+    }
+
+  @ReactMethod fun loadAccountMemory(promise: Promise) = run(promise, sessionExecutor) { accountMemory.load() }
 
   @ReactMethod
   fun deleteSession(promise: Promise) =
@@ -495,6 +497,20 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
   @ReactMethod
   fun rewrapIdentityWithSplitWrapKey(privateKeyHandle: String, wrapKeyHandle: String, promise: Promise) =
     run(promise) { service.rewrapIdentityWithSplitWrapKey(privateKeyHandle, wrapKeyHandle) }
+
+  @ReactMethod
+  fun createIdentityKey(promise: Promise) = run(promise) { mapFromStrings(service.createIdentityKey()) }
+
+  @ReactMethod
+  fun unwrapIdentityWithSplitWrapKey(wrappedPrivateKeyBase64: String, wrapKeyHandle: String, promise: Promise) =
+    run(promise) { mapFromStrings(service.unwrapIdentityWithSplitWrapKey(wrappedPrivateKeyBase64, wrapKeyHandle)) }
+
+  @ReactMethod
+  fun reencryptBlob(ciphertextBase64: String, fromKeyHandle: String, toKeyHandle: String, promise: Promise) =
+    run(promise) { service.reencryptBlob(ciphertextBase64, fromKeyHandle, toKeyHandle) }
+
+  @ReactMethod
+  fun randomBytes(count: Double, promise: Promise) = run(promise) { service.randomBytes(count.toInt()) }
 
   @ReactMethod
   fun decryptMessageV1(envelope: String, channelKeyHandle: String, fields: ReadableArray, promise: Promise) =

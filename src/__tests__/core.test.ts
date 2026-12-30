@@ -11,6 +11,7 @@ import {
   WsReconnectCooldownError,
   WsReconnectGate,
 } from '../core/wsEventBudget';
+import { authText, keyFields, signInFields } from './support/signInFields';
 
 const ME = 'user-mobile';
 const PEER = 'user-peer';
@@ -144,10 +145,10 @@ describe('ConcordApi', () => {
     const pending = await api.register({
       email: 'm@example.test',
       username: 'mobile',
-      password: 'synthetic-pass', // pragma: allowlist secret
+      auth: authText('A'),
+      pendingAuth: authText('B'),
       publicKey: 'UEs=',
-      wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
-      keyDerivationSalt: 'U0FMVA==',
+      keyFields,
       ageConfirmed: true,
       termsAccepted: true,
       privacyAccepted: true,
@@ -155,26 +156,27 @@ describe('ConcordApi', () => {
     expect(calls.find(c => c.key === 'POST /auth/register')?.body).toEqual({
       email: 'm@example.test',
       username: 'mobile',
-      password: 'synthetic-pass', // pragma: allowlist secret
+      password: authText('A'),
+      pending_auth: authText('B'),
       age_confirmation: true,
       terms_accepted: true,
       privacy_accepted: true,
       public_key: 'UEs=',
-      wrapped_private_key: 'V1JBUA==', // pragma: allowlist secret
-      key_derivation_salt: 'U0FMVA==',
-      key_derivation_alg: 'argon2id',
+      ...keyFields,
     });
     await api.confirm(pending, '123456');
     expect(api.userId).toBe(ME);
-    expect(await api.login('m@example.test', 'synthetic-pass')).toEqual({
+    expect(await api.login(signInFields('m@example.test'))).toEqual({
       kind: 'signed_in',
       keys: {
         wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
         keyDerivationSalt: 'U0FMVA==',
         keyDerivationAlg: 'argon2id',
+        names: [ME],
       },
     });
-    expect(calls.find(c => c.key === 'POST /auth/login')?.body).toMatchObject({
+    expect(calls.find(c => c.key === 'POST /auth/login')?.body).toEqual({
+      ...signInFields('m@example.test'),
       remember_me: true,
     });
     const peer = await api.findUserId('peer');
@@ -214,10 +216,10 @@ describe('ConcordApi', () => {
       api.register({
         email: 'm@example.test',
         username: 'mobile',
-        password: 'x'.repeat(12),
+        auth: authText('A'),
+        pendingAuth: authText('B'),
         publicKey: 'UEs=',
-        wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
-        keyDerivationSalt: 'U0FMVA==',
+        keyFields,
         ageConfirmed: true,
         termsAccepted: false,
         privacyAccepted: true,
@@ -256,7 +258,7 @@ describe('ConcordApi', () => {
           : [401, { code: 'invalid_code' }],
     });
     const api = new ConcordApi('https://api.example.test', MACHINE, impl);
-    expect(await api.login('e', 'p')).toEqual({
+    expect(await api.login(signInFields())).toEqual({
       kind: 'mfa',
       challengeToken: 'chal',
       methods: ['totp', 'email'],
@@ -266,8 +268,10 @@ describe('ConcordApi', () => {
     await expect(
       api.verifyMfa('chal', 'email', '000000'),
     ).rejects.toMatchObject({ status: 401 });
-    const keys = await api.verifyMfa('chal', 'email', '424242');
-    expect(keys.keyDerivationAlg).toBe('argon2id');
+    expect(await api.verifyMfa('chal', 'email', '424242')).toMatchObject({
+      kind: 'signed_in',
+      keys: { keyDerivationAlg: 'argon2id' },
+    });
     expect(api.userId).toBe(ME);
     expect(calls.find(c => c.key === 'POST /auth/mfa/verify')?.body).toEqual({
       mfa_challenge_token: 'chal',
@@ -342,7 +346,7 @@ describe('ConcordApi', () => {
       ],
     });
     await expect(api.conversations()).rejects.toThrow('Not signed in');
-    await api.login('e', 'p');
+    await api.login(signInFields());
     expect(await api.conversations()).toEqual([
       { id: 'd1', title: 'Peer P', unreadCount: 3, lastActivity: 't1' },
       { id: 'd2', title: 'Team', unreadCount: 0, lastActivity: 't2' },
@@ -365,7 +369,7 @@ describe('ConcordApi', () => {
           ? [200, { ticket: 'tkt' }]
           : [401, { code: 'token_expired' }],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     expect(await Promise.all([api.wsTicket(), api.wsTicket()])).toEqual([
       'tkt',
       'tkt',
@@ -456,7 +460,7 @@ describe('ConcordApi', () => {
       ],
       'POST /dm/conversations/c1/read': () => [200, {}],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     expect(await api.dmKey('c1')).toEqual({
       wrappedKey: 'd3JhcA==',
       keyVersion: 4,
@@ -537,7 +541,7 @@ describe('ConcordApi', () => {
       ],
       'GET /klipy/gifs/items?slugs=boom&format_filter=gif': () => [500, {}],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     const gif = await api.gif('cat-1');
     expect(gif).toEqual({
       uri: `https://api.example.test/api/v1/klipy/media?url=${encodeURIComponent(
@@ -577,7 +581,7 @@ describe('ConcordApi', () => {
 
   it('hands out the attachment download with the session headers', async () => {
     const { api, calls } = signedIn({});
-    await api.login('e', 'p');
+    await api.login(signInFields());
     const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
     const { url, headers } = await api.attachmentRequest(id);
     expect(url).toBe(`https://api.example.test/api/v1/media/attachments/${id}`);
@@ -631,7 +635,7 @@ describe('ConcordApi', () => {
     const now = jest.spyOn(Date, 'now');
     try {
       now.mockReturnValue(1_000_000);
-      await api.login('e', 'p');
+      await api.login(signInFields());
       const uri = 'https://api.example.test/api/v1/klipy/media?url=x';
       // Fresh: no rotation. A 401 from the GIF proxy may be KLIPY's, so none then either.
       expect((await api.mediaSource(uri)).headers.Authorization).toBe(
@@ -655,7 +659,7 @@ describe('ConcordApi', () => {
     const { api } = signedIn({
       'GET /users/me/privacy': () => [200, { privacy: {} }],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     expect(await api.loadGifsAutomatically()).toBe(false);
   });
 
@@ -669,7 +673,7 @@ describe('ConcordApi', () => {
     expect(api.saved()).toBeNull();
     const rotated = jest.fn();
     api.onRotated = rotated;
-    await api.login('e', 'p');
+    await api.login(signInFields());
     await api.refresh();
     expect(rotated).toHaveBeenCalledTimes(2);
     const saved = api.saved();
@@ -727,7 +731,7 @@ describe('ConcordApi', () => {
       'POST /auth/refresh': () => [401, { code: 'invalid_refresh' }],
       'POST /auth/ws-ticket': () => [401, { code: 'token_expired' }],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     const expired = jest.fn();
     api.onExpired = expired;
     await expect(api.wsTicket()).rejects.toMatchObject({ status: 401 });
@@ -753,7 +757,7 @@ describe('ConcordApi', () => {
       },
       'POST /auth/mfa/verify': () => [401, { code: 'invalid_code' }],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     await expect(api.wsTicket()).rejects.toMatchObject({ status: 401 });
     expect(tickets).toBe(2);
     await expect(api.verifyMfa('c', 'totp', '1')).rejects.toMatchObject({
@@ -791,7 +795,7 @@ describe('ConcordApi', () => {
       MACHINE,
       slow as unknown as typeof fetch,
     );
-    await racing.login('e', 'p');
+    await racing.login(signInFields());
     const rotation = racing.refresh();
     await racing.logout();
     release();
@@ -804,7 +808,7 @@ describe('ConcordApi', () => {
       'POST /auth/logout': () => [500, {}],
     });
     await api.logout();
-    await api.login('e', 'p');
+    await api.login(signInFields());
     await expect(api.logout()).rejects.toMatchObject({ status: 500 });
     expect(() => api.userId).toThrow('Not signed in');
     const logout = calls.find(c => c.key === 'POST /auth/logout');
@@ -819,7 +823,7 @@ describe('ConcordApi', () => {
         { access_token: 'a2', refresh_token: 'r2', session_id: 's2' },
       ],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     const owner = api.wsReconnect;
     owner.recordOverload(30000);
     expect(() => owner.assertCanOpen()).toThrow(WsReconnectCooldownError);
@@ -836,7 +840,7 @@ describe('ConcordApi', () => {
       const { api } = signedIn({
         'POST /auth/refresh': () => [401, { code: 'invalid_refresh' }],
       });
-      await api.login('e', 'p');
+      await api.login(signInFields());
       const owner = api.wsReconnect;
       const activeAtExpiry: boolean[] = [];
       if (observeExpiry)
@@ -870,7 +874,7 @@ describe('ConcordApi', () => {
       MACHINE,
       delayed as unknown as typeof fetch,
     );
-    await api.login('e', 'p');
+    await api.login(signInFields());
     const owner = api.wsReconnect;
     expect(owner.active).toBe(true);
     const loggingOut = api.logout();
@@ -1045,7 +1049,7 @@ describe('ConcordApi', () => {
       'GET /users/search?q=x': () => [200, { users: ['not-an-object'] }],
     });
     const api = new ConcordApi('https://api.example.test', MACHINE, impl);
-    await expect(api.login('e', 'p')).rejects.toThrow('Invalid API response');
+    await expect(api.login(signInFields())).rejects.toThrow('Invalid API response');
     await expect(api.findUserId('x')).rejects.toThrow('Invalid API response');
     expect(calls.every(c => c.headers.Authorization === undefined)).toBe(true);
   });

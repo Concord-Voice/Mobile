@@ -1,8 +1,14 @@
 /**
  * @format
  */
+import { native } from './support/splitCrypto';
 import { ConcordApi } from '../core/ConcordApi';
-import { describeError } from '../state/session';
+import { createSessionStore, describeError } from '../state/session';
+
+jest.mock(
+  '../ConcordCrypto',
+  () => jest.requireActual('./support/splitCrypto').native,
+);
 
 const BASE = 'https://chat.example.test';
 
@@ -29,47 +35,15 @@ function setup(
   return { api, paths };
 }
 
-const keys = {
-  publicKey: 'pub',
-  wrappedPrivateKey: 'wrapped', // pragma: allowlist secret
-  keyDerivationSalt: 'salt',
-};
+const settings = (api: ConcordApi) =>
+  api.credentialSettings({ email: 'a@example.test' });
+
 const senders: Array<[string, (api: ConcordApi) => Promise<unknown>]> = [
-  ['/auth/login', api => api.login('a@example.test', 'pw')],
-  [
-    '/auth/register',
-    api =>
-      api.register({
-        ...keys,
-        email: 'a@example.test',
-        username: 'a',
-        password: 'pw', // pragma: allowlist secret
-        ageConfirmed: true,
-        termsAccepted: true,
-        privacyAccepted: true,
-      }),
-  ],
-  [
-    '/auth/recovery/reset-account',
-    api =>
-      api.recoveryResetAccount({
-        ...keys,
-        recoveryToken: 't',
-        newPassword: 'pw', // pragma: allowlist secret
-      }),
-  ],
-  [
-    '/auth/recovery/reset-password',
-    api =>
-      api.recoveryResetPassword({
-        ...keys,
-        recoveryToken: 't',
-        newPassword: 'pw', // pragma: allowlist secret
-      }),
-  ],
+  ['/auth/credential-settings', settings],
+  ['/auth/recovery/begin', api => api.recoveryBegin('a@example.test')],
 ];
 
-describe('version check before a password is sent', () => {
+describe('version check at the start of every flow that uses a password', () => {
   it.each(senders)('%s sends nothing from an old app', async (path, send) => {
     const { api, paths } = setup({
       status: 200,
@@ -88,6 +62,18 @@ describe('version check before a password is sent', () => {
     expect(current.paths).toEqual(['/client/config', path]);
   });
 
+  it('stops a sign-in of the app before the settings request', async () => {
+    const { api, paths } = setup({
+      status: 200,
+      body: { minVersion: '', minVersionIos: '0.1.10' },
+    });
+    const store = createSessionStore(() => api);
+    await store.getState().signIn(BASE, 'a@example.test', 'a password');
+    expect(store.getState().error).toContain('Update it to continue');
+    expect(paths).toEqual(['/client/config']);
+    expect(native.deriveSplitCredential).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['a server that reports no mobile minimum', { minVersion: '9.0.0' }],
     ['an empty minimum', { minVersion: '', minVersionIos: '' }],
@@ -98,10 +84,10 @@ describe('version check before a password is sent', () => {
     ['an older minimum', { minVersion: '', minVersionIos: '0.0.9' }],
   ])('continues with %s', async (_name, body) => {
     const { api, paths } = setup({ status: 200, body });
-    await expect(api.login('a@example.test', 'pw')).rejects.toMatchObject({
+    await expect(settings(api)).rejects.toMatchObject({
       status: 401,
     });
-    expect(paths).toContain('/auth/login');
+    expect(paths).toContain('/auth/credential-settings');
   });
 
   it('continues when the app does not know its own version', async () => {
@@ -109,10 +95,10 @@ describe('version check before a password is sent', () => {
       { status: 200, body: { minVersion: '', minVersionAndroid: '9.0.0' } },
       null,
     );
-    await expect(api.login('a@example.test', 'pw')).rejects.toMatchObject({
+    await expect(settings(api)).rejects.toMatchObject({
       status: 401,
     });
-    expect(paths).toContain('/auth/login');
+    expect(paths).toContain('/auth/credential-settings');
   });
 
   it('uses the Android minimum on Android', async () => {
@@ -123,7 +109,7 @@ describe('version check before a password is sent', () => {
       },
       { platform: 'android', version: '0.9.9' },
     );
-    await expect(api.login('a@example.test', 'pw')).rejects.toMatchObject({
+    await expect(settings(api)).rejects.toMatchObject({
       code: 'CLIENT_VERSION_TOO_OLD',
     });
     expect(paths).toEqual(['/client/config']);
@@ -136,7 +122,7 @@ describe('version check before a password is sent', () => {
     ['a malformed minimum', 200, { minVersion: '', minVersionIos: 'v9.0.0' }],
   ])('sends nothing after %s', async (_name, status, body) => {
     const { api, paths } = setup({ status, body });
-    await expect(api.login('a@example.test', 'pw')).rejects.toThrow();
+    await expect(settings(api)).rejects.toThrow();
     expect(paths).toEqual(['/client/config']);
   });
 });

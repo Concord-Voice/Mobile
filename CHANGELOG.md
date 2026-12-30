@@ -85,7 +85,10 @@ encrypted direct messages.
 
 ### Security
 
-- **Auth:** When a server needs a newer app, sign-in, sign-up and account recovery now ask you to update before they send your password.
+- **Auth:** Your password no longer leaves your phone. The app derives two separate secrets from it: one signs you in, and the other unlocks your messages and is never sent. Your account is updated at your next sign-in with a password. After that, app versions from before this one cannot sign in to it, so update Concord Voice on every device.
+- **Auth:** The app remembers the identity of each server, and asks you to confirm before it signs in when a server answers with a different one, or when a known server answers at a new address.
+- **Auth:** Resetting your password now needs at least 12 characters and three of these: uppercase letters, lowercase letters, numbers and special characters, as sign-up does.
+- **Auth:** When a server needs a newer app, sign-in, sign-up and account recovery now ask you to update before you continue.
 - **Dependencies:** Moved the build tools to a patched minimatch (GHSA-p9q2-3w37-w9wr). The package is not part of the app.
 - **Dependencies:** Patched local copies of picomatch 2.3.2 and 4.0.7, used by Jest, Metro and React Native's build tools, now contain the upstream fix for CVE-2026-138148. No npm release has the fix yet.
 - **Dependencies:** SonarCloud now checks the app's npm and Ruby dependencies on `main` for known vulnerabilities. Android Gradle dependencies are only partly covered. CocoaPods has no scanner support, but the iOS pods come from React Native npm packages that are scanned, plus the app's own ConcordCrypto module.

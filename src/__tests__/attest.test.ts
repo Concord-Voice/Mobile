@@ -6,6 +6,7 @@ import {
   wrapAttester,
 } from '../ConcordAttest';
 import { ApiError, ConcordApi } from '../core/ConcordApi';
+import { signInFields } from './support/signInFields';
 
 const MACHINE = '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b';
 const KEY = 'a2V5LWlkLW9sZA==';
@@ -96,7 +97,7 @@ async function signedIn(
 ): Promise<ConcordApi> {
   const api = new ConcordApi('https://api.example.test', MACHINE, impl);
   api.attester = a;
-  await api.login('me@example.test', 'pw');
+  await api.login(signInFields());
   return api;
 }
 
@@ -234,7 +235,7 @@ describe('App Attest', () => {
     const api = await signedIn(impl, attester(null));
     await api.conversations();
     await api.logout();
-    await api.login('me@example.test', 'pw');
+    await api.login(signInFields());
     await api.conversations();
     expect(verifyKeys(calls)).toHaveLength(2);
   });

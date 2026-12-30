@@ -43,10 +43,24 @@ class ConcordCryptoParityTest {
     }
   }
 
+  /** A legacy account as a sign-in opens it: the key and the preferences key. */
+  private fun legacyIdentity(service: ConcordCryptoService, password: String): Map<String, String> {
+    val created = service.createIdentity(password)
+    val opened =
+      service.unlockIdentityWithPreferences(
+        password,
+        created.getValue("keyDerivationSalt"),
+        created.getValue("wrappedPrivateKeyBase64"),
+        "argon2id",
+      )
+    assertEquals(created["publicKeySpkiBase64"], opened["publicKeySpkiBase64"])
+    return opened
+  }
+
   @Test fun keyStoreEnforcesSevenPurposeSeparatedKinds() {
     val service = ConcordCryptoService(derive = ::fakeArgon2Str, deriveRaw = ::fakeArgon2)
     val channel = service.generateChannelKey()
-    val created = service.createIdentityWithPreferences("pw-12345678")
+    val created = legacyIdentity(service, "pw-12345678")
     val priv = created.getValue("privateKeyHandle")
     val prefs = created.getValue("preferencesKeyHandle")
     val spki = created.getValue("publicKeySpkiBase64")
@@ -78,9 +92,9 @@ class ConcordCryptoParityTest {
     assertNull(v1Prefs)
   }
 
-  @Test fun recoveryKeyRoundTripWithTwoSaltsAndRewrap() {
+  @Test fun recoveryKeyRoundTripWithTwoSalts() {
     val service = ConcordCryptoService(derive = ::fakeArgon2Str, deriveRaw = ::fakeArgon2)
-    val created = service.createIdentityWithPreferences("old-password")
+    val created = legacyIdentity(service, "old-password")
     val priv = created.getValue("privateKeyHandle")
     val prefs = created.getValue("preferencesKeyHandle")
     val spki = created.getValue("publicKeySpkiBase64")
@@ -96,9 +110,43 @@ class ConcordCryptoParityTest {
         rk,
       )
     assertEquals(spki, recovered["publicKeySpkiBase64"])
-    val rewrapped = service.rewrapIdentityWithPassword(recovered["privateKeyHandle"] as String, "new-password")
-    assertEquals(spki, rewrapped["publicKeySpkiBase64"])
-    assertEquals("argon2id", rewrapped["keyDerivationAlg"])
+    service.store.releaseAll()
+  }
+
+  @Test fun splitCredentialWrapsOpensAndMovesDocuments() {
+    val service = ConcordCryptoService(derive = ::fakeArgon2Str, deriveRaw = ::fakeArgon2)
+    val realm = "11111111-1111-4111-8111-111111111111"
+    fun derive(password: String): Map<String, String> {
+      val subject = service.randomBytes(32)
+      val salt = service.randomBytes(16)
+      val descriptor = """["split-auth-wrap-v1","$realm","$subject",1,"$salt",65536,3,4]"""
+      return service.deriveSplitCredential(password, descriptor, realm)
+    }
+    fun failure(block: () -> Any?) = (runCatching(block).exceptionOrNull() as? ConcordCryptoException)?.failure
+    val first = derive("first")
+    val second = derive("second")
+    val key = service.createIdentityKey()
+    val wrap = first.getValue("wrapKeyHandle")
+    val wrapped = service.rewrapIdentityWithSplitWrapKey(key.getValue("privateKeyHandle"), wrap)
+    val opened = service.unwrapIdentityWithSplitWrapKey(wrapped, wrap)
+    assertEquals(key["publicKeySpkiBase64"], opened["publicKeySpkiBase64"])
+    assertEquals(
+      Failure.AUTHENTICATIONFAILED,
+      failure { service.unwrapIdentityWithSplitWrapKey(wrapped, second.getValue("wrapKeyHandle")) })
+    assertEquals(
+      Failure.WRONGKEYKIND,
+      failure { service.unwrapIdentityWithSplitWrapKey(wrapped, first.getValue("preferencesKeyHandle")) })
+
+    val from = first.getValue("preferencesKeyHandle")
+    val to = second.getValue("preferencesKeyHandle")
+    // Not UTF-8, so a copy that goes through text would change it.
+    val bytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte(), 0xFF.toByte(), 0x00)
+    val old = Base64.getEncoder().encodeToString(ConcordCrypto.seal(bytes, service.store.preferencesKey(from)))
+    val moved = service.reencryptBlob(old, from, to)
+    assertArrayEquals(bytes, ConcordCrypto.open(Base64.getDecoder().decode(moved), service.store.preferencesKey(to)))
+    assertEquals(Failure.AUTHENTICATIONFAILED, failure { service.reencryptBlob(old, to, from) })
+    assertEquals(Failure.WRONGKEYKIND, failure { service.reencryptBlob(old, wrap, to) })
+    for (count in listOf(0, 15, 33)) assertEquals(Failure.INVALIDINPUT, failure { service.randomBytes(count) })
     service.store.releaseAll()
   }
 

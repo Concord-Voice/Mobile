@@ -6,27 +6,51 @@ import {
 } from '../core/registration';
 import {
   clearAttachments,
-  createIdentityWithPreferences,
   createSessionBindingKey,
   deleteAllSessionBindingKeys,
   deleteIdentity,
   deleteSession,
   deleteSessionBindingKey,
-  type KeyDerivationAlg,
+  deriveSplitCredential,
   type KeyHandle,
   loadIdentityWithPreferences,
   loadSession,
   nativeErrorCode,
   persistIdentityWithPreferences,
+  publicKeySpki,
   randomId,
   releaseAll,
-  releaseKey,
-  rewrapIdentityWithPassword,
   saveSession,
   signSessionRefreshProof,
-  unlockIdentityWithPreferences,
+  unwrapIdentityWithSplitWrapKey,
 } from '../ConcordCrypto';
+import {
+  knowsRealm,
+  rememberAccount,
+  SignInStoppedError,
+} from '../e2ee/accountMemory';
 import { e2eeService } from '../e2ee/e2eeService';
+import {
+  type Descriptor,
+  fetchCredentialSettings,
+  newAccountKey,
+  type RecoveredAccount,
+  recoveredAccountFields,
+  releaseBestEffort,
+  type SignInContext,
+} from '../e2ee/splitCredential';
+import {
+  KEY_DOES_NOT_OPEN,
+  opensNothing,
+  prepareSignIn,
+  REFUSED_USERNAME,
+  releaseAttempt,
+  requireSplitKeys,
+  type SignInAttempt,
+  signInFields,
+  UPGRADE_FAILED,
+  upgradeAccount,
+} from '../e2ee/splitSignIn';
 import {
   completeAccountRecoveryWithHandle,
   recoverAccountWithRecoveryKey,
@@ -48,6 +72,7 @@ import {
   clientVersion,
   ConcordApi,
   type LoginKeys,
+  type LoginResult,
   type MfaCodeMethod,
   type RecoveryVerifyResult,
   type SavedSession,
@@ -66,6 +91,7 @@ export type Stage =
       hasRecoveryKey: boolean;
       hasTrustedDevices?: boolean;
       recoveryData?: RecoveryWrappedData;
+      account: RecoveredAccount;
     }
   | { kind: 'mfa'; challengeToken: string; methods: string[] }
   | { kind: 'signed_in'; userId: string };
@@ -79,10 +105,9 @@ export type SessionState = {
   api: ConcordApi | null;
   identity: KeyHandle | null;
   preferencesKeyHandle: KeyHandle | null;
-  needsKeyUpgrade: boolean;
   /** A saved session exists that Face ID can reopen. */
   canResume: boolean;
-  /** Closure-only LoginKeys are available for in-session password re-unlock. */
+  /** The wrapped account key is in memory for in-session password re-unlock. */
   canUnlockWithPassword: boolean;
   restore(): Promise<void>;
   signIn(server: string, email: string, password: string): Promise<void>;
@@ -111,7 +136,6 @@ export type SessionState = {
     privateKeyHandle: KeyHandle,
     newPassword: string,
   ): Promise<void>;
-  upgradeLegacyKeys(currentPassword: string, mfaCode?: string): Promise<void>;
   cancelRecovery(): void;
   sendMfaEmail(): Promise<void>;
   verifyMfa(method: MfaCodeMethod, code: string): Promise<void>;
@@ -124,6 +148,24 @@ export type SessionState = {
 /** Where a session lives; the machine id must match the one the server session was minted for. */
 type Origin = { server: string; machineId: string };
 type Persisted = Origin & SavedSession;
+
+/** What opens the account key again after an app lock. Holds no secret. */
+type PasswordUnlock = {
+  readonly descriptor: Descriptor;
+  readonly wrapped: string;
+};
+
+/** The user went on to something else, so nobody waits for this result. */
+class SupersededError extends Error {}
+
+const CODE_TOO_LATE =
+  'The sign-in waited too long for the code. Sign in again.';
+
+const SECOND_CODE_NOTICE =
+  'Your account now has stronger sign-in protection. To finish, enter one more code.';
+
+const NOT_REMEMBERED =
+  'This device could not remember how this account signs in, so it cannot notice a server that asks for an older, weaker sign-in. The next sign-in tries again.';
 
 const UNLOCK_REASON = 'Unlock your Concord messages';
 
@@ -249,7 +291,11 @@ export function describeError(error: unknown): string {
     return 'The server is busy. Wait a moment, then go back and reopen this conversation.';
   if (error instanceof WsRateLimitedError)
     return 'The server is busy. Try again later.';
-  if (error instanceof MessageStorageCapacityError) return error.message;
+  if (
+    error instanceof MessageStorageCapacityError ||
+    error instanceof SignInStoppedError
+  )
+    return error.message;
   if (error instanceof ApiError) return describeApiError(error);
   // No native code emits a password-specific case: a wrong password and a tampered key both
   // fail AES-GCM authentication. Any native crypto failure is a device-side failure, not a network one.
@@ -267,12 +313,6 @@ export function describeError(error: unknown): string {
     /^(Invalid API base URL|Plain http)/.test(error.message)
   ) {
     return 'Enter a server address like https://chat.example.com.';
-  }
-  if (
-    error instanceof Error &&
-    error.message.startsWith('Unsupported key derivation')
-  ) {
-    return 'This account uses an older key format the app cannot open yet.';
   }
   return 'Could not reach the server. Check your connection.';
 }
@@ -329,6 +369,7 @@ function toRecoveryResetStage(
     hasRecoveryKey: result.hasRecoveryKey,
     hasTrustedDevices: result.hasTrustedDevices,
     recoveryData,
+    account: { credential: result.credential, publicKey: result.publicKey },
   };
 }
 
@@ -342,45 +383,47 @@ export function createSessionStore(
   },
 ) {
   // Held only between the password step and the MFA step, never in state.
-  // Monotonic TTL matches the server's 15-minute challenge window so OS autofill
+  // This limit matches the server's 15-minute challenge window so OS autofill
   // and switching to Mail/Authenticator never prematurely abort sign-in.
-  const PENDING_PASSWORD_TTL_MS = 15 * 60_000;
-  let pendingPassword: string | null = null;
-  let pendingPasswordExpiresAt = 0;
+  const ATTEMPT_TTL_MS = 15 * 60_000;
+  let heldAttempt: SignInAttempt | null = null;
+  let heldAttemptExpiresAt = 0;
+  let heldAttemptTimer: ReturnType<typeof setTimeout> | undefined;
   // Held only between native keygen in beginRegister and confirm/cancel.
-  let pendingRegistrationHandle: KeyHandle | null = null;
-  let pendingRegistrationPrefsHandle: KeyHandle | null = null;
-  let pendingRegistrationKeys: LoginKeys | null = null;
+  let pendingRegistration: {
+    readonly privateKeyHandle: KeyHandle;
+    readonly preferencesKeyHandle: KeyHandle;
+    readonly publicKey: string;
+    readonly names: readonly string[];
+    readonly unlock: PasswordUnlock;
+  } | null = null;
   let registeringInFlight = false;
-  // Held only in closure memory while signed in so app-lock password re-unlock can
-  // re-derive the native identity handle without persisting LoginKeys to Zustand state.
-  let activeLoginKeys: LoginKeys | null = null;
+  // Held only in closure memory while signed in, so that the password can open the
+  // account key again after an app lock.
+  let passwordUnlock: PasswordUnlock | null = null;
   // Where the current api points, for persisting and forgetting its session.
   let origin: Origin | null = null;
-  // Per-account KDF floor: once an account unlocks with or upgrades to argon2id,
-  // refuse any subsequent server response claiming pbkdf2.
-  const kdfFloorByAccount = new Map<string, 'argon2id'>();
 
-  const setPendingPassword = (value: string | null) => {
-    pendingPassword = value;
-    pendingPasswordExpiresAt = value ? Date.now() + PENDING_PASSWORD_TTL_MS : 0;
+  const dropAttempt = () => {
+    clearTimeout(heldAttemptTimer);
+    if (heldAttempt) releaseAttempt(heldAttempt);
+    heldAttempt = null;
   };
 
-  const readPendingPassword = (): string | null => {
-    if (pendingPassword !== null && Date.now() > pendingPasswordExpiresAt) {
-      setPendingPassword(null);
-    }
-    return pendingPassword;
+  const holdAttempt = (attempt: SignInAttempt, expireAttempt: () => void) => {
+    dropAttempt();
+    heldAttempt = attempt;
+    heldAttemptExpiresAt = Date.now() + ATTEMPT_TTL_MS;
+    // It holds the password. A paused app runs no timer, so `verifyMfa` checks the time too.
+    heldAttemptTimer = setTimeout(expireAttempt, ATTEMPT_TTL_MS);
   };
 
-  const releasePendingRegistration = async () => {
-    const handle = pendingRegistrationHandle;
-    const prefs = pendingRegistrationPrefsHandle;
-    pendingRegistrationHandle = null;
-    pendingRegistrationPrefsHandle = null;
-    pendingRegistrationKeys = null;
-    if (handle) await releaseKey(handle).catch(ignoreCleanupError);
-    if (prefs) await releaseKey(prefs).catch(ignoreCleanupError);
+  const releasePendingRegistration = () => {
+    releaseBestEffort(
+      pendingRegistration?.privateKeyHandle,
+      pendingRegistration?.preferencesKeyHandle,
+    );
+    pendingRegistration = null;
   };
 
   /** Drops the saved session and the Face ID copy of the identity, retrying once; rejects if either survives. */
@@ -396,10 +439,41 @@ export function createSessionStore(
       try {
         await work();
       } catch (error) {
-        set({ error: describeError(error) });
+        if (!(error instanceof SupersededError))
+          set({ error: describeError(error) });
       } finally {
         set({ busy: false });
       }
+    };
+
+    const expireAttempt = () => {
+      dropAttempt();
+      if (get().stage.kind !== 'mfa') return;
+      const { api } = get();
+      api?.wsReconnect.retire();
+      api?.logout().catch(ignoreCleanupError);
+      set({
+        stage: { kind: 'signed_out' },
+        api: null,
+        notice: null,
+        error: CODE_TOO_LATE,
+      });
+    };
+
+    /** Where a sign-in, sign-up or recovery goes, while `api` is the live one. */
+    const contextOf = async (api: ConcordApi): Promise<SignInContext> => {
+      const savedServer = await loadSession().then(
+        raw =>
+          raw === null ? null : (parsePersisted(raw)?.server ?? 'unknown'),
+        () => 'unknown',
+      );
+      return {
+        api,
+        savedServer,
+        assertCurrent: () => {
+          if (get().api !== api) throw new SupersededError();
+        },
+      };
     };
 
     /** knownUserId: the account a resumed session belongs to, before any stage says so. */
@@ -412,15 +486,14 @@ export function createSessionStore(
         // The api has already dropped its session, so its userId is gone: read ours.
         const { stage } = get();
         const userId = stage.kind === 'signed_in' ? stage.userId : knownUserId;
-        setPendingPassword(null);
-        activeLoginKeys = null;
-        releasePendingRegistration().catch(ignoreCleanupError);
+        dropAttempt();
+        passwordUnlock = null;
+        releasePendingRegistration();
         set({
           stage: { kind: 'signed_out' },
           api: null,
           identity: null,
           preferencesKeyHandle: null,
-          needsKeyUpgrade: false,
           canResume: false,
           canUnlockWithPassword: false,
           notice: null,
@@ -472,7 +545,12 @@ export function createSessionStore(
         // Sign in on every launch, drop any older record so it is not offered, and say why.
         const code = nativeErrorCode(error);
         console.warn(`Biometric unlock not saved: ${code ?? 'unknown'}`);
-        if (get().api === api) set({ notice: persistNotice(code) });
+        if (get().api === api)
+          set({
+            notice: [get().notice, persistNotice(code)]
+              .filter(Boolean)
+              .join('\n'),
+          });
         await deleteSession().catch(ignoreCleanupError);
         return;
       } finally {
@@ -483,87 +561,189 @@ export function createSessionStore(
       if (get().api === api) set({ canResume: true });
     };
 
-    const finish = async (
-      api: ConcordApi,
-      keys: LoginKeys,
-      password: string,
+    /** Opens the account key. Releases the wrap key, and on a failure both keys. */
+    const unwrapAccountKey = async (
+      wrapped: string,
+      keys: Pick<SignInAttempt, 'wrapKeyHandle' | 'preferencesKeyHandle'>,
     ) => {
-      setPendingPassword(null);
-      if (keys.keyDerivationAlg !== 'argon2id' && keys.keyDerivationAlg !== 'pbkdf2') {
-        if (get().api === api) {
-          await api.logout().catch(ignoreCleanupError);
-          set({ stage: { kind: 'signed_out' }, api: null });
-        }
-        throw new Error(`Unsupported key derivation: ${keys.keyDerivationAlg}`);
-      }
-      const acctKey = origin ? account({ ...origin, userId: api.userId }) : api.userId;
-      if (
-        keys.keyDerivationAlg === 'pbkdf2' &&
-        kdfFloorByAccount.get(acctKey) === 'argon2id'
-      ) {
-        if (get().api === api) {
-          await api.logout().catch(ignoreCleanupError);
-          set({ stage: { kind: 'signed_out' }, api: null });
-        }
-        throw new Error('Unsupported key derivation downgrade');
-      }
-      let unlocked: {
-        privateKeyHandle: KeyHandle;
-        preferencesKeyHandle: KeyHandle;
-      };
       try {
-        unlocked = await unlockIdentityWithPreferences(
-          password,
-          keys.keyDerivationSalt,
-          keys.wrappedPrivateKey,
-          keys.keyDerivationAlg as KeyDerivationAlg,
-        );
+        return await unwrapIdentityWithSplitWrapKey(wrapped, keys.wrapKeyHandle);
       } catch (error) {
-        // Without the key the app is useless, so the fresh server session goes too.
-        if (get().api !== api) return;
-        await api.logout().catch(ignoreCleanupError);
-        set({ stage: { kind: 'signed_out' }, api: null });
+        releaseBestEffort(keys.preferencesKeyHandle);
+        throw error;
+      } finally {
+        releaseBestEffort(keys.wrapKeyHandle);
+      }
+    };
+
+    /** Opens the account key of a new session. Takes over the handles of `attempt`. */
+    const openAccountKey = async (
+      attempt: SignInAttempt,
+      keys: LoginKeys,
+    ) => {
+      try {
+        requireSplitKeys(attempt, keys);
+      } catch (error) {
+        releaseAttempt(attempt);
         throw error;
       }
+      try {
+        return await unwrapAccountKey(keys.wrappedPrivateKey, attempt);
+      } catch (error) {
+        throw opensNothing(error)
+          ? new SignInStoppedError(KEY_DOES_NOT_OPEN)
+          : error;
+      }
+    };
+
+    const finish = async (
+      api: ConcordApi,
+      attempt: SignInAttempt,
+      keys: LoginKeys,
+    ) => {
+      const { privateKeyHandle, publicKeySpkiBase64 } = await openAccountKey(
+        attempt,
+        keys,
+      );
+      const { preferencesKeyHandle } = attempt;
       // Signed out (or signed in elsewhere) while unlocking: drop these keys.
       if (get().api !== api) {
-        await Promise.allSettled([
-          releaseKey(unlocked.privateKeyHandle),
-          releaseKey(unlocked.preferencesKeyHandle),
-          api.logout(),
-        ]);
+        releaseBestEffort(privateKeyHandle, preferencesKeyHandle);
+        await api.logout().catch(ignoreCleanupError);
         return;
       }
-      const needsKeyUpgrade = keys.keyDerivationAlg === 'pbkdf2';
-      if (!needsKeyUpgrade) {
-        kdfFloorByAccount.set(acctKey, 'argon2id');
-      }
-      activeLoginKeys = keys;
-      e2eeService.initialize(
-        api,
-        unlocked.privateKeyHandle,
-        unlocked.preferencesKeyHandle,
-      );
+      passwordUnlock = {
+        descriptor: attempt.settings.descriptor,
+        wrapped: keys.wrappedPrivateKey,
+      };
+      e2eeService.initialize(api, privateKeyHandle, preferencesKeyHandle);
       set({
-        identity: unlocked.privateKeyHandle,
-        preferencesKeyHandle: unlocked.preferencesKeyHandle,
-        needsKeyUpgrade,
+        identity: privateKeyHandle,
+        preferencesKeyHandle,
         canUnlockWithPassword: true,
         stage: { kind: 'signed_in', userId: api.userId },
+        notice: null,
       });
-      if (needsKeyUpgrade) {
-        // Do not persist a legacy PBKDF2 identity; keep needsKeyUpgrade visible
-        // until upgraded to Argon2id.
-        set({
-          notice:
-            'Upgrade your account encryption keys to Argon2id in Encryption Keys to enable biometric unlock.',
-        });
-        return;
-      }
-      await remember(
+      await keepAccount(
         api,
-        unlocked.privateKeyHandle,
-        unlocked.preferencesKeyHandle,
+        [attempt.name, ...keys.names],
+        publicKeySpkiBase64,
+        privateKeyHandle,
+        preferencesKeyHandle,
+      );
+    };
+
+    /** Remembers a split account that just signed in, and then keeps its session. */
+    const keepAccount = async (
+      api: ConcordApi,
+      names: readonly string[],
+      publicKey: string,
+      identity: KeyHandle,
+      preferencesKeyHandle: KeyHandle,
+    ) => {
+      const noted = await rememberAccount(
+        api.apiOrigin,
+        names,
+        publicKey,
+        true,
+      ).then(
+        () => true,
+        () => false,
+      );
+      if (get().api !== api) return;
+      if (!noted) set({ notice: NOT_REMEMBERED });
+      await remember(api, identity, preferencesKeyHandle);
+    };
+
+    /** The key of a saved session. A failure costs only the memory: the next launch tries again. */
+    const noteSavedKey = async (
+      server: string,
+      names: readonly string[],
+      identity: KeyHandle,
+    ) => {
+      try {
+        await rememberAccount(server, names, await publicKeySpki(identity), false);
+      } catch {
+        console.warn('Could not remember this account');
+      }
+    };
+
+    /**
+     * Follows a sign-in answer to its end. A legacy account is upgraded and signs in again,
+     * which can ask for a second MFA code. Takes over the handles of `attempt`. A failure
+     * ends the sign-in: a session without the key is useless, and a challenge works once.
+     */
+    const proceed = async (
+      context: SignInContext,
+      attempt: SignInAttempt,
+      answer: LoginResult,
+    ) => {
+      const { api } = context;
+      let current: SignInAttempt | null = attempt;
+      let result = answer;
+      try {
+        // The second round is for an account that changed during the first upgrade.
+        for (let upgrades = 0; ; upgrades++) {
+          context.assertCurrent();
+          if (result.kind === 'signed_in') {
+            const ready: SignInAttempt = current;
+            current = null;
+            await finish(api, ready, result.keys);
+            return;
+          }
+          if (result.kind === 'mfa') {
+            holdAttempt(current, expireAttempt);
+            set({
+              stage: {
+                kind: 'mfa',
+                challengeToken: result.challengeToken,
+                methods: result.methods,
+              },
+              notice: current.upgraded ? SECOND_CODE_NOTICE : null,
+            });
+            current = null;
+            return;
+          }
+          if (upgrades === 2) throw new SignInStoppedError(UPGRADE_FAILED);
+          const next: SignInAttempt = await upgradeAccount(
+            result.offer,
+            current,
+            context,
+          );
+          releaseAttempt(current);
+          current = next;
+          result = await api.login(signInFields(next));
+        }
+      } catch (error) {
+        // Without a session this still removes the device key of the attempt.
+        await api.logout().catch(ignoreCleanupError);
+        if (get().api !== api) throw new SupersededError();
+        set({ stage: { kind: 'signed_out' }, api: null, notice: null });
+        throw error;
+      } finally {
+        if (current) releaseAttempt(current);
+      }
+    };
+
+    /**
+     * For a restored session: claims the server's identity when this device has none for the
+     * address, and remembers the account's public key under its names too. Derives nothing,
+     * and never ends the session.
+     */
+    const settleRestoredSession = async (
+      api: ConcordApi,
+      identity: KeyHandle,
+    ) => {
+      const me = await api.getMe();
+      if (!(await knowsRealm(api.apiOrigin)))
+        await fetchCredentialSettings(
+          me.email || me.username,
+          await contextOf(api),
+        ).catch(ignoreCleanupError);
+      await noteSavedKey(
+        api.apiOrigin,
+        [me.id, me.email, me.username],
+        identity,
       );
     };
 
@@ -604,16 +784,6 @@ export function createSessionStore(
       return kind === 'starting' || kind === 'signed_out';
     };
 
-    const releaseBundle = async (bundle: {
-      privateKeyHandle: KeyHandle;
-      preferencesKeyHandle: KeyHandle | null;
-    }) => {
-      await releaseKey(bundle.privateKeyHandle).catch(ignoreCleanupError);
-      if (bundle.preferencesKeyHandle) {
-        await releaseKey(bundle.preferencesKeyHandle).catch(ignoreCleanupError);
-      }
-    };
-
     const restore = async () => {
       // Only from launch or the sign-in screen: never over a live session or MFA step.
       if (!isRestoreStage()) return;
@@ -635,8 +805,13 @@ export function createSessionStore(
         if (isRestoreStage()) await recoverMissingIdentity(saved, error);
         return;
       }
+      // Before the server can answer: a server that refuses this session, or lies about the
+      // names of the account, must not keep the app from knowing its key at the next sign-in.
+      await noteSavedKey(saved.server, [saved.userId], bundle.privateKeyHandle);
+      const releaseBundle = () =>
+        releaseBestEffort(bundle.privateKeyHandle, bundle.preferencesKeyHandle);
       if (!isRestoreStage()) {
-        await releaseBundle(bundle);
+        releaseBundle();
         return;
       }
       const api = connect(saved, saved.userId);
@@ -644,11 +819,11 @@ export function createSessionStore(
         await api.resume(saved);
       } catch {
         // Only a refusal (401) gets here, and onExpired has already reset the store.
-        await releaseBundle(bundle);
+        releaseBundle();
         return;
       }
       if (get().api !== api) {
-        await releaseBundle(bundle);
+        releaseBundle();
         return;
       }
       e2eeService.initialize(
@@ -661,8 +836,27 @@ export function createSessionStore(
       set({
         identity: bundle.privateKeyHandle,
         preferencesKeyHandle: bundle.preferencesKeyHandle,
-        needsKeyUpgrade: false,
         stage: { kind: 'signed_in', userId: api.userId },
+      });
+      settleRestoredSession(api, bundle.privateKeyHandle).catch(
+        ignoreCleanupError,
+      );
+    };
+
+    /** The reset ended every session of the account, and made none. */
+    const endRecovery = async (api: ConcordApi, notice: string) => {
+      if (get().api !== api) return;
+      dropAttempt();
+      passwordUnlock = null;
+      await deleteSession().catch(ignoreCleanupError);
+      set({
+        stage: { kind: 'signed_out' },
+        api: null,
+        identity: null,
+        preferencesKeyHandle: null,
+        canResume: false,
+        canUnlockWithPassword: false,
+        notice,
       });
     };
 
@@ -674,7 +868,6 @@ export function createSessionStore(
       api: null,
       identity: null,
       preferencesKeyHandle: null,
-      needsKeyUpgrade: false,
       canResume: false,
       canUnlockWithPassword: false,
 
@@ -682,27 +875,34 @@ export function createSessionStore(
 
       signIn: (server, email, password) =>
         run(async () => {
-          setPendingPassword(null);
-          await releasePendingRegistration();
+          dropAttempt();
+          releasePendingRegistration();
           const api = connect({
             server: withoutTrailingSlashes(server.trim()),
             // One id per sign-in, persisted with the session it belongs to.
             machineId: await randomId(),
           });
-          const result = await api.login(email.trim(), password);
-          if (get().api !== api) return api.logout().catch(ignoreCleanupError);
-          if (result.kind === 'mfa') {
-            setPendingPassword(password);
-            set({
-              stage: {
-                kind: 'mfa',
-                challengeToken: result.challengeToken,
-                methods: result.methods,
-              },
-            });
-            return;
+          const context = await contextOf(api);
+          const attempt = await prepareSignIn(email.trim(), password, context);
+          let result: LoginResult;
+          try {
+            result = await api.login(signInFields(attempt));
+          } catch (error) {
+            releaseAttempt(attempt);
+            // Removes the device key of the attempt.
+            await api.logout().catch(ignoreCleanupError);
+            // A random proof went out, so a legacy account is refused even with the right
+            // password. That happens when a username moved from a split account to it.
+            if (
+              error instanceof ApiError &&
+              error.status === 401 &&
+              attempt.decoy &&
+              !attempt.name.includes('@')
+            )
+              throw new SignInStoppedError(REFUSED_USERNAME);
+            throw error;
           }
-          await finish(api, result.keys, password);
+          await proceed(context, attempt, result);
         }),
 
       beginRegister: (
@@ -722,57 +922,62 @@ export function createSessionStore(
         registeringInFlight = true;
         return run(async () => {
           try {
-            setPendingPassword(null);
-            await releasePendingRegistration();
+            dropAttempt();
+            releasePendingRegistration();
             const api = connect({
               server: withoutTrailingSlashes(server.trim()),
               machineId: await randomId(),
             });
-            const created = await createIdentityWithPreferences(password);
-            if (get().api !== api) {
-              await releaseKey(created.privateKeyHandle).catch(
-                ignoreCleanupError,
-              );
-              await releaseKey(created.preferencesKeyHandle).catch(
-                ignoreCleanupError,
-              );
-              return;
-            }
-            pendingRegistrationHandle = created.privateKeyHandle;
-            pendingRegistrationPrefsHandle = created.preferencesKeyHandle;
-            pendingRegistrationKeys = {
-              wrappedPrivateKey: created.wrappedPrivateKeyBase64,
-              keyDerivationSalt: created.keyDerivationSalt,
-              keyDerivationAlg: 'argon2id',
+            const context = await contextOf(api);
+            const address = email.trim();
+            const { descriptor } = await fetchCredentialSettings(
+              address,
+              context,
+            );
+            // The descriptor of a sign-up that waits for its code, if there is one.
+            const pending = await deriveSplitCredential(
+              password,
+              descriptor.text,
+              descriptor.realm,
+            );
+            releaseBestEffort(
+              pending.wrapKeyHandle,
+              pending.preferencesKeyHandle,
+            );
+            const created = await newAccountKey(password, descriptor.realm, 1);
+            releaseBestEffort(created.wrapKeyHandle);
+            pendingRegistration = {
+              privateKeyHandle: created.privateKeyHandle,
+              preferencesKeyHandle: created.preferencesKeyHandle,
+              publicKey: created.publicKey,
+              names: [address, username.trim()],
+              unlock: {
+                descriptor: created.descriptor,
+                wrapped: created.wrapped,
+              },
             };
             let pendingId: string;
             try {
+              context.assertCurrent();
               pendingId = await api.register({
                 ...consent,
-                email: email.trim(),
+                email: address,
                 username: username.trim(),
-                password,
-                publicKey: created.publicKeySpkiBase64,
-                wrappedPrivateKey: created.wrappedPrivateKeyBase64,
-                keyDerivationSalt: created.keyDerivationSalt,
+                auth: created.auth,
+                pendingAuth: pending.authProofBase64Url,
+                publicKey: created.publicKey,
+                keyFields: created.fields,
                 // A pasted code can carry line breaks from the message it came in.
                 serviceInviteCode:
                   serviceInviteCode?.replaceAll(/\s+/g, '') || undefined,
               });
+              context.assertCurrent();
             } catch (error) {
-              await releasePendingRegistration();
+              releasePendingRegistration();
               throw error;
             }
-            if (get().api !== api) {
-              await releasePendingRegistration();
-              return;
-            }
             set({
-              stage: {
-                kind: 'register_verify',
-                pendingId,
-                email: email.trim(),
-              },
+              stage: { kind: 'register_verify', pendingId, email: address },
             });
           } finally {
             registeringInFlight = false;
@@ -799,39 +1004,42 @@ export function createSessionStore(
               // The server keeps the row after a refused invite, which would
               // block a new attempt with the same email. An expired row is a 404.
               api.abandonRegistration(stage.pendingId).catch(ignoreCleanupError);
-              await releasePendingRegistration();
+              releasePendingRegistration();
               set({ stage: { kind: 'signed_out' }, api: null });
             }
             throw error;
           }
-          const handle = pendingRegistrationHandle;
-          const prefsHandle = pendingRegistrationPrefsHandle;
-          const regKeys = pendingRegistrationKeys;
-          pendingRegistrationHandle = null;
-          pendingRegistrationPrefsHandle = null;
-          pendingRegistrationKeys = null;
+          const created = pendingRegistration;
+          pendingRegistration = null;
           if (get().api !== api) {
-            if (handle) await releaseKey(handle).catch(ignoreCleanupError);
-            if (prefsHandle) await releaseKey(prefsHandle).catch(ignoreCleanupError);
+            releaseBestEffort(
+              created?.privateKeyHandle,
+              created?.preferencesKeyHandle,
+            );
             await api.logout().catch(ignoreCleanupError);
             return;
           }
-          if (!handle) {
-            if (prefsHandle) await releaseKey(prefsHandle).catch(ignoreCleanupError);
+          if (!created) {
             await api.logout().catch(ignoreCleanupError);
             set({ stage: { kind: 'signed_out' }, api: null });
             throw new Error('Concord native crypto is unavailable');
           }
-          activeLoginKeys = regKeys;
-          e2eeService.initialize(api, handle, prefsHandle);
+          const { privateKeyHandle, preferencesKeyHandle } = created;
+          passwordUnlock = created.unlock;
+          e2eeService.initialize(api, privateKeyHandle, preferencesKeyHandle);
           set({
-            identity: handle,
-            preferencesKeyHandle: prefsHandle,
-            needsKeyUpgrade: false,
-            canUnlockWithPassword: regKeys !== null,
+            identity: privateKeyHandle,
+            preferencesKeyHandle,
+            canUnlockWithPassword: true,
             stage: { kind: 'signed_in', userId: api.userId },
           });
-          await remember(api, handle, prefsHandle);
+          await keepAccount(
+            api,
+            [...created.names, api.userId],
+            created.publicKey,
+            privateKeyHandle,
+            preferencesKeyHandle,
+          );
         }),
 
       resendRegistrationCode: () =>
@@ -849,8 +1057,8 @@ export function createSessionStore(
         if (api && stage.kind === 'register_verify')
           api.abandonRegistration(stage.pendingId).catch(ignoreCleanupError);
         api?.wsReconnect.retire();
-        await releasePendingRegistration();
-        setPendingPassword(null);
+        releasePendingRegistration();
+        dropAttempt();
         set({
           stage: { kind: 'signed_out' },
           api: null,
@@ -861,10 +1069,10 @@ export function createSessionStore(
 
       beginRecovery: (server, email) =>
         run(async () => {
-          setPendingPassword(null);
-          activeLoginKeys = null;
+          dropAttempt();
+          passwordUnlock = null;
           set({ canUnlockWithPassword: false });
-          await releasePendingRegistration();
+          releasePendingRegistration();
           const api = connect({
             server: withoutTrailingSlashes(server.trim()),
             machineId: await randomId(),
@@ -913,29 +1121,13 @@ export function createSessionStore(
           if (!api || stage.kind !== 'recovery_mfa') {
             throw new Error('No recovery MFA challenge');
           }
-          if (typeof api.verifyRecoveryMfaDetailed === 'function') {
-            const result = await api.verifyRecoveryMfaDetailed(
-              stage.challengeToken,
-              method,
-              code.trim(),
-            );
-            if (get().api !== api) return;
-            set({ stage: toRecoveryResetStage(result) });
-            return;
-          }
-          const recoveryToken = await api.verifyRecoveryMfa(
+          const result = await api.verifyRecoveryMfa(
             stage.challengeToken,
             method,
             code.trim(),
           );
           if (get().api !== api) return;
-          set({
-            stage: {
-              kind: 'recovery_reset',
-              recoveryToken,
-              hasRecoveryKey: false,
-            },
-          });
+          set({ stage: toRecoveryResetStage(result) });
         }),
 
       completeRecoveryResetAccount: newPassword =>
@@ -944,36 +1136,19 @@ export function createSessionStore(
           if (!api || stage.kind !== 'recovery_reset') {
             throw new Error('No recovery reset active');
           }
-          const created = await createIdentityWithPreferences(newPassword);
-          try {
-            await api.recoveryResetAccount({
-              recoveryToken: stage.recoveryToken,
+          await api.recoveryResetAccount(
+            stage.recoveryToken,
+            await recoveredAccountFields(
+              stage.account,
               newPassword,
-              publicKey: created.publicKeySpkiBase64,
-              wrappedPrivateKey: created.wrappedPrivateKeyBase64,
-              keyDerivationSalt: created.keyDerivationSalt,
-            });
-          } finally {
-            // Reset endpoint does not mint a session; never leak native handles.
-            await releaseKey(created.privateKeyHandle).catch(
-              ignoreCleanupError,
-            );
-            await releaseKey(created.preferencesKeyHandle).catch(
-              ignoreCleanupError,
-            );
-          }
-          if (get().api !== api) return;
-          setPendingPassword(null);
-          await deleteSession().catch(ignoreCleanupError);
-          set({
-            stage: { kind: 'signed_out' },
-            api: null,
-            identity: null,
-            preferencesKeyHandle: null,
-            needsKeyUpgrade: false,
-            canResume: false,
-            notice: 'Account password reset. Log in with your new password.',
-          });
+              null,
+              await contextOf(api),
+            ),
+          );
+          await endRecovery(
+            api,
+            'Account password reset. Log in with your new password.',
+          );
         }),
 
       completeRecoveryWithKey: (recoveryKeyBase58, newPassword) =>
@@ -983,120 +1158,47 @@ export function createSessionStore(
             throw new Error('No recovery key data available');
           }
           await recoverAccountWithRecoveryKey(
-            api,
+            await contextOf(api),
             stage.recoveryToken,
+            stage.account,
             stage.recoveryData,
             recoveryKeyBase58,
             newPassword,
           );
-          if (get().api !== api) return;
-          setPendingPassword(null);
-          activeLoginKeys = null;
-          await deleteSession().catch(ignoreCleanupError);
-          set({
-            stage: { kind: 'signed_out' },
-            api: null,
-            identity: null,
-            preferencesKeyHandle: null,
-            needsKeyUpgrade: false,
-            canResume: false,
-            canUnlockWithPassword: false,
-            notice: 'Account recovered. Log in with your new password.',
-          });
+          await endRecovery(
+            api,
+            'Account recovered. Log in with your new password.',
+          );
         }),
 
       completeRecoveryWithDeviceHandle: (privateKeyHandle, newPassword) =>
         run(async () => {
           const { api, stage } = get();
-          if (!api || stage.kind !== 'recovery_reset') {
-            throw new Error('No recovery reset active');
-          }
-          await completeAccountRecoveryWithHandle(
-            api,
-            stage.recoveryToken,
-            privateKeyHandle,
-            newPassword,
-          );
-          await releaseKey(privateKeyHandle).catch(ignoreCleanupError);
-          if (get().api !== api) return;
-          setPendingPassword(null);
-          activeLoginKeys = null;
-          await deleteSession().catch(ignoreCleanupError);
-          set({
-            stage: { kind: 'signed_out' },
-            api: null,
-            identity: null,
-            preferencesKeyHandle: null,
-            needsKeyUpgrade: false,
-            canResume: false,
-            canUnlockWithPassword: false,
-            notice: 'Account recovered. Log in with your new password.',
-          });
-        }),
-
-      upgradeLegacyKeys: (currentPassword, mfaCode) =>
-        run(async () => {
-          const { api, identity, preferencesKeyHandle } = get();
-          if (!api || !identity) throw new Error('Not signed in');
-          const rewrapped = await rewrapIdentityWithPassword(
-            identity,
-            currentPassword,
-          );
-          if (get().api !== api || get().identity !== identity) {
-            await releaseKey(rewrapped.preferencesKeyHandle).catch(
-              ignoreCleanupError,
-            );
-            return;
-          }
           try {
-            await api.upgradeIdentityKeys({
-              publicKey: rewrapped.publicKeySpkiBase64,
-              wrappedPrivateKey: rewrapped.wrappedPrivateKeyBase64,
-              keyDerivationSalt: rewrapped.keyDerivationSalt,
-              currentPassword,
-              mfaCode: mfaCode?.trim() || undefined,
-            });
-          } catch (error) {
-            await releaseKey(rewrapped.preferencesKeyHandle).catch(
-              ignoreCleanupError,
+            if (!api || stage.kind !== 'recovery_reset') {
+              throw new Error('No recovery reset active');
+            }
+            await completeAccountRecoveryWithHandle(
+              await contextOf(api),
+              stage.recoveryToken,
+              stage.account,
+              privateKeyHandle,
+              newPassword,
             );
-            throw error;
+          } finally {
+            releaseBestEffort(privateKeyHandle);
           }
-          if (get().api !== api || get().identity !== identity) {
-            await releaseKey(rewrapped.preferencesKeyHandle).catch(
-              ignoreCleanupError,
-            );
-            return;
-          }
-          if (origin) {
-            kdfFloorByAccount.set(
-              account({ ...origin, userId: api.userId }),
-              'argon2id',
-            );
-          }
-          activeLoginKeys = {
-            wrappedPrivateKey: rewrapped.wrappedPrivateKeyBase64,
-            keyDerivationSalt: rewrapped.keyDerivationSalt,
-            keyDerivationAlg: 'argon2id',
-          };
-          e2eeService.updateHandles(identity, rewrapped.preferencesKeyHandle);
-          if (preferencesKeyHandle) {
-            await releaseKey(preferencesKeyHandle).catch(ignoreCleanupError);
-          }
-          set({
-            preferencesKeyHandle: rewrapped.preferencesKeyHandle,
-            needsKeyUpgrade: false,
-            canUnlockWithPassword: true,
-            notice: 'Encryption key format upgraded to Argon2id.',
-          });
-          await remember(api, identity, rewrapped.preferencesKeyHandle);
+          await endRecovery(
+            api,
+            'Account recovered. Log in with your new password.',
+          );
         }),
 
       cancelRecovery: () => {
         get().api?.wsReconnect.retire();
-        releasePendingRegistration().catch(ignoreCleanupError);
-        setPendingPassword(null);
-        activeLoginKeys = null;
+        releasePendingRegistration();
+        dropAttempt();
+        passwordUnlock = null;
         set({
           stage: { kind: 'signed_out' },
           api: null,
@@ -1116,17 +1218,28 @@ export function createSessionStore(
 
       verifyMfa: (method, code) =>
         run(async () => {
+          if (heldAttempt && Date.now() > heldAttemptExpiresAt) {
+            expireAttempt();
+            return;
+          }
           const { api, stage } = get();
-          const password = readPendingPassword();
-          if (!api || stage.kind !== 'mfa' || password === null)
+          const attempt = heldAttempt;
+          if (!api || stage.kind !== 'mfa' || !attempt)
             throw new Error('No MFA challenge');
-          const keys = await api.verifyMfa(
-            stage.challengeToken,
-            method,
-            code.trim(),
-          );
-          if (get().api !== api) return api.logout().catch(ignoreCleanupError);
-          await finish(api, keys, password);
+          const result = await api
+            .verifyMfa(stage.challengeToken, method, code.trim())
+            .catch(error => {
+              if (get().api !== api) throw new SupersededError();
+              throw error;
+            });
+          // Cancelled meanwhile: that released the attempt already.
+          if (heldAttempt !== attempt) {
+            await api.logout().catch(ignoreCleanupError);
+            return;
+          }
+          clearTimeout(heldAttemptTimer);
+          heldAttempt = null;
+          await proceed(await contextOf(api), attempt, result);
         }),
 
       lockSessionKeys: async () => {
@@ -1142,8 +1255,8 @@ export function createSessionStore(
       },
 
       reunlockWithBiometrics: async () => {
-        const { api, stage, needsKeyUpgrade } = get();
-        if (!api || stage.kind !== 'signed_in' || needsKeyUpgrade || !origin) {
+        const { api, stage } = get();
+        if (!api || stage.kind !== 'signed_in' || !origin) {
           return false;
         }
         try {
@@ -1152,12 +1265,10 @@ export function createSessionStore(
             UNLOCK_REASON,
           );
           if (get().api !== api || get().stage.kind !== 'signed_in') {
-            await releaseKey(loaded.privateKeyHandle).catch(ignoreCleanupError);
-            if (loaded.preferencesKeyHandle) {
-              await releaseKey(loaded.preferencesKeyHandle).catch(
-                ignoreCleanupError,
-              );
-            }
+            releaseBestEffort(
+              loaded.privateKeyHandle,
+              loaded.preferencesKeyHandle,
+            );
             return false;
           }
           e2eeService.initialize(
@@ -1179,31 +1290,26 @@ export function createSessionStore(
 
       reunlockWithPassword: async password => {
         const { api, stage } = get();
-        if (!api || stage.kind !== 'signed_in' || !activeLoginKeys) {
+        if (!api || stage.kind !== 'signed_in' || !passwordUnlock) {
           throw new Error('Password unlock unavailable; sign in again.');
         }
-        const unlocked = await unlockIdentityWithPreferences(
+        const { descriptor, wrapped } = passwordUnlock;
+        const derived = await deriveSplitCredential(
           password,
-          activeLoginKeys.keyDerivationSalt,
-          activeLoginKeys.wrappedPrivateKey,
-          activeLoginKeys.keyDerivationAlg as KeyDerivationAlg,
+          descriptor.text,
+          descriptor.realm,
+        );
+        const { preferencesKeyHandle } = derived;
+        const { privateKeyHandle: identity } = await unwrapAccountKey(
+          wrapped,
+          derived,
         );
         if (get().api !== api || get().stage.kind !== 'signed_in') {
-          await releaseKey(unlocked.privateKeyHandle).catch(ignoreCleanupError);
-          await releaseKey(unlocked.preferencesKeyHandle).catch(
-            ignoreCleanupError,
-          );
+          releaseBestEffort(identity, preferencesKeyHandle);
           return;
         }
-        e2eeService.initialize(
-          api,
-          unlocked.privateKeyHandle,
-          unlocked.preferencesKeyHandle,
-        );
-        set({
-          identity: unlocked.privateKeyHandle,
-          preferencesKeyHandle: unlocked.preferencesKeyHandle,
-        });
+        e2eeService.initialize(api, identity, preferencesKeyHandle);
+        set({ identity, preferencesKeyHandle });
         useSecurityStore.getState().setLocked(false);
         useSecurityStore.getState().setUnlockError(null);
       },
@@ -1212,18 +1318,14 @@ export function createSessionStore(
         const { api, stage } = get();
         api?.wsReconnect.retire();
         const at = origin;
-        setPendingPassword(null);
-        activeLoginKeys = null;
-        const regHandle = pendingRegistrationHandle;
-        const regPrefs = pendingRegistrationPrefsHandle;
-        pendingRegistrationHandle = null;
-        pendingRegistrationPrefsHandle = null;
+        dropAttempt();
+        passwordUnlock = null;
+        releasePendingRegistration();
         set({
           stage: { kind: 'signed_out' },
           api: null,
           identity: null,
           preferencesKeyHandle: null,
-          needsKeyUpgrade: false,
           canResume: false,
           canUnlockWithPassword: false,
           error: null,
@@ -1233,10 +1335,8 @@ export function createSessionStore(
         // files are best effort.
         e2eeService.clearKeys();
         resetAllStores();
-        const [, , , , wiped] = await Promise.allSettled([
+        const [, , wiped] = await Promise.allSettled([
           api?.logout(),
-          regHandle ? releaseKey(regHandle) : Promise.resolve(),
-          regPrefs ? releaseKey(regPrefs) : Promise.resolve(),
           releaseAll(),
           forget(
             at && stage.kind === 'signed_in'

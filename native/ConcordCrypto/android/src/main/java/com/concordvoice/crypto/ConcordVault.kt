@@ -8,6 +8,8 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import android.util.AtomicFile
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -251,6 +253,36 @@ class ConcordSessionVault(private val file: File) {
               .build())
         }
         .generateKey()
+}
+
+/**
+ * What this device knows about servers and accounts (src/e2ee/accountMemory.ts): digests and server
+ * ids, no secret. Not encrypted, because a lost Keystore key would make the record unreadable, and
+ * the app then refuses every sign-in.
+ */
+class ConcordAccountMemory(private val file: File) {
+  fun save(record: String) = keystoreCall {
+    write(file, record.toByteArray(Charsets.UTF_8))
+    // AtomicFile only logs a rename that failed.
+    if (String(AtomicFile(file).readFully(), Charsets.UTF_8) != record) {
+      throw IOException("The record was not stored")
+    }
+  }
+
+  /** Null only when nothing was ever stored; any other failure throws. */
+  fun load(): String? {
+    var record: String? = null
+    keystoreCall {
+      record =
+        try {
+          String(AtomicFile(file).readFully(), Charsets.UTF_8)
+        } catch (e: FileNotFoundException) {
+          if (file.exists()) throw e
+          null
+        }
+    }
+    return record
+  }
 }
 
 /**

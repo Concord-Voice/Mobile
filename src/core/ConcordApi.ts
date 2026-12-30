@@ -5,7 +5,12 @@
  */
 
 import { INVALID_KEY, type Attester } from '../ConcordAttest';
-import { type KeyHandle, nativeErrorCode } from '../ConcordCrypto';
+import {
+  type AuthText,
+  type KeyHandle,
+  nativeErrorCode,
+} from '../ConcordCrypto';
+import type { KeyFields } from '../e2ee/splitCredential';
 import type {
   DMConversation,
   DMLastMessage,
@@ -269,6 +274,8 @@ export type MfaCodeMethod = 'totp' | 'backup_code' | 'email';
 
 export type LoginResult =
   | { kind: 'signed_in'; keys: LoginKeys }
+  /** The right password of a legacy account: src/e2ee/splitSignIn.ts moves it, then signs in. */
+  | { kind: 'upgrade'; offer: unknown }
   | { kind: 'mfa'; challengeToken: string; methods: string[] };
 
 export type RecoveryVerifyResult =
@@ -281,6 +288,9 @@ export type RecoveryVerifyResult =
       recoveryKeySalt?: string;
       recoveryWrappedPrefsKey?: string;
       recoveryPrefsKeySalt?: string;
+      /** Checked where it is used (src/e2ee/splitCredential.ts). */
+      credential?: unknown;
+      publicKey?: string;
     }
   | {
       kind: 'mfa';
@@ -299,6 +309,8 @@ export type LoginKeys = {
   wrappedPrivateKey: string;
   keyDerivationSalt: string;
   keyDerivationAlg: string;
+  /** Every name that signs in to this account, and its id. */
+  names: string[];
 };
 
 /** A stored DM, still encrypted. Server-authored rows (call and expiration events) are left out. */
@@ -663,7 +675,7 @@ export class ApiError extends Error {
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1']);
 
 const CREDENTIAL_ROUTE =
-  /^\/auth\/(login|register|mfa\/|recovery\/|refresh|logout)/;
+  /^\/auth\/(login|register|mfa\/|recovery\/|refresh|logout|credential-)/;
 
 type RequestRetryState = { refreshed: boolean; attested: boolean };
 
@@ -712,6 +724,12 @@ function text(value: unknown): string {
     throw new Error('Invalid API response');
   }
   return value;
+}
+
+function accountNames(user: Record<string, unknown>): string[] {
+  return [user.id, user.email, user.username].filter(
+    (name): name is string => typeof name === 'string' && name !== '',
+  );
 }
 
 function parseReactionUser(value: unknown): ReactionUser {
@@ -1760,34 +1778,57 @@ export class ConcordApi {
       wrappedPrivateKey: text(keys.wrapped_private_key),
       keyDerivationSalt: text(keys.key_derivation_salt),
       keyDerivationAlg: text(keys.key_derivation_alg),
+      names: accountNames(record(result.user)),
     };
+  }
+
+  /**
+   * The password settings of a sign-in name, unchecked. `null` when the server is too old to
+   * have them. Never sends anything that depends on the password.
+   */
+  async credentialSettings(
+    name: Readonly<Record<string, string>>,
+  ): Promise<unknown> {
+    await this.requireSupportedVersion();
+    try {
+      return await this.request('POST', '/auth/credential-settings', name);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  /** The same submission may go out again: the server answers a repeat like the first. */
+  submitCredentialUpgrade(
+    submission: Readonly<Record<string, unknown>>,
+  ): Promise<RawApiResponse> {
+    return this.e2eeRawRequest('POST', '/auth/credential-upgrade', submission);
   }
 
   async register(
     input: RegistrationConsent & {
       email: string;
       username: string;
-      password: string;
+      auth: AuthText;
+      /** Proves that a sign-up which replaces a waiting one comes from the same person. */
+      pendingAuth: AuthText;
       publicKey: string;
-      wrappedPrivateKey: string;
-      keyDerivationSalt: string;
+      keyFields: KeyFields;
       serviceInviteCode?: string;
     },
   ): Promise<string> {
     if (!confirmed(input))
       throw new Error('Registration requires age and policy confirmation.');
-    await this.requireSupportedVersion();
     const result = await this.call('POST', '/auth/register', {
       email: input.email,
       username: input.username,
-      password: input.password,
+      password: input.auth,
+      pending_auth: input.pendingAuth,
       age_confirmation: input.ageConfirmed,
       terms_accepted: input.termsAccepted,
       privacy_accepted: input.privacyAccepted,
       public_key: input.publicKey,
-      wrapped_private_key: input.wrappedPrivateKey,
-      key_derivation_salt: input.keyDerivationSalt,
-      key_derivation_alg: 'argon2id',
+      ...input.keyFields,
       // JSON.stringify drops this when no code was entered.
       service_invite_code: input.serviceInviteCode,
     });
@@ -1822,6 +1863,7 @@ export class ConcordApi {
     email: string,
     format: 'code' | 'token' = 'token',
   ): Promise<{ format: 'code' | 'token' }> {
+    await this.requireSupportedVersion();
     const result = await this.call('POST', '/auth/recovery/begin', {
       email,
       format,
@@ -1882,23 +1924,13 @@ export class ConcordApi {
     ) {
       verified.recoveryPrefsKeySalt = result.recovery_prefs_key_salt;
     }
+    if (result.credential !== undefined) verified.credential = result.credential;
+    if (typeof result.public_key === 'string' && result.public_key)
+      verified.publicKey = result.public_key;
     return verified;
   }
 
   async verifyRecoveryMfa(
-    challengeToken: string,
-    method: MfaCodeMethod,
-    code: string,
-  ): Promise<string> {
-    const result = await this.call('POST', '/auth/mfa/verify', {
-      mfa_challenge_token: challengeToken,
-      method,
-      code,
-    });
-    return text(result.recovery_token);
-  }
-
-  async verifyRecoveryMfaDetailed(
     challengeToken: string,
     method: MfaCodeMethod,
     code: string,
@@ -1911,39 +1943,26 @@ export class ConcordApi {
     return this.parseVerifiedRecovery(result);
   }
 
-  async recoveryResetAccount(input: {
-    recoveryToken: string;
-    newPassword: string;
-    publicKey: string;
-    wrappedPrivateKey: string;
-    keyDerivationSalt: string;
-  }): Promise<void> {
-    await this.requireSupportedVersion();
+  /** `fields` come from `recoveredAccountFields`: the new credential and a new account key. */
+  async recoveryResetAccount(
+    recoveryToken: string,
+    fields: Readonly<Record<string, unknown>>,
+  ): Promise<void> {
     await this.call('POST', '/auth/recovery/reset-account', {
-      recovery_token: input.recoveryToken,
-      new_password: input.newPassword,
-      public_key: input.publicKey,
-      wrapped_private_key: input.wrappedPrivateKey,
-      key_derivation_salt: input.keyDerivationSalt,
-      key_derivation_alg: 'argon2id',
+      recovery_token: recoveryToken,
+      ...fields,
       acknowledge_data_loss: true,
     });
   }
 
   /** Preserves the existing RSA identity key after recovery-key or TDR v2 unwrap. */
-  async recoveryResetPassword(input: {
-    recoveryToken: string;
-    newPassword: string;
-    wrappedPrivateKey: string;
-    keyDerivationSalt: string;
-  }): Promise<void> {
-    await this.requireSupportedVersion();
+  async recoveryResetPassword(
+    recoveryToken: string,
+    fields: Readonly<Record<string, unknown>>,
+  ): Promise<void> {
     await this.call('POST', '/auth/recovery/reset-password', {
-      recovery_token: input.recoveryToken,
-      new_password: input.newPassword,
-      wrapped_private_key: input.wrappedPrivateKey,
-      key_derivation_salt: input.keyDerivationSalt,
-      key_derivation_alg: 'argon2id',
+      recovery_token: recoveryToken,
+      ...fields,
     });
   }
 
@@ -1965,25 +1984,6 @@ export class ConcordApi {
     return { ok: res.ok, status: res.status, code };
   }
 
-  /** Upgrades a legacy PBKDF2-wrapped identity to Argon2id without resetting keys. */
-  async upgradeIdentityKeys(input: {
-    publicKey: string;
-    wrappedPrivateKey: string;
-    keyDerivationSalt: string;
-    currentPassword: string;
-    mfaCode?: string;
-  }): Promise<void> {
-    const body: Record<string, unknown> = {
-      public_key: input.publicKey,
-      wrapped_private_key: input.wrappedPrivateKey,
-      key_derivation_salt: input.keyDerivationSalt,
-      key_derivation_alg: 'argon2id',
-      current_password: input.currentPassword,
-    };
-    if (input.mfaCode) body.mfa_code = input.mfaCode;
-    await this.call('PUT', '/users/me/keys', body);
-  }
-
   private async buildAuthDPoPHeader(
     path: string,
     bindingKeyId: KeyHandle | undefined,
@@ -2001,8 +2001,8 @@ export class ConcordApi {
   }
 
   /**
-   * Asks the server for this platform's minimum version before a password is
-   * sent, and refuses when the app is older. The server's own check covers only
+   * Asks the server for this platform's minimum version at the start of every flow that
+   * uses a password, and refuses when the app is older. The server's own check covers only
    * signed-in routes. Refuses too when the server gives no usable answer. An
    * answer without this platform's minimum comes from an older server.
    */
@@ -2021,8 +2021,8 @@ export class ConcordApi {
       throw new ApiError(403, 'CLIENT_VERSION_TOO_OLD');
   }
 
-  async login(email: string, password: string): Promise<LoginResult> {
-    await this.requireSupportedVersion();
+  /** `fields` come from `signInFields`: the name and the proofs, never the password. */
+  async login(fields: Readonly<Record<string, string>>): Promise<LoginResult> {
     const bindingKeyId = await this.ensureBindingKey();
     const extra = await this.buildAuthDPoPHeader('/auth/login', bindingKeyId);
     let result: Record<string, unknown>;
@@ -2030,7 +2030,7 @@ export class ConcordApi {
       result = await this.request(
         'POST',
         '/auth/login',
-        { email, password, remember_me: true },
+        { ...fields, remember_me: true },
         extra,
       );
     } catch (error) {
@@ -2047,6 +2047,16 @@ export class ConcordApi {
         methods,
       };
     }
+    return this.completeSignIn(result, bindingKeyId);
+  }
+
+  /** A session, or the upgrade that a legacy account needs before it can have one. */
+  private completeSignIn(
+    result: Record<string, unknown>,
+    bindingKeyId: KeyHandle | undefined,
+  ): Exclude<LoginResult, { kind: 'mfa' }> {
+    if (result.credential_upgrade !== undefined)
+      return { kind: 'upgrade', offer: result.credential_upgrade };
     const keys = this.loginKeys(result);
     this.pendingBindingKeyId = null;
     this.adopt(result, undefined, true, bindingKeyId);
@@ -2064,7 +2074,7 @@ export class ConcordApi {
     challengeToken: string,
     method: MfaCodeMethod,
     code: string,
-  ): Promise<LoginKeys> {
+  ): Promise<Exclude<LoginResult, { kind: 'mfa' }>> {
     const bindingKeyId = await this.ensureBindingKey();
     const extra = await this.buildAuthDPoPHeader(
       '/auth/mfa/verify',
@@ -2076,10 +2086,7 @@ export class ConcordApi {
       { mfa_challenge_token: challengeToken, method, code },
       extra,
     );
-    const keys = this.loginKeys(result);
-    this.pendingBindingKeyId = null;
-    this.adopt(result, undefined, true, bindingKeyId);
-    return keys;
+    return this.completeSignIn(result, bindingKeyId);
   }
 
   async findUserId(username: string): Promise<string> {

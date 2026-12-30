@@ -12,6 +12,8 @@ import UniformTypeIdentifiers
 final class ConcordCryptoModule: NSObject, RCTInvalidating {
   private let service = ConcordCryptoService()
   private let sessions = ConcordSessionKeychain()
+  /// What this device knows about servers and accounts (src/e2ee/accountMemory.ts).
+  private let accountMemory = ConcordSessionKeychain(service: "com.concordvoice.accounts")
   private let bindingStore = ConcordSessionBindingStore()
   // Argon2id holds 64 MiB for a few hundred milliseconds; keep it off the JS and main threads.
   private let queue = DispatchQueue(label: "com.concordvoice.mobile.crypto")
@@ -128,27 +130,6 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     run(resolve, reject) {
       let clean = try ConcordCrypto.validateUnicodeScalars(password)
       return try self.service.createIdentity(password: clean)
-    }
-  }
-
-  @objc func createIdentityWithPreferences(
-    _ password: NSString, resolve: @escaping RCTPromiseResolveBlock,
-    reject: @escaping RCTPromiseRejectBlock
-  ) {
-    run(resolve, reject) {
-      let clean = try ConcordCrypto.validateUnicodeScalars(password)
-      return try self.service.createIdentityWithPreferences(password: clean)
-    }
-  }
-
-  @objc func rewrapIdentityWithPassword(
-    _ privateKeyHandle: String, newPassword: NSString,
-    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
-  ) {
-    run(resolve, reject) {
-      let clean = try ConcordCrypto.validateUnicodeScalars(newPassword)
-      return try self.service.rewrapIdentityWithPassword(
-        privateKeyHandle: privateKeyHandle, newPassword: clean)
     }
   }
 
@@ -319,6 +300,25 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     }
   }
 
+  @objc func saveAccountMemory(
+    _ record: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: sessionQueue) {
+      try self.accountMemory.save(record)
+      return NSNull()
+    }
+  }
+
+  @objc func loadAccountMemory(
+    _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: sessionQueue) {
+      guard let record = try self.accountMemory.load() else { return NSNull() }
+      return record
+    }
+  }
+
   @objc func deleteSession(
     _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
   ) {
@@ -454,6 +454,42 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     run(resolve, reject) {
       try self.service.rewrapIdentityWithSplitWrapKey(
         privateKeyHandle: privateKeyHandle, wrapKeyHandle: wrapKeyHandle)
+    }
+  }
+
+  @objc func createIdentityKey(
+    _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) { try self.service.createIdentityKey() }
+  }
+
+  @objc func unwrapIdentityWithSplitWrapKey(
+    _ wrappedPrivateKeyBase64: String, wrapKeyHandle: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.unwrapIdentityWithSplitWrapKey(
+        wrappedPrivateKeyBase64: wrappedPrivateKeyBase64, wrapKeyHandle: wrapKeyHandle)
+    }
+  }
+
+  @objc func reencryptBlob(
+    _ ciphertextBase64: String, fromKeyHandle: String, toKeyHandle: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.reencryptBlob(
+        ciphertextBase64: ciphertextBase64, fromKeyHandle: fromKeyHandle, toKeyHandle: toKeyHandle)
+    }
+  }
+
+  @objc func randomBytes(
+    _ count: Double, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      guard let exact = Int(exactly: count) else { throw ConcordCryptoError.invalidInput }
+      return try self.service.randomBytes(count: exact)
     }
   }
 

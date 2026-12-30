@@ -3,6 +3,7 @@ import ReactTestRenderer, { act } from 'react-test-renderer';
 import { EncryptionKeysScreen } from '../ui/EncryptionKeysScreen';
 import { RecoveryReset } from '../ui/AuthScreens';
 import { YouTab } from '../ui/YouTab';
+import { RequesterDeviceRecoveryAttempt } from '../e2ee/trustedDeviceRecovery';
 import { useSession } from '../state/session';
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -11,14 +12,6 @@ jest.mock('react-native-safe-area-context', () => ({
 
 jest.mock('../ConcordCrypto', () => ({
   clearAttachments: jest.fn(async () => {}),
-  createIdentityWithPreferences: jest.fn(async () => ({
-    privateKeyHandle: '11111111-1111-4111-8111-111111111111',
-    preferencesKeyHandle: '22222222-2222-4222-8222-222222222222',
-    publicKeySpkiBase64: 'spki',
-    wrappedPrivateKeyBase64: 'wpk',
-    keyDerivationSalt: 'salt',
-    keyDerivationAlg: 'argon2id',
-  })),
   createSessionBindingKey: jest.fn(async () => ({
     keyId: '33333333-3333-4333-8333-333333333333',
     jwkThumbprint: 'A'.repeat(43),
@@ -27,35 +20,18 @@ jest.mock('../ConcordCrypto', () => ({
   deleteIdentity: jest.fn(async () => {}),
   deleteSession: jest.fn(async () => {}),
   deleteSessionBindingKey: jest.fn(async () => {}),
-  loadIdentityWithPreferences: jest.fn(async () => ({
-    privateKeyHandle: '11111111-1111-4111-8111-111111111111',
-    preferencesKeyHandle: '22222222-2222-4222-8222-222222222222',
-    publicKeySpkiBase64: 'spki',
-  })),
   loadSession: jest.fn(async () => null),
   nativeErrorCode: () => null,
   persistIdentityWithPreferences: jest.fn(async () => {}),
   randomId: jest.fn(async () => '44444444-4444-4444-8444-444444444444'),
   releaseAll: jest.fn(async () => {}),
   releaseKey: jest.fn(async () => {}),
-  rewrapIdentityWithPassword: jest.fn(async () => ({
-    publicKeySpkiBase64: 'spki',
-    wrappedPrivateKeyBase64: 'wpk',
-    keyDerivationSalt: 'salt',
-    keyDerivationAlg: 'argon2id',
-    preferencesKeyHandle: '55555555-5555-4555-8555-555555555555',
-  })),
   saveSession: jest.fn(async () => {}),
   signSessionRefreshProof: jest.fn(async () => 'a.b.c'),
-  unlockIdentityWithPreferences: jest.fn(async () => ({
-    privateKeyHandle: '11111111-1111-4111-8111-111111111111',
-    preferencesKeyHandle: '22222222-2222-4222-8222-222222222222',
-    publicKeySpkiBase64: 'spki',
-  })),
   generateRecoveryKey: jest.fn(async () => 'ABCDE-FGHIJ'),
   wrapKeysWithRecoveryKey: jest.fn(async () => ({
-    wrappedPrivateKeyBase64: 'wpk',
-    privateKeySaltBase64: 'salt',
+    wrappedPrivateKeyBase64: 'wpk', // pragma: allowlist secret
+    privateKeySaltBase64: 'salt', // pragma: allowlist secret
     wrappedPreferencesKeyBase64: null,
     preferencesKeySaltBase64: null,
   })),
@@ -101,14 +77,13 @@ describe('E2EE UI screens', () => {
       },
       identity: '11111111-1111-4111-8111-111111111111' as never,
       preferencesKeyHandle: '22222222-2222-4222-8222-222222222222' as never,
-      needsKeyUpgrade: true,
       busy: false,
       error: null,
       notice: null,
     });
   });
 
-  it('renders EncryptionKeysScreen with upgrade banner and opens from YouTab', async () => {
+  it('renders EncryptionKeysScreen and opens from YouTab', async () => {
     let renderer!: ReactTestRenderer.ReactTestRenderer;
     await act(async () => {
       renderer = ReactTestRenderer.create(<YouTab />);
@@ -122,7 +97,6 @@ describe('E2EE UI screens', () => {
       keysRow.props.onPress();
     });
     const json = JSON.stringify(renderer.toJSON());
-    expect(json).toContain('Upgrade key format to Argon2id');
     expect(json).toContain('Account Recovery Key');
     expect(json).toContain('Trusted Device Recovery');
     await act(async () => {
@@ -169,16 +143,16 @@ describe('E2EE UI screens', () => {
 
     // Fill recovery key + new password and submit.
     const inputs = renderer.root.findAllByProps({ placeholder: 'Paste your Base58 recovery key' });
-    const pwInputs = renderer.root.findAllByProps({ placeholder: 'At least 8 characters' });
+    const pwInputs = renderer.root.findAllByProps({ placeholder: '12–128 bytes' });
     await act(async () => {
       inputs[0].props.onChangeText('ABCDE-FGHIJ');
-      pwInputs[0].props.onChangeText('new-password-123');
+      pwInputs[0].props.onChangeText('New-password-123');
     });
     const submitBtn = findButtonByText(renderer.root, 'Recover and set password');
     await act(async () => {
       submitBtn.props.onPress();
     });
-    expect(completeRecoveryWithKey).toHaveBeenCalledWith('ABCDE-FGHIJ', 'new-password-123');
+    expect(completeRecoveryWithKey).toHaveBeenCalledWith('ABCDE-FGHIJ', 'New-password-123');
 
     // Switch to Trusted Device mode.
     const deviceTab = findButtonByText(renderer.root, 'Trusted Device');
@@ -200,9 +174,67 @@ describe('E2EE UI screens', () => {
     });
   });
 
-  it('exercises UpgradeCard, RecoveryKeyCard, and TrustedDeviceResponderCard interactions', async () => {
-    const origUpgrade = useSession.getState().upgradeLegacyKeys;
-    const upgradeLegacyKeys = jest.fn(async () => {});
+  it('offers a new device request after a failed reset, and shows the password rule', async () => {
+    const start = jest
+      .spyOn(RequesterDeviceRecoveryAttempt.prototype, 'start')
+      .mockImplementation(async function (this: RequesterDeviceRecoveryAttempt) {
+        (this as unknown as { publish(view: object): void }).publish({
+          status: 'complete',
+        });
+      });
+    const take = jest
+      .spyOn(RequesterDeviceRecoveryAttempt.prototype, 'takeRecoveredKeyHandle')
+      .mockReturnValue('66666666-6666-4666-8666-666666666666' as never);
+    const original = useSession.getState().completeRecoveryWithDeviceHandle;
+    const complete = jest.fn(async () => {});
+    useSession.setState({
+      api: {} as never,
+      stage: {
+        kind: 'recovery_reset',
+        recoveryToken: 'rtok',
+        hasRecoveryKey: false,
+        account: {},
+      },
+      completeRecoveryWithDeviceHandle: complete,
+    });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = ReactTestRenderer.create(
+        <RecoveryReset recoveryToken="rtok" hasTrustedDevices />,
+      );
+    });
+    expect(JSON.stringify(renderer.toJSON())).toContain('three types of characters');
+    await act(async () => {
+      findButtonByText(renderer.root, 'Request approval').props.onPress();
+    });
+    const type = (text: string) =>
+      act(async () => {
+        renderer.root
+          .findAllByProps({ placeholder: '12–128 bytes' })[0]
+          .props.onChangeText(text);
+      });
+    const submit = () =>
+      findButtonByText(renderer.root, 'Recover and set password');
+    await type('long but only lowercase');
+    expect(submit().props.disabled).toBe(true);
+    await type('New-password-123');
+    await act(async () => {
+      submit().props.onPress();
+    });
+    expect(complete).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      findButtonByText(renderer.root, 'Start new device request').props.onPress();
+    });
+    expect(start).toHaveBeenCalledTimes(2);
+    start.mockRestore();
+    take.mockRestore();
+    useSession.setState({ completeRecoveryWithDeviceHandle: original });
+    await act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it('exercises RecoveryKeyCard and TrustedDeviceResponderCard interactions', async () => {
     const userId = '22222222-2222-4222-8222-222222222222';
     const fakeApi = {
       apiOrigin: 'https://chat.example.test',
@@ -217,26 +249,12 @@ describe('E2EE UI screens', () => {
     useSession.setState({
       api: fakeApi as never,
       stage: { kind: 'signed_in', userId },
-      upgradeLegacyKeys,
-      needsKeyUpgrade: true,
-    } as never);
+    });
 
     let renderer!: ReactTestRenderer.ReactTestRenderer;
     await act(async () => {
       renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
     });
-
-    // Upgrade card submit.
-    const pwInput = renderer.root.findByProps({ accessibilityLabel: 'Current password' });
-    const mfaInput = renderer.root.findByProps({ accessibilityLabel: 'MFA code (optional)' });
-    await act(async () => {
-      pwInput.props.onChangeText('my-current-pw');
-      mfaInput.props.onChangeText('123456');
-    });
-    await act(async () => {
-      findButtonByText(renderer.root, 'Upgrade to Argon2id').props.onPress();
-    });
-    expect(upgradeLegacyKeys).toHaveBeenCalledWith('my-current-pw', '123456');
 
     // Recovery key generate -> confirm -> save (created).
     await act(async () => {
@@ -331,60 +349,8 @@ describe('E2EE UI screens', () => {
     });
     expect(JSON.stringify(renderer.toJSON())).toContain('Recovery request rejected.');
 
-    useSession.setState({ upgradeLegacyKeys: origUpgrade });
     await act(async () => {
       renderer.unmount();
     });
-  });
-
-  it('exercises session upgradeLegacyKeys, completeRecoveryWithKey, and completeRecoveryWithDeviceHandle', async () => {
-    const fakeApi = {
-      userId: '22222222-2222-4222-8222-222222222222',
-      upgradeIdentityKeys: jest.fn(async () => {}),
-      recoveryResetPassword: jest.fn(async () => {}),
-      onRotated: null,
-      saved: () => null,
-    };
-    useSession.setState({
-      api: fakeApi as never,
-      identity: '11111111-1111-4111-8111-111111111111' as never,
-      preferencesKeyHandle: '22222222-2222-4222-8222-222222222222' as never,
-      needsKeyUpgrade: true,
-      stage: { kind: 'signed_in', userId: fakeApi.userId },
-    });
-    await useSession.getState().upgradeLegacyKeys('pw-now', '123456');
-    expect(fakeApi.upgradeIdentityKeys).toHaveBeenCalledTimes(1);
-    expect(useSession.getState().needsKeyUpgrade).toBe(false);
-
-    useSession.setState({
-      api: fakeApi as never,
-      stage: {
-        kind: 'recovery_reset',
-        recoveryToken: 'rtok',
-        hasRecoveryKey: true,
-        recoveryData: { wrappedPrivateKey: 'wpk', keySalt: 'salt' },
-      },
-    });
-    await useSession.getState().completeRecoveryWithKey('ABCDE-FGHIJ', 'new-pass-123');
-    expect(fakeApi.recoveryResetPassword).toHaveBeenCalledTimes(1);
-    expect(useSession.getState().stage.kind).toBe('signed_out');
-
-    useSession.setState({
-      api: fakeApi as never,
-      stage: {
-        kind: 'recovery_reset',
-        recoveryToken: 'rtok',
-        hasRecoveryKey: false,
-        hasTrustedDevices: true,
-      },
-    });
-    await useSession
-      .getState()
-      .completeRecoveryWithDeviceHandle(
-        '66666666-6666-4666-8666-666666666666' as never,
-        'new-pass-456',
-      );
-    expect(fakeApi.recoveryResetPassword).toHaveBeenCalledTimes(2);
-    expect(useSession.getState().stage.kind).toBe('signed_out');
   });
 });

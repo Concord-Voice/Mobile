@@ -5,6 +5,7 @@ import {
   type Fetch,
   parseDmConversation,
 } from '../core/ConcordApi';
+import { signInFields } from './support/signInFields';
 
 // clientVersionCheck.test.ts covers the check that comes before a password.
 beforeEach(() => {
@@ -354,7 +355,7 @@ describe('ConcordApi DM and Friends methods', () => {
       { status: 200, body: {} },
       { status: 200, body: {} },
     ]);
-    await api.login('alice@example.test', 'password123');
+    await api.login(signInFields('alice@example.test'));
 
     expect(await api.listDmConversations()).toHaveLength(1);
     expect((await api.getDmConversation(CONV_ID)).id).toBe(CONV_ID);
@@ -401,7 +402,7 @@ describe('ConcordApi DM and Friends methods', () => {
       { status: 503, body: { code: 'OUTAGE' } },
       { status: 200, body: { conversation: rawConv() } },
     ]);
-    await api.login('alice@example.test', 'password123');
+    await api.login(signInFields('alice@example.test'));
 
     await api.removeGroupMember(CONV_ID, PEER_ID);
     await api.removeGroupMember(CONV_ID, PEER_ID);
@@ -413,7 +414,7 @@ describe('ConcordApi DM and Friends methods', () => {
 
   it('dmIconSource validates UUID and returns authenticated source', async () => {
     const { api } = makeApi([LOGIN_OK]);
-    await api.login('alice@example.test', 'password123');
+    await api.login(signInFields('alice@example.test'));
 
     expect(await api.dmIconSource('not-a-uuid')).toBeNull();
     const src = await api.dmIconSource(CONV_ID);
@@ -471,7 +472,7 @@ describe('ConcordApi DM and Friends methods', () => {
       { status: 200, body: {} },
       { status: 200, body: {} },
     ]);
-    await api.login('alice@example.test', 'password123');
+    await api.login(signInFields('alice@example.test'));
 
     expect(await api.searchUsers('   ')).toEqual([]);
     const hits = await api.searchUsers(' bob ');
@@ -503,7 +504,7 @@ describe('ConcordApi DM and Friends methods', () => {
       LOGIN_OK,
       { status: 404, body: { code: 'not_found' } },
     ]);
-    await api.login('alice@example.test', 'password123');
+    await api.login(signInFields('alice@example.test'));
     await expect(api.getCollectionCapabilities()).resolves.toEqual({
       collectionPagesV1: false,
     });
@@ -775,7 +776,7 @@ describe('bounded DM collection reads', () => {
       if (reason === 'detach') detach();
       if (reason === 'reconnect') api.invalidateCollectionCapabilities();
       if (reason === 'login')
-        await api.login('alice@example.test', 'password123');
+        await api.login(signInFields('alice@example.test'));
       await expect(pending).rejects.toThrow(
         reason === 'reconnect' || reason === 'login'
           ? /scope changed/

@@ -294,7 +294,7 @@ describe('E2EEService', () => {
     expect(api.e2eeRawRequest).toHaveBeenCalledTimes(2);
   });
 
-  it('covers rotation guard, updateHandles, requestRewrap errors, and pending-keys edge paths', async () => {
+  it('covers rotation guard, requestRewrap errors, and pending-keys edge paths', async () => {
     const api = makeApi(async (method, path) => {
       if (method === 'POST' && path.endsWith('/rewrap')) return makeRes(500, {});
       if (path === '/e2ee/pending-keys') {
@@ -307,11 +307,9 @@ describe('E2EEService', () => {
       return makeRes(200, { key: { wrapped_key: VALID_WRAP_512, key_version: 2 } });
     });
     const svc = new E2EEService();
-    svc.updateHandles(ID_HANDLE, PREFS_HANDLE);
     expect(svc.isInitialized).toBe(false);
 
     svc.initialize(api, ID_HANDLE, PREFS_HANDLE);
-    svc.updateHandles(ID_HANDLE, PREFS_HANDLE);
     expect(svc.getIdentityHandle()).toBe(ID_HANDLE);
     expect(svc.getPreferencesHandle()).toBe(PREFS_HANDLE);
 

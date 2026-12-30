@@ -8,6 +8,12 @@ import { base64ToBytes } from './utils/base64url';
  */
 export type KeyHandle = string & { readonly __brand: 'ConcordKeyHandle' };
 
+/**
+ * What proves a sign-in in place of the password. The server keeps the field name `password`
+ * for it in some requests, so only this type tells the two apart.
+ */
+export type AuthText = string & { readonly __brand: 'ConcordAuthText' };
+
 export type KeyDerivationAlg = 'argon2id' | 'pbkdf2';
 
 export type CreatedIdentity = {
@@ -18,22 +24,10 @@ export type CreatedIdentity = {
   keyDerivationAlg: 'argon2id';
 };
 
-export type CreatedIdentityWithPreferences = CreatedIdentity & {
-  preferencesKeyHandle: KeyHandle;
-};
-
 export type UnlockedIdentity = {
   privateKeyHandle: KeyHandle;
   preferencesKeyHandle: KeyHandle;
   publicKeySpkiBase64: string;
-};
-
-export type RewrappedIdentity = {
-  publicKeySpkiBase64: string;
-  wrappedPrivateKeyBase64: string;
-  keyDerivationSalt: string;
-  keyDerivationAlg: 'argon2id';
-  preferencesKeyHandle: KeyHandle;
 };
 
 export type LoadedIdentityBundle = {
@@ -159,11 +153,6 @@ type NativeCrypto = {
     keyDerivationAlg: string,
   ): Promise<unknown>;
   createIdentity(password: string): Promise<unknown>;
-  createIdentityWithPreferences(password: string): Promise<unknown>;
-  rewrapIdentityWithPassword(
-    privateKeyHandle: string,
-    newPassword: string,
-  ): Promise<unknown>;
   publicKeySpki(privateKeyHandle: string): Promise<unknown>;
   generateChannelKey(): Promise<unknown>;
   unwrapChannelKey(wrapped: string, privateKeyHandle: string): Promise<unknown>;
@@ -251,6 +240,19 @@ type NativeCrypto = {
     privateKeyHandle: string,
     wrapKeyHandle: string,
   ): Promise<unknown>;
+  createIdentityKey(): Promise<unknown>;
+  unwrapIdentityWithSplitWrapKey(
+    wrappedPrivateKeyBase64: string,
+    wrapKeyHandle: string,
+  ): Promise<unknown>;
+  reencryptBlob(
+    ciphertextBase64: string,
+    fromKeyHandle: string,
+    toKeyHandle: string,
+  ): Promise<unknown>;
+  randomBytes(count: number): Promise<unknown>;
+  saveAccountMemory(record: string): Promise<unknown>;
+  loadAccountMemory(): Promise<unknown>;
   decryptMessageV1(
     envelope: string,
     channelKeyHandle: string,
@@ -559,46 +561,6 @@ export async function createIdentity(
   };
 }
 
-export async function createIdentityWithPreferences(
-  password: string,
-): Promise<CreatedIdentityWithPreferences> {
-  assertValidUnicodeScalars(password);
-  const record = asRecord(
-    await native().createIdentityWithPreferences(password),
-  );
-  if (record.keyDerivationAlg !== 'argon2id') {
-    throw new Error('Invalid native crypto output');
-  }
-  return {
-    privateKeyHandle: handle(record.privateKeyHandle),
-    preferencesKeyHandle: handle(record.preferencesKeyHandle),
-    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
-    wrappedPrivateKeyBase64: base64(record.wrappedPrivateKeyBase64),
-    keyDerivationSalt: base64(record.keyDerivationSalt),
-    keyDerivationAlg: 'argon2id',
-  };
-}
-
-export async function rewrapIdentityWithPassword(
-  privateKey: KeyHandle,
-  newPassword: string,
-): Promise<RewrappedIdentity> {
-  assertValidUnicodeScalars(newPassword);
-  const record = asRecord(
-    await native().rewrapIdentityWithPassword(privateKey, newPassword),
-  );
-  if (record.keyDerivationAlg !== 'argon2id') {
-    throw new Error('Invalid native crypto output');
-  }
-  return {
-    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
-    wrappedPrivateKeyBase64: base64(record.wrappedPrivateKeyBase64),
-    keyDerivationSalt: base64(record.keyDerivationSalt),
-    keyDerivationAlg: 'argon2id',
-    preferencesKeyHandle: handle(record.preferencesKeyHandle),
-  };
-}
-
 export async function publicKeySpki(privateKey: KeyHandle): Promise<string> {
   return base64(await native().publicKeySpki(privateKey));
 }
@@ -799,7 +761,7 @@ export async function deriveSplitCredential(
   descriptorUtf8: string,
   authenticatedRealm: string,
 ): Promise<{
-  authProofBase64Url: string;
+  authProofBase64Url: AuthText;
   wrapKeyHandle: KeyHandle;
   preferencesKeyHandle: KeyHandle;
 }> {
@@ -812,7 +774,7 @@ export async function deriveSplitCredential(
     ),
   );
   return {
-    authProofBase64Url: base64url43(record.authProofBase64Url),
+    authProofBase64Url: base64url43(record.authProofBase64Url) as AuthText,
     wrapKeyHandle: handle(record.wrapKeyHandle),
     preferencesKeyHandle: handle(record.preferencesKeyHandle),
   };
@@ -882,6 +844,63 @@ export async function rewrapIdentityWithSplitWrapKey(
   return base64(
     await native().rewrapIdentityWithSplitWrapKey(privateKey, wrapKey),
   );
+}
+
+export type IdentityKey = {
+  privateKeyHandle: KeyHandle;
+  publicKeySpkiBase64: string;
+};
+
+function identityKey(value: unknown): IdentityKey {
+  const record = asRecord(value);
+  return {
+    privateKeyHandle: handle(record.privateKeyHandle),
+    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
+  };
+}
+
+/** A new account key without a wrap: wrap it with `rewrapIdentityWithSplitWrapKey`. */
+export async function createIdentityKey(): Promise<IdentityKey> {
+  return identityKey(await native().createIdentityKey());
+}
+
+/** Opens an account key that `rewrapIdentityWithSplitWrapKey` wrapped. */
+export async function unwrapIdentityWithSplitWrapKey(
+  wrappedPrivateKeyBase64: string,
+  wrapKey: KeyHandle,
+): Promise<IdentityKey> {
+  return identityKey(
+    await native().unwrapIdentityWithSplitWrapKey(
+      wrappedPrivateKeyBase64,
+      wrapKey,
+    ),
+  );
+}
+
+/** Moves a document to another preferences key without reading it as text. */
+export async function reencryptBlob(
+  ciphertextBase64: string,
+  fromKey: KeyHandle,
+  toKey: KeyHandle,
+): Promise<string> {
+  return base64(await native().reencryptBlob(ciphertextBase64, fromKey, toKey));
+}
+
+export async function randomBase64(size: 16 | 32): Promise<string> {
+  const value = base64(await native().randomBytes(size));
+  // 16 bytes are 24 characters, 32 bytes are 44.
+  if (value.length !== (size === 16 ? 24 : 44))
+    throw new Error('Invalid native crypto output');
+  return value;
+}
+
+/** The record of src/e2ee/accountMemory.ts. Null only when nothing was ever stored. */
+export async function loadAccountMemory(): Promise<string | null> {
+  return optionalString(await native().loadAccountMemory());
+}
+
+export async function saveAccountMemory(record: string): Promise<void> {
+  await native().saveAccountMemory(record);
 }
 
 export async function decryptMessageV1(
