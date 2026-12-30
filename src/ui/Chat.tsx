@@ -254,6 +254,10 @@ function shouldGroupWithPrevious(prev: ChatLine | undefined, curr: ChatLine): bo
   return currMs - prevMs >= 0 && currMs - prevMs < GROUP_WINDOW_MS;
 }
 
+function isEmptyLine(line: ChatLine): boolean {
+  return !line.text && !line.gifSlug && !line.attachments?.length;
+}
+
 function hasReactions(line: ChatLine): boolean {
   return Boolean(line.reactions?.length || line.reactionsNextCursor);
 }
@@ -1600,7 +1604,6 @@ export function Chat({
     const grouped = shouldGroupWithPrevious(prev, item);
     const isMine = item.userId === me;
     const displayName = isMine ? 'You' : item.sender || dm.title;
-    const isEmpty = !item.text && !item.gifSlug && !item.attachments?.length;
     return (
       <View
         style={[
@@ -1670,7 +1673,7 @@ export function Chat({
             still={still}
           />
         ))}
-        {isEmpty ? <Text style={styles.unreadable}>Empty message</Text> : null}
+        {isEmptyLine(item) ? <Text style={styles.unreadable}>Empty message</Text> : null}
         {hasReactions(item) ? (
           <View style={styles.reactions}>
             <View style={styles.reactionChips}>

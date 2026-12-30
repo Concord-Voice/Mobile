@@ -140,24 +140,21 @@ export function utf8Decode(bytes: Uint8Array): string {
   return result;
 }
 
+/** Length, smallest code point and first bits of the sequence that `b0` starts. */
+function leadByte(b0: number): [length: number, min: number, bits: number] {
+  if (b0 >= 0xf0) return [4, 0x10000, b0 & 0x0f];
+  if (b0 >= 0xe0) return [3, 0x800, b0 & 0x0f];
+  if (b0 >= 0xc0) return [2, 0x80, b0 & 0x1f];
+  return [1, 0, b0 >= 0x80 ? -1 : b0];
+}
+
 /** Like `utf8Decode`, but bad bytes become U+FFFD, for text from other people's sites. */
 export function utf8DecodeLossy(bytes: Uint8Array): string {
   let result = '';
   let i = 0;
   while (i < bytes.length) {
-    const b0 = bytes[i];
-    let length = 1;
-    let min = 0;
-    let code = b0;
-    if (b0 >= 0xf0) {
-      [length, min, code] = [4, 0x10000, b0 & 0x0f];
-    } else if (b0 >= 0xe0) {
-      [length, min, code] = [3, 0x800, b0 & 0x0f];
-    } else if (b0 >= 0xc0) {
-      [length, min, code] = [2, 0x80, b0 & 0x1f];
-    } else if (b0 >= 0x80) {
-      code = -1;
-    }
+    const [length, min, bits] = leadByte(bytes[i]);
+    let code = bits;
     for (let k = 1; k < length && code >= 0; k += 1) {
       const b = bytes[i + k];
       code = (b & 0xc0) === 0x80 ? (code << 6) | (b & 0x3f) : -1;

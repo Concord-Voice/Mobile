@@ -75,12 +75,14 @@ export function useImageBackdrop(
     }
     let live = true;
     setValue(null);
-    resolveBackdrop(uri, headers).then(resolved => {
-      cacheSet(uri, resolved);
-      if (live) {
-        setValue(resolved);
-      }
-    });
+    resolveBackdrop(uri, headers)
+      .then(resolved => {
+        cacheSet(uri, resolved);
+        if (live) {
+          setValue(resolved);
+        }
+      })
+      .catch(() => {});
     return () => {
       live = false;
     };

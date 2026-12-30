@@ -446,6 +446,21 @@ function ChannelComposer({
   );
 }
 
+function ownSenderLabel(serverId: string, userId: string | null | undefined): string {
+  const member = useMemberStore
+    .getState()
+    .membersByServer.get(serverId)
+    ?.find(m => m.userId === userId);
+  const profile = useProfileStore.getState().profile;
+  return (
+    member?.displayName ??
+    member?.username ??
+    profile?.displayName ??
+    profile?.username ??
+    'You'
+  );
+}
+
 export function ChannelChatScreen({
   server,
   channel,
@@ -670,24 +685,12 @@ export function ChannelChatScreen({
         const messageId = await sendChannelTextMessage(ws, channel.id, text, {
           replyToId: activeReply?.id,
         });
-        const selfMember = myUserId
-          ? (
-              useMemberStore.getState().membersByServer.get(server.id) ?? []
-            ).find(m => m.userId === myUserId)
-          : undefined;
-        const profile = useProfileStore.getState().profile;
-        const senderLabel =
-          selfMember?.displayName ??
-          selfMember?.username ??
-          profile?.displayName ??
-          profile?.username ??
-          'You';
         const nowIso = new Date().toISOString();
         useChatStore.getState().addMessage(channel.id, {
           id: messageId,
           channel_id: channel.id,
           user_id: myUserId,
-          username: senderLabel,
+          username: ownSenderLabel(server.id, myUserId),
           content: text,
           created_at: nowIso,
           updated_at: nowIso,
@@ -723,16 +726,11 @@ export function ChannelChatScreen({
       .then(messageId => {
         if (!mountedRef.current || loadGenRef.current !== gen) return;
         const nowIso = new Date().toISOString();
-        const selfMember = myUserId
-          ? (useMemberStore.getState().membersByServer.get(server.id) ?? []).find(
-              m => m.userId === myUserId,
-            )
-          : undefined;
         useChatStore.getState().addMessage(channel.id, {
           id: messageId,
           channel_id: channel.id,
           user_id: myUserId ?? '',
-          username: selfMember?.displayName ?? selfMember?.username ?? 'You',
+          username: ownSenderLabel(server.id, myUserId),
           content: '',
           gif_slug: slug,
           created_at: nowIso,

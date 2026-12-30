@@ -146,7 +146,7 @@ function searchChannels(
       if (ch.linked_voice_channel_id) {
         continue;
       }
-      const allowed = canViewChannel ? canViewChannel(serverId, ch.id) : true;
+      const allowed = canViewChannel?.(serverId, ch.id) ?? true;
       if (!allowed) {
         blockedChannelIds.add(ch.id);
         continue;

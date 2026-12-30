@@ -893,4 +893,104 @@ describe('#199 PR 2 — ConcordApi message actions & KLIPY search', () => {
     expect(searched).toHaveLength(1);
     expect(searched[0].slug).toBe('happy-cat');
   });
+
+  it('loads GIF categories and skips entries it cannot show', async () => {
+    const api = makeApi(
+      jest.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              data: {
+                categories: [
+                  {
+                    category: 'Cats',
+                    query: 'cat',
+                    preview_url: 'https://cdn.klipy.example/c.gif',
+                  },
+                  { category: 'Plain', query: 'x', preview_url: 'http://a/b' },
+                  { category: 'No query', preview_url: 'https://a/b' },
+                  null,
+                ],
+              },
+            }),
+            { status: 200 },
+          ),
+      ),
+    );
+    expect(await api.gifCategories()).toEqual([
+      {
+        name: 'Cats',
+        query: 'cat',
+        uri: 'https://api.example.com/api/v1/klipy/media?url=https%3A%2F%2Fcdn.klipy.example%2Fc.gif',
+      },
+    ]);
+  });
+
+  it('asks for a KLIPY ID only when the privacy setting shares it', async () => {
+    const answer = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status });
+    const sharing = (on: boolean) =>
+      answer({ privacy: { share_personalization_with_gif_provider: on } });
+
+    const off = jest.fn().mockResolvedValue(sharing(false));
+    expect(await makeApi(off).klipyCustomerId()).toBeNull();
+    expect(off).toHaveBeenCalledTimes(1);
+
+    const on = jest
+      .fn()
+      .mockResolvedValueOnce(sharing(true))
+      .mockResolvedValueOnce(answer({ customer_id: 'cust-1' }));
+    expect(await makeApi(on).klipyCustomerId()).toBe('cust-1');
+
+    const failed = jest.fn().mockResolvedValue(answer({}, 500));
+    expect(await makeApi(failed).klipyCustomerId()).toBeNull();
+  });
+
+  it('loads recent GIFs and reports shares only with valid IDs', async () => {
+    const mockFetch = jest.fn(
+      async (_url: string) =>
+        new Response(
+          JSON.stringify({
+            data: [
+              {
+                slug: 'happy-cat',
+                file: {
+                  sm: { gif: { url: 'https://cdn.klipy.example/cat.gif' } },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+    );
+    const api = makeApi(mockFetch);
+    expect(await api.recentGifs('bad id!')).toEqual([]);
+    await api.notifyGifShared('bad slug!');
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    expect((await api.recentGifs('cust-1', 5)).map(g => g.slug)).toEqual([
+      'happy-cat',
+    ]);
+    await api.notifyGifShared('happy-cat', { q: ' cat ', customerId: 'cust-1' });
+    await api.notifyGifShared('happy-cat');
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+      expect.stringContaining('/klipy/gifs/recent/cust-1?page=1&per_page=5'),
+      expect.stringMatching(/\/share\/happy-cat\?customer_id=cust-1&q=cat$/),
+      expect.stringMatching(/\/share\/happy-cat$/),
+    ]);
+  });
+
+  it('treats a server without KLIPY as having no GIFs, and reports other errors', async () => {
+    const status = (code: number) =>
+      makeApi(jest.fn(async () => new Response('{}', { status: code })));
+    const without = status(404);
+    expect(await without.trendingGifs()).toEqual([]);
+    expect(await without.searchGifs('cat')).toEqual([]);
+    expect(await without.gifCategories()).toEqual([]);
+    expect(await without.recentGifs('cust-1')).toEqual([]);
+    const broken = status(500);
+    await expect(broken.gifCategories()).rejects.toBeInstanceOf(ApiError);
+    await expect(broken.recentGifs('cust-1')).rejects.toBeInstanceOf(ApiError);
+    await expect(broken.notifyGifShared('happy-cat')).resolves.toBeUndefined();
+  });
 });

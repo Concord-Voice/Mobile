@@ -57,6 +57,127 @@ function formatDuration(seconds: number | null | undefined): string | null {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+/** Asks before the device contacts a site that the policy does not trust yet. */
+function PromptCard({
+  hostname,
+  policy,
+  unlockKey,
+}: Readonly<{
+  hostname: string;
+  policy: LinkPreviewPolicy;
+  unlockKey: string;
+}>) {
+  const theme = useTheme();
+  const unlockOnDemand = useLinkPreviewStore(s => s.unlockOnDemand);
+  const trustDomain = useLinkPreviewStore(s => s.trustDomain);
+  const [trustError, setTrustError] = useState<string | null>(null);
+
+  const trustTarget = deriveTrustDomain(hostname);
+  const canTrust =
+    trustTarget !== null &&
+    evaluateLinkPreviewPolicy(hostname, policy) === 'deny';
+
+  const handleTrust = (target: string) => {
+    const res = trustDomain(target);
+    if (!res.ok) {
+      setTrustError(
+        res.error === 'list_full'
+          ? 'Trusted domain limit reached.'
+          : 'Could not trust this domain.',
+      );
+      return;
+    }
+    setTrustError(null);
+  };
+
+  return (
+    <View
+      style={[
+        styles.promptCard,
+        { backgroundColor: theme.bgTertiary, borderColor: theme.border },
+      ]}
+    >
+      <Text
+        numberOfLines={1}
+        style={[bodyFontStyle(12, true), { color: theme.textSecondary }]}
+      >
+        {hostname}
+      </Text>
+      <View style={styles.promptActions}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Preview link from ${hostname}`}
+          style={[
+            styles.promptBtn,
+            { backgroundColor: theme.bgActive, borderColor: theme.border },
+          ]}
+          onPress={() => unlockOnDemand(unlockKey)}
+        >
+          <Text style={[bodyFontStyle(12, true), { color: theme.text }]}>
+            Preview link
+          </Text>
+        </Pressable>
+        {canTrust && trustTarget ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Trust all links from ${trustTarget}`}
+            style={styles.trustBtn}
+            onPress={() => handleTrust(trustTarget)}
+          >
+            <Text style={[bodyFontStyle(12), { color: theme.linkColor }]}>
+              Trust {trustTarget}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+      <Text style={[bodyFontStyle(11), { color: theme.textMuted }]}>
+        Fetched directly from your device (site sees your IP)
+      </Text>
+      {trustError ? (
+        <Text style={[bodyFontStyle(11), { color: theme.danger }]}>
+          {trustError}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function ErrorCard({
+  hostname,
+  error,
+  onRetry,
+}: Readonly<{
+  hostname: string;
+  error: LinkPreviewErrorReason;
+  onRetry: () => void;
+}>) {
+  const theme = useTheme();
+  const msg = ERROR_COPY[error] ?? 'Could not load this preview.';
+  const canRetry = error === 'network_error' || error === 'timeout';
+  return (
+    <View
+      style={[
+        styles.card,
+        { backgroundColor: theme.bgTertiary, borderColor: theme.border },
+      ]}
+    >
+      <Text style={[bodyFontStyle(12), { color: theme.textMuted }]}>{msg}</Text>
+      {canRetry ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Retry preview for ${hostname}`}
+          hitSlop={8}
+          onPress={onRetry}
+        >
+          <Text style={[bodyFontStyle(12, true), { color: theme.linkColor }]}>
+            Retry
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 export function LinkPreviewCard({
   messageId,
   canonicalUrl,
@@ -69,8 +190,6 @@ export function LinkPreviewCard({
   const isDismissed = useLinkPreviewStore(s => s.dismissed.has(unlockKey));
   const getCachedPreview = useLinkPreviewStore(s => s.getCachedPreview);
   const cachePreview = useLinkPreviewStore(s => s.cachePreview);
-  const unlockOnDemand = useLinkPreviewStore(s => s.unlockOnDemand);
-  const trustDomain = useLinkPreviewStore(s => s.trustDomain);
   const dismiss = useLinkPreviewStore(s => s.dismiss);
 
   const [preview, setPreview] = useState<MobileLinkPreviewData | null>(() =>
@@ -80,7 +199,6 @@ export function LinkPreviewCard({
   const [error, setError] = useState<LinkPreviewErrorReason | null>(null);
   const [attempt, setAttempt] = useState(0);
   const locked = useSecurityStore(s => s.locked);
-  const [trustError, setTrustError] = useState<string | null>(null);
 
   useEffect(() => {
     if (locked) {
@@ -136,74 +254,9 @@ export function LinkPreviewCard({
 
   if (isDismissed) return null;
 
-  const trustTarget = deriveTrustDomain(hostname);
-  const canTrust =
-    trustTarget !== null &&
-    evaluateLinkPreviewPolicy(hostname, policy) === 'deny';
-
-  const handleTrust = (target: string) => {
-    const res = trustDomain(target);
-    if (!res.ok) {
-      setTrustError(
-        res.error === 'list_full'
-          ? 'Trusted domain limit reached.'
-          : 'Could not trust this domain.',
-      );
-      return;
-    }
-    setTrustError(null);
-  };
-
   if (mode === 'prompt') {
     return (
-      <View
-        style={[
-          styles.promptCard,
-          { backgroundColor: theme.bgTertiary, borderColor: theme.border },
-        ]}
-      >
-        <Text
-          numberOfLines={1}
-          style={[bodyFontStyle(12, true), { color: theme.textSecondary }]}
-        >
-          {hostname}
-        </Text>
-        <View style={styles.promptActions}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Preview link from ${hostname}`}
-            style={[
-              styles.promptBtn,
-              { backgroundColor: theme.bgActive, borderColor: theme.border },
-            ]}
-            onPress={() => unlockOnDemand(unlockKey)}
-          >
-            <Text style={[bodyFontStyle(12, true), { color: theme.text }]}>
-              Preview link
-            </Text>
-          </Pressable>
-          {canTrust && trustTarget ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Trust all links from ${trustTarget}`}
-              style={styles.trustBtn}
-              onPress={() => handleTrust(trustTarget)}
-            >
-              <Text style={[bodyFontStyle(12), { color: theme.linkColor }]}>
-                Trust {trustTarget}
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-        <Text style={[bodyFontStyle(11), { color: theme.textMuted }]}>
-          Fetched directly from your device (site sees your IP)
-        </Text>
-        {trustError ? (
-          <Text style={[bodyFontStyle(11), { color: theme.danger }]}>
-            {trustError}
-          </Text>
-        ) : null}
-      </View>
+      <PromptCard hostname={hostname} policy={policy} unlockKey={unlockKey} />
     );
   }
 
@@ -223,31 +276,12 @@ export function LinkPreviewCard({
   }
 
   if (error && !preview) {
-    const msg = ERROR_COPY[error] ?? 'Could not load this preview.';
-    const canRetry = error === 'network_error' || error === 'timeout';
     return (
-      <View
-        style={[
-          styles.card,
-          { backgroundColor: theme.bgTertiary, borderColor: theme.border },
-        ]}
-      >
-        <Text style={[bodyFontStyle(12), { color: theme.textMuted }]}>
-          {msg}
-        </Text>
-        {canRetry ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Retry preview for ${hostname}`}
-            hitSlop={8}
-            onPress={() => setAttempt(n => n + 1)}
-          >
-            <Text style={[bodyFontStyle(12, true), { color: theme.linkColor }]}>
-              Retry
-            </Text>
-          </Pressable>
-        ) : null}
-      </View>
+      <ErrorCard
+        hostname={hostname}
+        error={error}
+        onRetry={() => setAttempt(n => n + 1)}
+      />
     );
   }
 

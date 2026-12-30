@@ -128,13 +128,11 @@ function parseMime(contentType: string): string {
   return contentType.split(';')[0].trim().toLowerCase();
 }
 
-export interface LinkPreviewHopFn {
-  (
-    url: string,
-    headers: Record<string, string>,
-    maxBytes: number,
-  ): Promise<LinkPreviewHopResponse>;
-}
+export type LinkPreviewHopFn = (
+  url: string,
+  headers: Record<string, string>,
+  maxBytes: number,
+) => Promise<LinkPreviewHopResponse>;
 
 async function fetchWithRedirects(
   initialUrl: string,

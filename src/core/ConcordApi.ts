@@ -676,6 +676,22 @@ export function checkBaseUrl(base: string): string {
   return base;
 }
 
+type KlipyCategory = { name: string; query: string; uri: string };
+
+function parseKlipyCategory(item: unknown, base: string): KlipyCategory | null {
+  if (typeof item !== 'object' || item === null) return null;
+  const r = item as Record<string, unknown>;
+  const name = optionalString(r.category);
+  const query = optionalString(r.query);
+  const preview = optionalString(r.preview_url);
+  if (!name || !query || !preview?.startsWith('https://')) return null;
+  return {
+    name,
+    query,
+    uri: `${base}/klipy/media?url=${encodeURIComponent(preview)}`,
+  };
+}
+
 function record(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('Invalid API response');
@@ -2425,9 +2441,7 @@ export class ConcordApi {
       .filter((g): g is KlipyGifItem => g !== null);
   }
 
-  async gifCategories(): Promise<
-    Array<{ name: string; query: string; uri: string }>
-  > {
+  async gifCategories(): Promise<KlipyCategory[]> {
     let result: Record<string, unknown>;
     try {
       await this.fresh();
@@ -2438,24 +2452,9 @@ export class ConcordApi {
     }
     const data = result.data as { categories?: unknown } | undefined;
     const raw = Array.isArray(data?.categories) ? data.categories : [];
-    const out: Array<{ name: string; query: string; uri: string }> = [];
-    for (const item of raw) {
-      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-        continue;
-      }
-      const r = item as Record<string, unknown>;
-      const name = typeof r.category === 'string' ? r.category : '';
-      const query = typeof r.query === 'string' ? r.query : '';
-      const previewUrl =
-        typeof r.preview_url === 'string' ? r.preview_url : '';
-      if (!name || !query || !previewUrl.startsWith('https://')) continue;
-      out.push({
-        name,
-        query,
-        uri: `${this.base}/klipy/media?url=${encodeURIComponent(previewUrl)}`,
-      });
-    }
-    return out;
+    return raw
+      .map(item => parseKlipyCategory(item, this.base))
+      .filter((c): c is KlipyCategory => c !== null);
   }
 
   /**
