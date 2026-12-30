@@ -221,7 +221,7 @@ export function chooseSimulator(runtimes, types) {
 export function nativeTestSummary(log) {
   const rows = [
     ...log.matchAll(
-      /Test Case '-\[(?:[A-Za-z_][A-Za-z0-9_]*\.)?Concord(?:Crypto|WebSocket)Tests (test\w+)\]' (passed|skipped|failed) /g,
+      /Test Case '-\[(?:[A-Za-z_][A-Za-z0-9_]*\.)?ConcordCryptoTests (test\w+)\]' (passed|skipped|failed) /g,
     ),
   ];
   const found = new Map();

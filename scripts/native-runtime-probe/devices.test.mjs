@@ -832,6 +832,14 @@ test('requires all fourteen real native tests and records both intentional vecto
   const summary = nativeTestSummary(fixture);
   assert.equal(summary.passed.length, 14);
   assert.equal(summary.skipped.length, 2);
+  // xcodebuild gates the WebSocket suite; its rows must not break this count.
+  assert.deepEqual(
+    nativeTestSummary(
+      fixture +
+        "\nTest Case '-[ConcordCrypto_Unit_Tests.ConcordWebSocketTests testLocalCloseEmitsNothingFurther]' passed (0.1 seconds).",
+    ),
+    summary,
+  );
   assert.throws(() =>
     nativeTestSummary(fixture.replace("' passed", "' failed")),
   );
