@@ -56,8 +56,8 @@ lint, typecheck, supply-chain scans and native CI remain required.
 Because the lockfile links this package instead of a versioned registry entry,
 dependency scanners will not match a future deepmerge advisory against it.
 `concord.reviewBy` in `package.json` carries the re-check deadline the removed
-scanner exception used to carry; the compatibility test fails after that date
-until someone re-checks upstream advisories and releases and moves it. It
+scanner exception used to carry; `scripts/vendor-review.test.cjs` fails from that
+date, in pull requests and in the weekly `audit-allowlist-expiry.yml` run, until someone re-checks upstream advisories and releases and moves it. It
 reports the due date for the last 30 days before failing, as a GitHub warning
 annotation in Actions. Set `CONCORD_SKIP_REVIEW_DEADLINE=1` only to bisect or
 rebuild a historical commit locally; the test rejects it in CI: whenever

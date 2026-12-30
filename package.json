@@ -8,7 +8,7 @@
     "lint": "eslint .",
     "start": "react-native start",
     "test": "npm run test:dependency-compat && jest",
-    "test:dependency-compat": "node --test scripts/dependency-compat.test.cjs scripts/deepmerge-compat.test.cjs scripts/picomatch-compat.test.cjs scripts/glob-compat.test.cjs scripts/uri-compat.test.cjs",
+    "test:dependency-compat": "node --test scripts/dependency-compat.test.cjs scripts/deepmerge-compat.test.cjs scripts/picomatch-compat.test.cjs scripts/vendor-review.test.cjs scripts/glob-compat.test.cjs scripts/uri-compat.test.cjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -26,6 +26,16 @@ patched 2.3.2, but fails 34 of them with the patched 4.0.7.
 so a path that contains a newline could avoid a `**` deny pattern. The two
 `globstar` helpers in `lib/parse.js` now use `[\s\S]`.
 
+Known limits, which upstream also has after its fix:
+
+- A path segment that starts with a line terminator does not match a segment that
+  starts with `*`, for example `src/\nkey.pem` and `**/*.pem`.
+- A negated pattern such as `!src/**` does not match any path that contains a
+  line terminator.
+- With the `bash` option, a single `*` does not match line terminators.
+
+Do not use these packages as the only check on untrusted paths.
+
 `removeBackslashes` in `lib/utils.js` is a local change that is not upstream.
 CodeQL reported its regular expression as quadratic on patterns with many
 unclosed `[` characters. A linear scan replaces it. Before the change was
@@ -56,8 +66,19 @@ CVE-2026-112366 also names these versions. Its GitHub advisory was withdrawn on
 `npm run test:dependency-compat` checks that each consumer loads the patched copy
 and that the fix works. Scanners do not match advisories against linked
 packages, so `concord.reviewBy` in each `package.json` sets a date to check
-upstream again. The test fails after that date.
+upstream again. `scripts/vendor-review.test.cjs` fails from that date, in pull
+requests and in the weekly `audit-allowlist-expiry.yml` run. It warns for the 30
+days before. `vendor/deepmerge/README.md` describes the local skip variable.
 
-Delete both directories, their overrides and the `picomatch` development
-dependency when picomatch publishes the fix for the 2.x and 4.x lines. If only
-one line gets a release, remove that copy.
+When picomatch publishes the fix for a line, remove that copy, its override and
+its entries in:
+
+- `scripts/picomatch-compat.test.cjs` and `scripts/vendor-review.test.cjs`
+- `scripts/security/reject-package-manager-config.sh` and
+  `.github/scripts/tests/test_reject_package_manager_config.py`
+- `.eslintignore`, `CODEOWNERS` and `NOTICE.md`
+
+The 2.x copy also has the `picomatch` development dependency. If you remove the
+2.x copy first, move the 4.x content of this file to
+`vendor/picomatch-4/README.md` and correct the links in `NOTICE.md` and
+`vendor/picomatch-4/lib/utils.js`.

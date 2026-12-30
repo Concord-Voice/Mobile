@@ -672,8 +672,9 @@ and other contributors. The complete license is retained in
 are documented in `vendor/deepmerge/README.md`.
 
 `vendor/picomatch-2/` and `vendor/picomatch-4/` contain the MIT-licensed picomatch
-2.3.2 and 4.0.7, with the upstream fix for CVE-2026-138148. Copyright (c)
-2017-present, Jon Schlinkert. Each directory retains the complete license.
+2.3.2 and 4.0.7, with the upstream fix for CVE-2026-138148 and a local linear-time
+rewrite of `removeBackslashes`. Copyright (c) 2017-present, Jon Schlinkert. Each
+directory retains the complete license.
 `vendor/picomatch-2/README.md` documents the sources, the patch and the removal
 criteria for both.
 
