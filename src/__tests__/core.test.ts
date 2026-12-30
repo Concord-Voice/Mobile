@@ -49,7 +49,10 @@ function fakeFetch(routes: Record<string, Route>) {
         credentials: init.credentials,
         body,
       });
-      const route = routes[key];
+      const route =
+        key === 'GET /client/config'
+          ? () => [200, { minVersion: '' }] as [number, unknown]
+          : routes[key];
       const [status, json] = route ? route(body) : [404, { code: 'not_found' }];
       return {
         ok: status >= 200 && status < 300,
@@ -942,7 +945,7 @@ describe('ConcordApi', () => {
                 reject(new Error('aborted')),
               ),
             ),
-        } as unknown as Response),
+        }) as unknown as Response,
     );
     const api = new ConcordApi(
       'http://localhost:8080',
@@ -960,7 +963,7 @@ describe('ConcordApi', () => {
           ok: true,
           status: 200,
           json: () => Promise.reject(new TypeError('network lost')),
-        } as unknown as Response),
+        }) as unknown as Response,
     );
     const api = new ConcordApi(
       'http://localhost:8080',
@@ -1021,7 +1024,7 @@ describe('ConcordApi', () => {
             ok: status < 300,
             status,
             json: () => Promise.reject(new SyntaxError('Unexpected token')),
-          } as unknown as Response),
+          }) as unknown as Response,
       ) as unknown as typeof fetch;
     const failing = new ConcordApi(
       'http://localhost:8080',
@@ -1095,7 +1098,10 @@ describe('DmSocket', () => {
     const live: string[] = [];
     dm.onMessage = m => live.push(m.id);
     const reply = dm.nextMessage(CONV, PEER);
-    expect(await dm.send(CONV, 'c', 1, 'n1')).toEqual({ id: 'm1', attachments: [] });
+    expect(await dm.send(CONV, 'c', 1, 'n1')).toEqual({
+      id: 'm1',
+      attachments: [],
+    });
     expect(await reply).toEqual({
       id: 'm2',
       conversationId: CONV,
@@ -1210,12 +1216,10 @@ describe('DmSocket', () => {
       () => (socket = new FakeSocket(() => undefined)),
     );
 
-    const refused = dm
-      .send(CAPACITY_CONV, 'first', 1, 'nonce-refused')
-      .then(
-        value => ({ state: 'resolved' as const, value }),
-        error => ({ state: 'rejected' as const, error }),
-      );
+    const refused = dm.send(CAPACITY_CONV, 'first', 1, 'nonce-refused').then(
+      value => ({ state: 'resolved' as const, value }),
+      error => ({ state: 'rejected' as const, error }),
+    );
     const accepted = dm.send(OTHER_CONV, 'second', 1, 'nonce-accepted').then(
       value => ({ state: 'resolved' as const, value }),
       error => ({ state: 'rejected' as const, error }),
@@ -1225,7 +1229,10 @@ describe('DmSocket', () => {
       conversation_id: CAPACITY_CONV,
       nonce: 'nonce-refused',
     });
-    socket.emit('dm_message_ack', { nonce: 'nonce-accepted', id: 'accepted-id' });
+    socket.emit('dm_message_ack', {
+      nonce: 'nonce-accepted',
+      id: 'accepted-id',
+    });
 
     const refusedResult = await refused;
     expect(refusedResult.state).toBe('rejected');
@@ -1251,16 +1258,21 @@ describe('DmSocket', () => {
     const oversizedNonce = '€'.repeat(43);
     expect(oversizedNonce.length).toBeLessThan(128);
 
-    const pending = dm.send(CAPACITY_CONV, 'ciphertext', 1, oversizedNonce).then(
-      value => ({ state: 'resolved' as const, value }),
-      error => ({ state: 'rejected' as const, error }),
-    );
+    const pending = dm
+      .send(CAPACITY_CONV, 'ciphertext', 1, oversizedNonce)
+      .then(
+        value => ({ state: 'resolved' as const, value }),
+        error => ({ state: 'rejected' as const, error }),
+      );
     socket.emit('error', {
       code: 'message_storage_capacity',
       conversation_id: CAPACITY_CONV,
       nonce: oversizedNonce,
     });
-    socket.emit('dm_message_ack', { nonce: oversizedNonce, id: 'ack-after-invalid-refusal' });
+    socket.emit('dm_message_ack', {
+      nonce: oversizedNonce,
+      id: 'ack-after-invalid-refusal',
+    });
 
     await expect(pending).resolves.toEqual({
       state: 'resolved',
@@ -1275,10 +1287,12 @@ describe('DmSocket', () => {
       () => (socket = new FakeSocket(() => undefined)),
     );
 
-    const pending = dm.send(CAPACITY_CONV, 'ciphertext', 1, 'nonce-legacy').then(
-      value => ({ state: 'resolved' as const, value }),
-      error => ({ state: 'rejected' as const, error }),
-    );
+    const pending = dm
+      .send(CAPACITY_CONV, 'ciphertext', 1, 'nonce-legacy')
+      .then(
+        value => ({ state: 'resolved' as const, value }),
+        error => ({ state: 'rejected' as const, error }),
+      );
     socket.emit('error', { code: 'message_storage_capacity' });
 
     const result = await pending;
@@ -1677,7 +1691,10 @@ describe('DmSocket budget compatibility and native ownership', () => {
     expect(dropped).not.toHaveBeenCalled();
     expect(socket.sent).toHaveLength(1);
     socket.ack();
-    await expect(observed).resolves.toEqual({ id: 'budget-ack', attachments: [] });
+    await expect(observed).resolves.toEqual({
+      id: 'budget-ack',
+      attachments: [],
+    });
     expect(settled).toHaveBeenCalledTimes(1);
     expect(settled).toHaveBeenCalledWith('ack');
     expect(jest.getTimerCount()).toBe(0);
@@ -1725,7 +1742,10 @@ describe('DmSocket budget compatibility and native ownership', () => {
     // A new explicit action is allowed; the advisory creates no operation cooldown.
     const manual = dm.send(CONV, 'new-cipher', 3, 'manual-nonce');
     socket.ack('manual-nonce');
-    await expect(manual).resolves.toEqual({ id: 'budget-ack', attachments: [] });
+    await expect(manual).resolves.toEqual({
+      id: 'budget-ack',
+      attachments: [],
+    });
     expect(socket.sent).toHaveLength(3);
     dm.close();
   });

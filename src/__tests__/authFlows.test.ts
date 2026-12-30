@@ -4,6 +4,18 @@ import { createSessionStore, describeError } from '../state/session';
 import { resetAllStores } from '../stores/resetAll';
 import type { ServerWithRole } from '../types/server';
 
+// clientVersionCheck.test.ts covers the check that comes before a password.
+beforeEach(() => {
+  jest
+    .spyOn(
+      ConcordApi.prototype as unknown as {
+        requireSupportedVersion(): Promise<void>;
+      },
+      'requireSupportedVersion',
+    )
+    .mockResolvedValue();
+});
+
 const REG_HANDLE =
   '00000000-0000-4000-8000-0000000000AA' as cryptoMock.KeyHandle;
 const LOGIN_HANDLE =

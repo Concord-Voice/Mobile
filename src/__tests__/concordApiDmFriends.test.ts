@@ -6,6 +6,18 @@ import {
   parseDmConversation,
 } from '../core/ConcordApi';
 
+// clientVersionCheck.test.ts covers the check that comes before a password.
+beforeEach(() => {
+  jest
+    .spyOn(
+      ConcordApi.prototype as unknown as {
+        requireSupportedVersion(): Promise<void>;
+      },
+      'requireSupportedVersion',
+    )
+    .mockResolvedValue();
+});
+
 const ORIGIN = 'https://api.example.test';
 const BASE = `${ORIGIN}/api/v1`;
 const MACHINE_ID = '00000000-0000-4000-8000-000000000002';
