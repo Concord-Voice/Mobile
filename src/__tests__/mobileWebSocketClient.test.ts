@@ -7,6 +7,18 @@ import {
   WsReconnectGate,
 } from '../core/wsEventBudget';
 
+// clientVersionCheck.test.ts covers the check that comes before a password.
+beforeEach(() => {
+  jest
+    .spyOn(
+      ConcordApi.prototype as unknown as {
+        requireSupportedVersion(): Promise<void>;
+      },
+      'requireSupportedVersion',
+    )
+    .mockResolvedValue();
+});
+
 const UUID_CLIENT = '11111111-1111-4111-8111-111111111111';
 const UUID_USER = '22222222-2222-4222-8222-222222222222';
 const UUID_CH1 = '33333333-3333-4333-8333-333333333333';

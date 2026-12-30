@@ -4,6 +4,18 @@ import {
   type Fetch,
 } from '../core/ConcordApi';
 
+// clientVersionCheck.test.ts covers the check that comes before a password.
+beforeEach(() => {
+  jest
+    .spyOn(
+      ConcordApi.prototype as unknown as {
+        requireSupportedVersion(): Promise<void>;
+      },
+      'requireSupportedVersion',
+    )
+    .mockResolvedValue();
+});
+
 const ORIGIN = 'https://api.example.test';
 const BASE = `${ORIGIN}/api/v1`;
 const MACHINE_ID = '00000000-0000-4000-8000-000000000002';
@@ -290,14 +302,14 @@ describe('ConcordApi E2EE & recovery methods', () => {
     const { api, calls } = makeApi([{ status: 200, body: {} }]);
     await api.recoveryResetPassword({
       recoveryToken: 'rec-1',
-      newPassword: 'new-password-123',
+      newPassword: 'new-password-123', // pragma: allowlist secret
       wrappedPrivateKey: 'wpk', // pragma: allowlist secret
       keyDerivationSalt: 'spk',
     });
     expect(calls[0].url).toBe(`${BASE}/auth/recovery/reset-password`);
     expect(calls[0].body).toEqual({
       recovery_token: 'rec-1',
-      new_password: 'new-password-123',
+      new_password: 'new-password-123', // pragma: allowlist secret
       wrapped_private_key: 'wpk', // pragma: allowlist secret
       key_derivation_salt: 'spk',
       key_derivation_alg: 'argon2id',
@@ -340,21 +352,21 @@ describe('ConcordApi E2EE & recovery methods', () => {
       publicKey: 'PUB',
       wrappedPrivateKey: 'WPK', // pragma: allowlist secret
       keyDerivationSalt: 'SALT',
-      currentPassword: 'old-pw',
+      currentPassword: 'old-pw', // pragma: allowlist secret
     });
     expect(calls[1].body).toEqual({
       public_key: 'PUB',
       wrapped_private_key: 'WPK', // pragma: allowlist secret
       key_derivation_salt: 'SALT',
       key_derivation_alg: 'argon2id',
-      current_password: 'old-pw',
+      current_password: 'old-pw', // pragma: allowlist secret
     });
 
     await api.upgradeIdentityKeys({
       publicKey: 'PUB',
       wrappedPrivateKey: 'WPK', // pragma: allowlist secret
       keyDerivationSalt: 'SALT',
-      currentPassword: 'old-pw',
+      currentPassword: 'old-pw', // pragma: allowlist secret
       mfaCode: '654321',
     });
     expect(calls[2].body).toEqual({
@@ -362,7 +374,7 @@ describe('ConcordApi E2EE & recovery methods', () => {
       wrapped_private_key: 'WPK', // pragma: allowlist secret
       key_derivation_salt: 'SALT',
       key_derivation_alg: 'argon2id',
-      current_password: 'old-pw',
+      current_password: 'old-pw', // pragma: allowlist secret
       mfa_code: '654321',
     });
   });
