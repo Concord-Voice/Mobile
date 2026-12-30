@@ -1095,7 +1095,7 @@ describe('DmSocket', () => {
     const live: string[] = [];
     dm.onMessage = m => live.push(m.id);
     const reply = dm.nextMessage(CONV, PEER);
-    expect(await dm.send(CONV, 'c', 1, 'n1')).toBe('m1');
+    expect(await dm.send(CONV, 'c', 1, 'n1')).toEqual({ id: 'm1', attachments: [] });
     expect(await reply).toEqual({
       id: 'm2',
       conversationId: CONV,
@@ -1237,7 +1237,7 @@ describe('DmSocket', () => {
     }
     await expect(accepted).resolves.toEqual({
       state: 'resolved',
-      value: 'accepted-id',
+      value: { id: 'accepted-id', attachments: [] },
     });
   });
 
@@ -1264,7 +1264,7 @@ describe('DmSocket', () => {
 
     await expect(pending).resolves.toEqual({
       state: 'resolved',
-      value: 'ack-after-invalid-refusal',
+      value: { id: 'ack-after-invalid-refusal', attachments: [] },
     });
   });
 
@@ -1677,7 +1677,7 @@ describe('DmSocket budget compatibility and native ownership', () => {
     expect(dropped).not.toHaveBeenCalled();
     expect(socket.sent).toHaveLength(1);
     socket.ack();
-    await expect(observed).resolves.toBe('budget-ack');
+    await expect(observed).resolves.toEqual({ id: 'budget-ack', attachments: [] });
     expect(settled).toHaveBeenCalledTimes(1);
     expect(settled).toHaveBeenCalledWith('ack');
     expect(jest.getTimerCount()).toBe(0);
@@ -1725,7 +1725,7 @@ describe('DmSocket budget compatibility and native ownership', () => {
     // A new explicit action is allowed; the advisory creates no operation cooldown.
     const manual = dm.send(CONV, 'new-cipher', 3, 'manual-nonce');
     socket.ack('manual-nonce');
-    await expect(manual).resolves.toBe('budget-ack');
+    await expect(manual).resolves.toEqual({ id: 'budget-ack', attachments: [] });
     expect(socket.sent).toHaveLength(3);
     dm.close();
   });
