@@ -768,7 +768,7 @@ describe('Home shell, tabs, and ServerDrawer', () => {
     expect(allText(tree)).toContain('Offline — check your connection');
 
     await pressByA11yLabel(tree, 'Retry connection');
-    expect(useUIStore.getState().connectionState).toBe('reconnecting');
+    expect(useUIStore.getState().connectionState).toBe('offline');
 
     // Switch to Servers tab -> expand folder -> select server -> opens ServerDrawer
     await pressButtonByText(tree, 'Servers');
@@ -941,8 +941,9 @@ describe('Home shell, tabs, and ServerDrawer', () => {
       });
       await pressByA11yLabel(tree, 'Retry connection');
 
-      expect(useUIStore.getState().connectionState).toBe('reconnecting');
       expect(wsConnectSpy).toHaveBeenCalledTimes(2);
+      // The client owns the state: a Retry it refuses must stay retryable.
+      expect(useUIStore.getState().connectionState).toBe('offline');
     } finally {
       wsConnectSpy.mockRestore();
       wsDisconnectSpy.mockRestore();

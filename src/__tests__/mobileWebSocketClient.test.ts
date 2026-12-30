@@ -110,7 +110,7 @@ describe('ConcordApi additive WS & auth lineage helpers', () => {
         expires_in: 300,
         user: { id: UUID_USER },
         e2ee_keys: {
-          wrapped_private_key: 'wrap',
+          wrapped_private_key: 'wrap', // pragma: allowlist secret
           key_derivation_salt: 'salt',
           key_derivation_alg: 'argon2id',
         },
@@ -711,6 +711,34 @@ describe('MobileWebSocketClient', () => {
     await flushMicrotasks();
     expect(client.connectionState).toBe('connecting');
     client.disconnect();
+  });
+
+  it('remembers a connect() made without a token after an earlier disconnect()', async () => {
+    const api = createMockApi();
+    const client = new MobileWebSocketClient(api as unknown as ConcordApi, {
+      createSocket: createMockSocket,
+    });
+    client.disconnect();
+    api.accessToken = null;
+    client.connect();
+    expect(api.wsTicket).not.toHaveBeenCalled();
+
+    const renewed = createMockApi().accessToken as string;
+    api.accessToken = renewed;
+    client.renewToken(renewed, api.authGeneration);
+    await flushMicrotasks();
+    expect(api.wsTicket).toHaveBeenCalledTimes(1);
+    client.disconnect();
+  });
+
+  it('does not connect on renewToken when nobody asked for a connection', async () => {
+    const api = createMockApi();
+    const client = new MobileWebSocketClient(api as unknown as ConcordApi, {
+      createSocket: createMockSocket,
+    });
+    client.renewToken('fresh-token', api.authGeneration);
+    await flushMicrotasks();
+    expect(api.wsTicket).not.toHaveBeenCalled();
   });
 
   it('connects on renewToken after deferred connect() with no access token, unless disconnected', async () => {

@@ -63,6 +63,7 @@ encrypted direct messages.
 
 ### Fixed
 
+- **Messages:** On iPhone, live connections now work with servers that accept only TLS 1.3, including Concord's own. The app no longer stays on "Reconnecting…", direct messages open, and tapping Retry on the banner now starts a new connection.
 - **Sign-in:** Replaced the placeholder CSS emblem with the real Concord Voice wordmark and crescent-sparkle PNGs rasterized from `assets/brand/*.svg`, and mirrored Desktop's **Choose how you connect** start screen (`Sign In to Existing Account`, `Create New Account`, `Connect to Self-Hosted Server`) so CVNet flows omit the server field and self-hosted IP/domain entry lives on its own screen.
 - **Registration** now checks the server’s password requirements and sends your age, Terms of Service and Privacy Policy choices separately.
 - **Messages:** A rejected direct message now reports when the server has reached its message storage limit and keeps your draft.
