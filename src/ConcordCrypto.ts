@@ -1,4 +1,5 @@
 import { NativeModules } from 'react-native';
+import { base64ToBytes } from './utils/base64url';
 
 /**
  * Opaque native key handle. Key bytes never cross into JavaScript, and the identity key
@@ -43,10 +44,7 @@ export type LoadedIdentityBundle = {
 
 export type NonmediaScope = 'channel' | 'dm';
 export type NonmediaBlobPurpose =
-  | 'preferences'
-  | 'saved_gifs'
-  | 'friend_organization'
-  | 'presence_overrides';
+  'preferences' | 'saved_gifs' | 'friend_organization' | 'presence_overrides';
 
 export type MessageV1Context = {
   realm: string;
@@ -455,13 +453,15 @@ function base64url43(value: unknown): string {
 }
 
 function text(value: unknown): string {
-  if (typeof value !== 'string') throw new Error('Invalid native crypto output');
+  if (typeof value !== 'string')
+    throw new Error('Invalid native crypto output');
   return value;
 }
 
 function optionalString(value: unknown): string | null {
   if (value === null || value === undefined) return null;
-  if (typeof value !== 'string') throw new Error('Invalid native crypto output');
+  if (typeof value !== 'string')
+    throw new Error('Invalid native crypto output');
   return value;
 }
 
@@ -473,7 +473,8 @@ function count(value: unknown): number {
 }
 
 function flag(value: unknown): boolean {
-  if (typeof value !== 'boolean') throw new Error('Invalid native crypto output');
+  if (typeof value !== 'boolean')
+    throw new Error('Invalid native crypto output');
   return value;
 }
 
@@ -1249,7 +1250,9 @@ export async function uploadAttachmentChunk(
   };
 }
 
-export async function resetAttachmentUpload(uploadId: KeyHandle): Promise<void> {
+export async function resetAttachmentUpload(
+  uploadId: KeyHandle,
+): Promise<void> {
   await native().resetAttachmentUpload(uploadId);
 }
 
@@ -1582,4 +1585,71 @@ export async function pickAttachment(
     throw new TypeError('Invalid picked attachment response');
   }
   return { uri, name, mimeType, size };
+}
+
+/**
+ * Samples a 32x32 downscale of an image natively (no redirects/cookies, 2 MiB and
+ * 4096x4096 caps) as straight RGBA bytes. Returns null when the native method is
+ * unavailable (e.g. Jest) or decoding fails.
+ */
+export async function sampleImagePixels(
+  uri: string,
+  headers?: Record<string, string>,
+): Promise<Uint8Array | null> {
+  const mod = NativeModules.ConcordCryptoModule as
+    | {
+        sampleImagePixels?: (
+          u: string,
+          h: Record<string, string>,
+        ) => Promise<unknown>;
+      }
+    | undefined;
+  if (typeof mod?.sampleImagePixels !== 'function') {
+    return null;
+  }
+  const raw = await mod.sampleImagePixels(uri, headers ?? {});
+  if (typeof raw !== 'string') return null;
+  const pixels = base64ToBytes(raw);
+  return pixels.length === 32 * 32 * 4 ? pixels : null;
+}
+
+export type LinkPreviewHopResponse = {
+  status: number;
+  location: string | null;
+  contentType: string;
+  bodyBase64: string;
+  truncated: boolean;
+};
+
+/**
+ * Performs a single SSRF-checked HTTPS GET hop natively (no redirects, no cookies,
+ * Tier 1/Tier 2 egress IP blocking, bounded body size).
+ */
+export async function fetchLinkPreviewHop(
+  url: string,
+  headers: Record<string, string>,
+  maxBytes: number,
+): Promise<LinkPreviewHopResponse> {
+  const mod = NativeModules.ConcordCryptoModule as
+    | {
+        fetchLinkPreviewHop?: (
+          u: string,
+          h: Record<string, string>,
+          m: number,
+        ) => Promise<unknown>;
+      }
+    | undefined;
+  if (typeof mod?.fetchLinkPreviewHop !== 'function') {
+    throw Object.assign(new Error('Link preview fetcher unavailable'), {
+      code: 'E_CONCORD_PREVIEW_UNAVAILABLE',
+    });
+  }
+  const rec = asRecord(await mod.fetchLinkPreviewHop(url, headers, maxBytes));
+  return {
+    status: count(rec.status),
+    location: optionalString(rec.location),
+    contentType: typeof rec.contentType === 'string' ? rec.contentType : '',
+    bodyBase64: typeof rec.bodyBase64 === 'string' ? rec.bodyBase64 : '',
+    truncated: rec.truncated === true,
+  };
 }

@@ -477,23 +477,38 @@ describe('PR 2 DM, Group DM, and Friends UI', () => {
     await pressByText(tree, 'Send Request');
     expect(sendSpy).toHaveBeenCalledWith(api, { username: 'dave' });
 
-    await pressByText(tree, 'All');
-    await pressByLabel(tree, 'Remove alice');
-    expect(api.removeFriend).toHaveBeenCalledWith(ALICE_ID);
+    const alertSpy = jest
+      .spyOn(Alert, 'alert')
+      .mockImplementation((_t, _m, buttons) => {
+        const destructive = (buttons as Array<{ style?: string; onPress?: () => void }> | undefined)?.find(
+          b => b.style === 'destructive',
+        );
+        destructive?.onPress?.();
+      });
 
-    await ReactTestRenderer.act(async () => {
-      useFriendStore.getState().setFriends([
-        {
-          userId: ALICE_ID,
-          username: 'alice',
-          displayName: 'Alice',
-          status: 'online',
-        },
-      ]);
-      await Promise.resolve();
-    });
-    await pressByLabel(tree, 'Block alice');
-    expect(api.blockUser).toHaveBeenCalledWith(ALICE_ID);
+    try {
+      await pressByText(tree, 'All');
+      await pressByLabel(tree, 'More options for alice');
+      await pressByLabel(tree, 'Remove alice');
+      expect(api.removeFriend).toHaveBeenCalledWith(ALICE_ID);
+
+      await ReactTestRenderer.act(async () => {
+        useFriendStore.getState().setFriends([
+          {
+            userId: ALICE_ID,
+            username: 'alice',
+            displayName: 'Alice',
+            status: 'online',
+          },
+        ]);
+        await Promise.resolve();
+      });
+      await pressByLabel(tree, 'More options for alice');
+      await pressByLabel(tree, 'Block alice');
+      expect(api.blockUser).toHaveBeenCalledWith(ALICE_ID);
+    } finally {
+      alertSpy.mockRestore();
+    }
   });
 
   async function renderPagedMessages() {

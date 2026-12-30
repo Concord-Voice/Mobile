@@ -336,7 +336,7 @@ describe('ConcordApi auth, recovery, profile, and server endpoints', () => {
             username: 'bob',
             avatar_url: 'java' + 'script:alert(1)',
             banner_url: 'https://cdn.example.test/banner-only.png',
-            header_image_url: 'https://user:pass@cdn.example.test/bad.png', // pragma: allowlist secret
+            header_image_url: 'https://user:pass@cdn.example.test/bad.png', // pragma: allowlist secret trufflehog:ignore
           },
         }),
       );

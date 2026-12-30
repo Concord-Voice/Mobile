@@ -2,9 +2,19 @@
  * Server channel hydration, E2EE send/edit/delete orchestration, and drawer
  * data loading for server text channels.
  */
-import { ApiError, type ConcordApi, type DmEncrypted } from '../core/ConcordApi';
+import {
+  ApiError,
+  type Attachment,
+  type ConcordApi,
+  type DmEncrypted,
+} from '../core/ConcordApi';
+import {
+  decryptAttachment,
+  downloadAttachment,
+} from '../ConcordCrypto';
 import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import { e2eeService } from '../e2ee/e2eeService';
+import { extension, parseKeyVersion } from '../state/conversation';
 import { useChannelStore } from '../stores/channelStore';
 import { useChatStore } from '../stores/chatStore';
 import { useMemberStore } from '../stores/memberStore';
@@ -56,10 +66,53 @@ export async function hydrateServerDrawerData(
   await Promise.allSettled(tasks);
 }
 
+export async function openChannelAttachment(
+  api: ConcordApi,
+  channelId: string,
+  attachment: Attachment,
+  maxBytes: number,
+): Promise<{ uri: string; size: number }> {
+  const { url, headers } = await api.attachmentRequest(attachment.id);
+  const file = await downloadAttachment(url, headers, maxBytes);
+  const version = parseKeyVersion(file.keyVersion);
+  const key =
+    version !== null
+      ? await e2eeService.getChannelKeyByVersion(channelId, version)
+      : await e2eeService.getChannelKey(channelId);
+  return decryptAttachment(
+    file.id,
+    key,
+    extension(attachment.mimeType || file.mimeType || ''),
+  );
+}
+
+function toAttachmentFileType(
+  raw: string,
+): 'photo' | 'animated' | 'video' | 'audio' | 'file' {
+  switch (raw) {
+    case 'photo':
+    case 'animated':
+    case 'video':
+    case 'audio':
+    case 'file':
+      return raw;
+    default:
+      return 'file';
+  }
+}
+
 async function decryptChannelRow(
   channelId: string,
   row: DmEncrypted,
 ): Promise<MessageWithStatus> {
+  const mappedAttachments = row.attachments?.length
+    ? row.attachments.map(a => ({
+        id: a.id,
+        file_type: toAttachmentFileType(a.fileType),
+        mime_type: a.mimeType,
+        file_size: a.fileSize,
+      }))
+    : undefined;
   const base: MessageWithStatus = {
     id: row.id,
     channel_id: channelId,
@@ -73,6 +126,7 @@ async function decryptChannelRow(
     ...(row.replyToId ? { reply_to_id: row.replyToId } : {}),
     ...(row.pinnedAt ? { pinned_at: row.pinnedAt } : {}),
     ...(row.embedsSuppressed ? { embeds_suppressed: true } : {}),
+    ...(mappedAttachments ? { attachments: mappedAttachments } : {}),
   };
   try {
     const plaintext = await e2eeService.decryptForChannelWithVersion(

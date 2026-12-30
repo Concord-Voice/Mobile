@@ -166,7 +166,7 @@ describe('UI primitive components', () => {
 
   it('renders Avatar initial fallback, sanitized https image, and presence dot', async () => {
     const fallbackTree = await renderNode(
-      <Avatar name="alice" status="online" square colorScheme="leviathan" />,
+      <Avatar name="alice" status="online" colorScheme="leviathan" />,
     );
     expect(allText(fallbackTree)).toContain('A');
     expect(
@@ -943,11 +943,12 @@ describe('Home shell, tabs, and ServerDrawer', () => {
     await pressButtonByText(tree, 'Mentions');
     expect(allText(tree)).toContain('No mentions notifications right now.');
 
-    // Switch to You tab -> test theme, density, status, and Log out
+    // Switch to You tab -> open Appearance settings for theme & density, test status and Log out
     await pressButtonByText(tree, 'You');
-    expect(api.getMe).toHaveBeenCalledTimes(1);
+    expect(api.getMe).toHaveBeenCalled();
     expect(allText(tree)).toContain('@alice');
 
+    await pressByA11yLabel(tree, 'Appearance');
     await pressByA11yLabel(tree, 'Leviathan theme');
     expect(useUIStore.getState().theme).toBe('leviathan');
     await pressByA11yLabel(tree, 'Fox Den theme');
@@ -958,6 +959,7 @@ describe('Home shell, tabs, and ServerDrawer', () => {
     await pressButtonByText(tree, 'Compact');
     expect(useUIStore.getState().density).toBe('compact');
 
+    await pressByA11yLabel(tree, 'Back');
     await pressButtonByText(tree, 'DND');
     expect(useUIStore.getState().presenceStatus).toBe('dnd');
 

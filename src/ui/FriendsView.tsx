@@ -3,7 +3,9 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   FlatList,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -30,11 +32,13 @@ import {
   type FriendRequest,
   useFriendStore,
 } from '../stores/friendStore';
+import { useSecurityStore } from '../stores/securityStore';
 import { Avatar } from './components/Avatar';
 import { EmptyState } from './components/EmptyState';
+import { Icon } from './components/Icon';
 import { bodyFontStyle, radii, spacing, useTheme } from './theme';
 
-const FRIEND_TABS = ['Online', 'All', 'Pending', 'Add Friend'] as const;
+const FRIEND_TABS = ['All', 'Online', 'Pending', 'Add Friend'] as const;
 type FriendTab = (typeof FRIEND_TABS)[number];
 const SEARCH_DEBOUNCE_MS = 200;
 
@@ -48,16 +52,14 @@ function FriendsListPane({
   busy,
   serverBase,
   onMessage,
-  onRemove,
-  onBlock,
+  onOpenOptions,
 }: Readonly<{
   friends: Friend[];
   onlineOnly: boolean;
   busy: boolean;
   serverBase?: string;
   onMessage: (userId: string) => void;
-  onRemove: (userId: string) => void;
-  onBlock: (userId: string) => void;
+  onOpenOptions: (friend: Friend) => void;
 }>) {
   const theme = useTheme();
   if (friends.length === 0) {
@@ -109,25 +111,16 @@ function FriendsListPane({
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`Remove ${item.username}`}
+              accessibilityLabel={`More options for ${item.username}`}
               disabled={busy}
-              onPress={() => onRemove(item.userId)}
-              style={[styles.pillBtn, { backgroundColor: theme.bgTertiary }]}
+              onPress={() => onOpenOptions(item)}
+              style={[styles.moreBtn, { backgroundColor: theme.bgTertiary }]}
             >
-              <Text style={[bodyFontStyle(12), { color: theme.textSecondary }]}>
-                Remove
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Block ${item.username}`}
-              disabled={busy}
-              onPress={() => onBlock(item.userId)}
-              style={[styles.pillBtn, { backgroundColor: theme.bgTertiary }]}
-            >
-              <Text style={[bodyFontStyle(12), { color: theme.danger }]}>
-                Block
-              </Text>
+              <Icon
+                name="more-horizontal"
+                size={16}
+                color={theme.textSecondary}
+              />
             </Pressable>
           </View>
         </View>
@@ -343,13 +336,21 @@ export function FriendsView({
   const incoming = useFriendStore(s => s.incomingRequests);
   const outgoing = useFriendStore(s => s.outgoingRequests);
   const blockedUserIds = useFriendStore(s => s.blockedUserIds);
-  const [subTab, setSubTab] = useState<FriendTab>('Online');
+  const locked = useSecurityStore(s => s.locked);
+  const [subTab, setSubTab] = useState<FriendTab>('All');
+  const [menuFriend, setMenuFriend] = useState<Friend | null>(null);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<UserSearchHit[]>([]);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    if (locked) {
+      setMenuFriend(null);
+    }
+  }, [locked]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -435,6 +436,48 @@ export function FriendsView({
   );
   const visibleHits = hits.filter(h => !blockedUserIds.has(h.id));
 
+  const confirmRemove = (friend: Friend) => {
+    setMenuFriend(null);
+    const name = friend.displayName ?? friend.username;
+    Alert.alert(
+      'Remove friend?',
+      `Remove ${name} from your friends list?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: () => {
+            if (api) {
+              runAction(() => removeFriend(api, friend.userId));
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const confirmBlock = (friend: Friend) => {
+    setMenuFriend(null);
+    const name = friend.displayName ?? friend.username;
+    Alert.alert(
+      'Block user?',
+      `Block ${name}? They will be hidden from your friends list.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Block',
+          style: 'destructive',
+          onPress: () => {
+            if (api) {
+              runAction(() => blockUser(api, friend.userId));
+            }
+          },
+        },
+      ],
+    );
+  };
+
   let activePane = null;
   if (subTab === 'Online' || subTab === 'All') {
     activePane = (
@@ -454,16 +497,7 @@ export function FriendsView({
             }
           });
         }}
-        onRemove={userId => {
-          if (api) {
-            runAction(() => removeFriend(api, userId));
-          }
-        }}
-        onBlock={userId => {
-          if (api) {
-            runAction(() => blockUser(api, userId));
-          }
-        }}
+        onOpenOptions={friend => setMenuFriend(friend)}
       />
     );
   } else if (subTab === 'Pending') {
@@ -540,6 +574,7 @@ export function FriendsView({
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
+        style={styles.chipsScroll}
         contentContainerStyle={styles.chips}
       >
         {FRIEND_TABS.map(tab => {
@@ -594,16 +629,108 @@ export function FriendsView({
       ) : null}
 
       {activePane}
+
+      <Modal
+        visible={Boolean(menuFriend) && !locked}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMenuFriend(null)}
+      >
+        <View style={styles.sheetBackdrop}>
+          {/* Beside the sheet, not around it: a screen reader cannot reach buttons in a button. */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close friend options"
+            style={StyleSheet.absoluteFill}
+            onPress={() => setMenuFriend(null)}
+          />
+          <View
+            accessibilityViewIsModal
+            style={[
+              styles.sheet,
+              {
+                backgroundColor: theme.bgSecondary,
+                borderColor: theme.border,
+              },
+            ]}
+          >
+            {menuFriend ? (
+              <>
+                <Text
+                  style={[
+                    bodyFontStyle(15, true),
+                    styles.sheetTitle,
+                    { color: theme.text },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {menuFriend.displayName ?? menuFriend.username}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${menuFriend.username}`}
+                  onPress={() => confirmRemove(menuFriend)}
+                  style={styles.sheetRow}
+                >
+                  <Icon
+                    name="user-minus"
+                    size={18}
+                    color={theme.textSecondary}
+                  />
+                  <Text
+                    style={[
+                      bodyFontStyle(15),
+                      { color: theme.textSecondary },
+                    ]}
+                  >
+                    Remove Friend
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Block ${menuFriend.username}`}
+                  onPress={() => confirmBlock(menuFriend)}
+                  style={styles.sheetRow}
+                >
+                  <Icon name="ban" size={18} color={theme.danger} />
+                  <Text style={[bodyFontStyle(15), { color: theme.danger }]}>
+                    Block User
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setMenuFriend(null)}
+                  style={[
+                    styles.sheetCancel,
+                    { borderTopColor: theme.border },
+                  ]}
+                >
+                  <Text
+                    style={[bodyFontStyle(14, true), { color: theme.textMuted }]}
+                  >
+                    Cancel
+                  </Text>
+                </Pressable>
+              </>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  chipsScroll: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
   chips: {
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.sm,
     gap: spacing.sm,
+    alignItems: 'center',
   },
   chip: {
     borderRadius: radii.pill,
@@ -625,12 +752,49 @@ const styles = StyleSheet.create({
   rowText: { flex: 1 },
   actions: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: spacing.xs + 2,
   },
   pillBtn: {
     borderRadius: radii.sm,
-    paddingHorizontal: spacing.sm,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: spacing.xs + 2,
+  },
+  moreBtn: {
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.xs + 2,
     paddingVertical: spacing.xs + 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    borderTopLeftRadius: radii.lg,
+    borderTopRightRadius: radii.lg,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: spacing.md,
+    paddingBottom: spacing.xl,
+  },
+  sheetTitle: {
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.sm,
+  },
+  sheetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+  },
+  sheetCancel: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    marginTop: spacing.xs,
+    paddingVertical: spacing.md,
+    alignItems: 'center',
   },
   addPane: {
     flex: 1,
