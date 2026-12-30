@@ -566,8 +566,10 @@ async function ios(output) {
     const project = 'ios/Pods/Pods.xcodeproj';
     const scheme = 'ConcordCrypto-Unit-Tests';
     const list = JSON.parse(
+      // On a slow runner this outlasted 120 s in Dec 2026.
       await runCommand('xcodebuild', ['-list', '-json', '-project', project], {
-        timeout: 120000,
+        timeout: 300000,
+        onFailure: report('xcode-list', 1),
       }),
     );
     if (!list.project?.schemes?.includes(scheme))

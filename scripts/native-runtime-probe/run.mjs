@@ -687,7 +687,9 @@ export async function observe(
     // In 20 passing iOS runs (Dec 2026) the whole observe stage, install included, took
     // 21 to 57 s, so a 90 s window per launch still leaves a wide margin.
     // On a contended hosted runner the launch can hang with no output, or the log
-    // stream can attach after the one-shot verdict: one relaunch recovers both.
+    // stream can attach after the one-shot verdict: a relaunch recovers both. With the
+    // 180 s launch limit, 11 first launches hung in late Dec 2026 and 2 relaunches hung too,
+    // so a second relaunch follows.
     const result = await awaitVerdict(
       launch,
       async () => {
@@ -699,7 +701,7 @@ export async function observe(
         return found;
       },
       platform === 'ios'
-        ? { window: 90000, relaunches: 1 }
+        ? { window: 90000, relaunches: 2 }
         : { window: 180000 },
     );
     const report = {
