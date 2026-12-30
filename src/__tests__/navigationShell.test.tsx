@@ -614,7 +614,7 @@ describe('SignIn and AuthScreens flows', () => {
 
     it('drops the code and the error when the server changes', async () => {
       const form = await openForm(async url =>
-        url.startsWith(HOST_A)
+        url === `${HOST_A}/api/v1/server/capabilities`
           ? required
           : { ok: true, status: 200, json: async () => ({ auth: {} }) },
       );
