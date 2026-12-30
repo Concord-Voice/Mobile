@@ -1151,10 +1151,9 @@ export class ConcordApi {
         error_code?: unknown;
         server_time?: unknown;
       } | null;
-      // Some refusals, such as the MFA setup gate, send only error_code.
-      const code = [errBody?.code, errBody?.error_code].find(
-        (value): value is string => typeof value === 'string',
-      );
+      // Some auth refusals, service invites among them, use `error_code`.
+      const rawCode = errBody?.code ?? errBody?.error_code;
+      const code = typeof rawCode === 'string' ? rawCode : undefined;
       const serverTime =
         typeof errBody?.server_time === 'number' &&
         Number.isSafeInteger(errBody.server_time)
