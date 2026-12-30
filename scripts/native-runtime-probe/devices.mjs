@@ -267,6 +267,7 @@ export function iosVectorSummary(log) {
 
 // Named only in failure evidence; xcodebuild's exit code gates them.
 const webSocketNative = [
+  'testCloseDetailsRecoverCodesThatURLSessionReportsAs1005',
   'testDeliversMessagesAndPreservesOverloadCloseCodeAndReason',
   'testLocalCloseEmitsNothingFurther',
   'testManagerEmitsErrorAndAbnormalCloseOnceForInvalidUrl',
