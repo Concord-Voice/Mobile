@@ -142,7 +142,7 @@ describe('#199 PR 2 — deleteRefusal', () => {
       toDeleteRefusalView(403, { mfa_required: true, methods: ['totp'] }, null),
     ).toEqual({ view: 'confirm', methods: ['totp'] });
     expect(
-      toDeleteRefusalView(403, { enrollment_required: true }, null),
+      toDeleteRefusalView(403, { mfa_enrollment_required: true }, null),
     ).toEqual({ view: 'enroll' });
     expect(
       toDeleteRefusalView(403, { password_required: true }, null),
@@ -155,6 +155,26 @@ describe('#199 PR 2 — deleteRefusal', () => {
     expect(describeDeleteRefusal({ view: 'enroll' })).toContain('authenticator');
     expect(describeDeleteRefusal({ view: 'wait', reason: 'requests' })).toContain('moment');
     expect(describeDeleteRefusal({ view: 'failed' })).toContain("Couldn't delete");
+  });
+
+  it.each([
+    [{ mfa_enrollment_required: true }, { view: 'enroll' }],
+    [
+      { password_required: true, delete_rate_limited: true },
+      { view: 'password' },
+    ],
+    [
+      { mfa_enrollment_required: true, delete_rate_limited: true },
+      { view: 'enroll' },
+    ],
+    [
+      { mfa_required: true, methods: ['totp'], delete_rate_limited: true },
+      { view: 'confirm', methods: ['totp'] },
+    ],
+    // Body sent for an invalid MFA code.
+    [{ delete_rate_limited: true }, { view: 'confirm', methods: [] }],
+  ])('names the step the server asks for in a 403 body %j', (body, view) => {
+    expect(toDeleteRefusalView(403, body, null)).toEqual(view);
   });
 });
 
@@ -212,10 +232,10 @@ describe('#199 PR 2 — DmSocket reply_to_id and dm_typing', () => {
       { conversationId: CID, userId: 'peer-1', username: 'Alice', isTyping: true },
     ]);
 
-    const ackId = await socket.send(CID, 'cipher', 1, 'nonce-1', {
+    const ack = await socket.send(CID, 'cipher', 1, 'nonce-1', {
       replyToId: MID2,
     });
-    expect(ackId).toBe(MID);
+    expect(ack).toEqual({ id: MID, attachments: [] });
     const frames = sent.map(s => JSON.parse(s) as { type: string; data: Record<string, unknown> });
     expect(frames[0]).toEqual({
       type: 'dm_typing',
@@ -708,7 +728,7 @@ describe('#199 PR 2 — Action, Pins, Emoji, and GIF UI sheets', () => {
 
   it('tracks typing expiry and sends replyToId + gifSlug through Conversation.send', async () => {
     const socket = {
-      send: jest.fn().mockResolvedValue(MID),
+      send: jest.fn().mockResolvedValue({ id: MID, attachments: [] }),
       sendTyping: jest.fn(),
       close: jest.fn(),
     };

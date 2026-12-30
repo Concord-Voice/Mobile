@@ -47,11 +47,15 @@ function fromForbiddenBody(
   const body = asRecord(rawBody);
   const code = typeof body.code === 'string' ? body.code : '';
   if (
-    body.enrollment_required === true ||
+    body.mfa_enrollment_required === true ||
     code === 'enrollment_required' ||
     code === 'MFA_ENROLLMENT_REQUIRED'
   ) {
     return { view: 'enroll' };
+  }
+  // Every soft-lock 403 also carries delete_rate_limited, so check it last.
+  if (body.password_required === true || code === 'password_required') {
+    return { view: 'password' };
   }
   if (
     body.delete_rate_limited === true ||
@@ -60,9 +64,6 @@ function fromForbiddenBody(
     code === 'delete_rate_limited'
   ) {
     return { view: 'confirm', methods: parseMethods(body.methods) };
-  }
-  if (body.password_required === true || code === 'password_required') {
-    return { view: 'password' };
   }
   return {
     view: 'failed',
