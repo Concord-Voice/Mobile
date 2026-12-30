@@ -49,7 +49,7 @@
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.12"
+      "minimatch": "11.0.25"
     },
     "deepmerge": "$deepmerge",
     "glob@7": "$glob",
@@ -67,7 +67,7 @@
       }
     }
   },
-  "//overrides_security": "GHSA-g3hv-75wg-m249: pin only typescript-estree's named minimatch API to the patched release (11.0.12; the 2026-12 advisories GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4 and GHSA-3924-r96c-gp9w are fixed by 11.0.10); legacy minimatch 3 callers retain their own API. Remove when the parent requests a patched major. npm test covers the actual project-service consumer and bounded amplification regression.",
+  "//overrides_security": "GHSA-g3hv-75wg-m249: pin only typescript-estree's named minimatch API to the patched release (11.0.25, which fixes GHSA-p9q2-3w37-w9wr and the earlier 2026-12 advisories GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4 and GHSA-3924-r96c-gp9w); legacy minimatch 3 callers retain their own API. Remove when the parent requests a patched major. npm test covers the actual project-service consumer and bounded amplification regression.",
   "//overrides_svg_css": "GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr and the related css-what and domutils advisories: css-select 7 is the first line that takes the patched css-what 8.1 and domutils 4.1. Only react-native-svg/css loads it, and the app does not import that entry. Remove when react-native-svg requests css-select 7.",
   "engines": {
     "node": "^22.13.0 || ^24.3.0 || >= 26.0.0"
