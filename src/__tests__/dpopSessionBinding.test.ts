@@ -10,10 +10,22 @@ import {
 } from '../core/ConcordApi';
 import { createSessionStore } from '../state/session';
 
+// clientVersionCheck.test.ts covers the check that comes before a password.
+beforeEach(() => {
+  jest
+    .spyOn(
+      ConcordApi.prototype as unknown as {
+        requireSupportedVersion(): Promise<void>;
+      },
+      'requireSupportedVersion',
+    )
+    .mockResolvedValue();
+});
+
 jest.mock('../ConcordCrypto', () => {
   const unlockIdentity = jest.fn(async () => 'HANDLE');
   const createIdentity = jest.fn(async () => ({
-    privateKeyHandle: 'HANDLE',
+    privateKeyHandle: 'HANDLE', // pragma: allowlist secret
     publicKeySpkiBase64: 'AAAA',
     wrappedPrivateKeyBase64: 'AAE=', // pragma: allowlist secret
     keyDerivationSalt: 'AA==',
