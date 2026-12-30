@@ -594,7 +594,9 @@ function RegistrationChoice({
 function useRegistrationPolicies(server: string) {
   // Load on entry and on blur, never while the user is typing a hostname.
   const [selected, setSelected] = useState(server);
-  const [policies, setPolicies] = useState<typeof concordPolicies | null>(null);
+  const [policies, setPolicies] = useState<ReturnType<
+    typeof registrationPolicies
+  > | null>(null);
   useEffect(() => {
     if (!selected) return;
     let origin: string;
@@ -616,7 +618,7 @@ function useRegistrationPolicies(server: string) {
       });
       return response.ok
         ? registrationPolicies(await response.json())
-        : concordPolicies;
+        : registrationPolicies(null);
     }
     load()
       .then(links => {
@@ -624,7 +626,7 @@ function useRegistrationPolicies(server: string) {
       })
       .catch(() => {
         // Older installations can lack this public endpoint.
-        if (active) setPolicies(concordPolicies);
+        if (active) setPolicies(registrationPolicies(null));
       })
       .finally(() => clearTimeout(timer));
     return () => {
@@ -759,6 +761,16 @@ function RegisterView({
       {busy ? (
         <Text style={[bodyFontStyle(12.5), { color: theme.accentSecondary }]}>
           Generating Argon2id + RSA-4096 keys on this device…
+        </Text>
+      ) : null}
+      {policies?.mfaRequired ? (
+        <Text
+          accessibilityRole="alert"
+          style={[bodyFontStyle(13.5), { color: theme.text }]}
+        >
+          This server requires two-step verification. After creating your
+          account, you will need the Concord Voice desktop app to set up an
+          authenticator app before you can use it here.
         </Text>
       ) : null}
       <AuthErrorLine />

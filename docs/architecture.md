@@ -39,6 +39,8 @@ The user enters a server address, email address, and password. The client accept
 
 The server can request an authenticator code, backup code, or emailed code. The app offers the methods the account supports. An account that requires a passkey cannot complete this screen.
 
+Some servers require MFA at sign-up (`auth.mfaRequiredAtSignup` in `/server/capabilities`). They refuse protected routes with 403 and `error_code: "mfa_setup_required"` until a new account sets up MFA. The app has no MFA setup screen. It shows a warning on the registration form, and it maps the refusal to a message that sends the person to the desktop app. The REST client reads `code` from an error body first, then `error_code`.
+
 After authentication, the server returns a salt, a key derivation method, and a wrapped identity key. The native module accepts Argon2id and legacy PBKDF2 (600,000 iterations, unlock-only) to decrypt the identity key; all new registrations and key upgrades (`PUT /users/me/keys`) use Argon2id exclusively, and a per-account KDF floor refuses PBKDF2 once Argon2id has been observed. If decryption fails, the app tries to end the new server session. Accounts with other key formats are refused.
 
 On iOS, the app keeps the identity in a device-only Keychain item. Reading it requires the enrolled Face ID or Touch ID. A separate Keychain item holds the saved session after the first device unlock. On supported physical devices, App Attest can answer a server challenge. The client then retries the request.

@@ -335,6 +335,7 @@ no entry there, so the check does not depend on local pre-commit hooks.
 
 - Voice, video, push notifications, and server mention alerts (Servers tab, invite join, RBAC-gated `ServerDrawer`, live E2EE text `ChannelChatScreen`, encrypted attachment uploads [inline rendering DM-only], sensitive clipboard copy, iOS `.webm` tap-to-open/share fallback, and in-memory `GlobalSearchModal` are built, and `AlertsTab` shows pending friend requests and unread DMs; calling and push notifications remain to be wired).
 - WebAuthn (passkey) MFA.
+- MFA setup. When a server requires MFA at sign-up, the app warns before registration and sends the person to the desktop app to set it up.
 - Store-release CI.
 
 Scanner workflows are shared with the server repositories. The IOC-gated app
