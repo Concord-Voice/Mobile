@@ -106,6 +106,7 @@ describe('ConcordApi', () => {
     route: string,
     body: unknown,
     read: (api: ConcordApi) => Promise<unknown>,
+    extraRoutes: Parameters<typeof fakeFetch>[0] = {},
   ) {
     const { impl, calls } = fakeFetch({
       'POST /auth/login': () => [
@@ -123,6 +124,7 @@ describe('ConcordApi', () => {
         },
       ],
       [route]: () => [403, body],
+      ...extraRoutes,
     });
     const api = new ConcordApi('https://api.example.test', MACHINE, impl);
     await api.login('m@example.test', 'synthetic-pass');
@@ -147,6 +149,28 @@ describe('ConcordApi', () => {
       );
     },
   );
+
+  // Setting up MFA on another device locks sessions that are older than it.
+  it.each([
+    [
+      'asks for a new login when the session is older than MFA',
+      'mfa_upgrade_required',
+      'Two-step verification is now on for this account. Log out here and log in again.',
+    ],
+    [
+      'control: never shows other server text from `error`',
+      'Server says hello',
+      'This server does not accept this app yet.',
+    ],
+  ])('%s', async (_name, serverError, text) => {
+    const error = await refusal(
+      'POST /auth/refresh',
+      { error: serverError, message: 'Please verify your identity.' },
+      api => api.listServers(),
+      { 'GET /servers': () => [401, { error: 'expired' }] },
+    );
+    expect(describeError(error)).toBe(text);
+  });
 
   // Negative controls: these pass before and after the fix.
   it.each([

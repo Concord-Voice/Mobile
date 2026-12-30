@@ -63,7 +63,7 @@ encrypted direct messages.
 
 ### Fixed
 
-- **Registration:** When a server requires two-step verification for new accounts, the app now says so before you register. If it is not set up yet, the app tells you to set up an authenticator app in the desktop app instead of saying "This server does not accept this app yet."
+- **Registration:** When a server requires two-step verification for new accounts, the app now says so before you register. If you log in before you set it up, the app tells you to set up an authenticator app in the desktop app. After you set it up, the app tells you to log in again. Both messages replace "This server does not accept this app yet."
 - **Sign-in:** Replaced the placeholder CSS emblem with the real Concord Voice wordmark and crescent-sparkle PNGs rasterized from `assets/brand/*.svg`, and mirrored Desktop's **Choose how you connect** start screen (`Sign In to Existing Account`, `Create New Account`, `Connect to Self-Hosted Server`) so CVNet flows omit the server field and self-hosted IP/domain entry lives on its own screen.
 - **Registration:** The app now asks for a one-time invite code when a self-hosted server requires one to create an account, and going back from email verification frees the code. A missing or refused code has its own message instead of "This server does not accept this app yet".
 - **Registration** now checks the server’s password requirements and sends your age, Terms of Service and Privacy Policy choices separately.

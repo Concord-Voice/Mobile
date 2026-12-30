@@ -801,11 +801,12 @@ function RegisterView({
       {policies?.mfaRequired ? (
         <Text
           accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
           style={[bodyFontStyle(13.5), { color: theme.text }]}
         >
           This server requires two-step verification. After creating your
           account, you will need the Concord Voice desktop app to set up an
-          authenticator app before you can use it here.
+          authenticator app before you can use your account here.
         </Text>
       ) : null}
       <AuthErrorLine />

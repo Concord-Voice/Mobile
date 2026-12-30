@@ -564,7 +564,7 @@ describe('SignIn and AuthScreens flows', () => {
     const text = allText(tree);
     expect({
       mfaNoticeShown: text.includes(
-        'This server requires two-step verification. After creating your account, you will need the Concord Voice desktop app to set up an authenticator app before you can use it here.',
+        'This server requires two-step verification. After creating your account, you will need the Concord Voice desktop app to set up an authenticator app before you can use your account here.',
       ),
       mentionsTwoStep: text.includes('two-step verification'),
     }).toEqual({ mfaNoticeShown: shown, mentionsTwoStep: shown });
