@@ -258,6 +258,7 @@ function ServerContextNote({
   onChangeServer,
 }: Readonly<{ server: string; onChangeServer: () => void }>) {
   const theme = useTheme();
+  const busy = useSession(s => s.busy);
   return (
     <View
       style={[
@@ -271,7 +272,11 @@ function ServerContextNote({
       >
         Server: {displayServerHost(server)}
       </Text>
-      <Pressable accessibilityRole="button" onPress={onChangeServer}>
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={onChangeServer}
+      >
         <Text style={[bodyFontStyle(12.5, true), { color: theme.linkColor }]}>
           Change
         </Text>
@@ -913,7 +918,11 @@ export function SignIn() {
     signIn(activeServer, email, pw).catch(() => {});
   };
 
+  // An error about one server must not show on another server's form.
+  const clearError = () => useSession.setState({ error: null });
+
   const handleSelectOption = (option: ConnectionOption) => {
+    clearError();
     if (option === 'hosted-login') {
       setCustomServer(null);
       setServerReturnMode('login');
@@ -929,9 +938,6 @@ export function SignIn() {
     setServerReturnMode('login');
     setMode('self-hosted');
   };
-
-  // An error about one server must not show on another server's form.
-  const clearError = () => useSession.setState({ error: null });
 
   const returnToSelector = () => {
     clearError();

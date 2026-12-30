@@ -790,10 +790,15 @@ export function createSessionStore(
             await api.confirm(stage.pendingId, code.trim());
           } catch (error) {
             if (
+              get().api === api &&
               error instanceof ApiError &&
               (error.code === 'pending_expired' ||
                 error.code === 'service_invite_invalid')
             ) {
+              // The server keeps the row after a refused invite, which would
+              // block a new attempt with the same email.
+              if (error.code === 'service_invite_invalid')
+                api.abandonRegistration(stage.pendingId).catch(ignoreCleanupError);
               await releasePendingRegistration();
               set({ stage: { kind: 'signed_out' }, api: null });
             }

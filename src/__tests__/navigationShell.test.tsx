@@ -598,6 +598,20 @@ describe('SignIn and AuthScreens flows', () => {
       expect(form.submit()?.disabled).toBe(false);
     });
 
+    it('does not carry an error from the selector to another form', async () => {
+      const tree = await renderNode(
+        <SafeAreaProvider>
+          <SignIn />
+        </SafeAreaProvider>,
+      );
+      await ReactTestRenderer.act(async () => {
+        useSession.setState({ error: 'That invite code is not valid' });
+      });
+      await pressByA11yLabel(tree, 'Create New Account');
+      await pressButtonByText(tree, 'Continue');
+      expect(useSession.getState().error).toBeNull();
+    });
+
     it('drops the code and the error when the server changes', async () => {
       const form = await openForm(async url =>
         url.startsWith(HOST_A)

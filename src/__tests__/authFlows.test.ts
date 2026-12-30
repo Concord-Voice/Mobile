@@ -516,12 +516,24 @@ describe('session store registration and recovery flows', () => {
   });
 
   it('starts over when the invite is refused at the email code step', async () => {
-    const { store, register } = inviteServer();
+    const { store, urls, register } = inviteServer();
     await register(INVITE);
     await store.getState().verifyRegistration('123456');
 
+    expect(urls.at(-1)).toMatch(/\/auth\/register\/pend-9$/);
     expect(store.getState().stage).toEqual({ kind: 'signed_out' });
     expect(store.getState().error).toMatch(/^That invite code is not valid/);
+  });
+
+  it('ignores a late refusal once the user has moved on', async () => {
+    const { store, register } = inviteServer();
+    await register(INVITE);
+    const late = store.getState().verifyRegistration('123456');
+    await store.getState().cancelRegistration();
+    await register(INVITE);
+    await late;
+
+    expect(store.getState().stage.kind).toBe('register_verify');
   });
 
   it('prefers `code` over `error_code` in a refusal', async () => {
