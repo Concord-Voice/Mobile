@@ -277,8 +277,8 @@ supplies no production signing or trusted-install evidence.
 
 The host runners bound `simctl boot` to 2 minutes, the wait for a booted
 simulator to 10 minutes, Xcode scheme listing to 5 minutes, emulator boot to 5
-minutes, Android runtime observation to 3 minutes, native XCTest to 10 minutes and each runtime build to 20 minutes. On
-iOS, a simulator whose bootstatus gives up by itself is shut down and booted once
+minutes, Android runtime observation to 3 minutes, native XCTest to 10 minutes
+and each runtime build to 20 minutes. On iOS, a simulator whose bootstatus gives up by itself is shut down and booted once
 more, which can slightly more than double the combined boot and wait bound. The
 app is terminated and launched again, at most twice, after a failed launch (bounded
 to 3 minutes) or no verdict within 90 seconds, so iOS observation is bounded to
