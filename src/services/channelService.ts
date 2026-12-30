@@ -96,14 +96,18 @@ export async function openChannelAttachment(
 ): Promise<{ uri: string; size: number }> {
   const epoch = e2eeService.captureTeardownEpoch();
   const { url, headers } = await api.attachmentRequest(attachment.id);
+  // Locked meanwhile: the screen no longer tracks this file, so nothing would delete it.
+  const stopIfLocked = () => {
+    if (e2eeService.wasTornDownSince(epoch)) throw new Error('App locked');
+  };
+  stopIfLocked();
   const file = await downloadAttachment(url, headers, maxBytes);
   const version = parseKeyVersion(file.keyVersion);
   const key =
     version === null
       ? await e2eeService.getChannelKey(channelId)
       : await e2eeService.getChannelKeyByVersion(channelId, version);
-  // Locked meanwhile: the screen no longer tracks this file, so nothing would delete it.
-  if (e2eeService.wasTornDownSince(epoch)) throw new Error('App locked');
+  stopIfLocked();
   return decryptAttachment(
     file.id,
     key,

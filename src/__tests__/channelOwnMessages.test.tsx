@@ -400,7 +400,12 @@ describe('messages the user sends in a server channel', () => {
               outcome === 'fails' ? reject(new Error('no ack')) : resolve(MSG);
           }),
       );
-      const t = await openChannel(fakeApi(), ws);
+      const api = fakeApi();
+      // Same text as the send's own error, which the reload must still leave alone.
+      jest
+        .mocked(api.listChannelMessagesPage)
+        .mockRejectedValueOnce(new Error('no ack'));
+      const t = await openChannel(api, ws);
       await sendText(t, 'Hold on');
       await act(() => {
         e2eeService.clearKeys();
@@ -415,6 +420,26 @@ describe('messages the user sends in a server channel', () => {
       expect(count(t, 'Hold on')).toBe(outcome === 'fails' ? 0 : 1);
     },
   );
+
+  it('drops an older-messages error once a reload succeeds', async () => {
+    const rows = Array.from({ length: 50 }, (_, n) => ({
+      ...loadedRow(),
+      id: `row ${n}`,
+    }));
+    const api = fakeApi(rows);
+    const t = await openChannel(api, fakeWs().ws);
+    const failure = new Error('offline');
+    jest.mocked(api.listChannelMessagesPage).mockRejectedValueOnce(failure);
+    await act(() =>
+      t.root
+        .findByProps({ accessibilityLabel: 'Load older channel messages' })
+        .props.onPress(),
+    );
+    expect(count(t, describeError(failure))).toBe(1);
+    await act(() => useSecurityStore.getState().setLocked(true));
+    await act(() => useSecurityStore.getState().setLocked(false));
+    expect(count(t, describeError(failure))).toBe(0);
+  });
 
   it('loads the channel again after an unlock, and not while locked', async () => {
     const api = fakeApi([loadedRow()]);
@@ -552,7 +577,7 @@ describe('attachments in a server channel', () => {
     expect(shown()).toBe(true);
   });
 
-  it.each(['queued', 'downloading'])(
+  it.each(['queued', 'requested', 'downloading'])(
     'opens no file that was still %s when the app locked',
     async stage => {
       jest.spyOn(e2eeService, 'getChannelKey').mockResolvedValue('key' as never);
@@ -566,23 +591,31 @@ describe('attachments in a server channel', () => {
       );
       const photo = { ...PDF, fileType: 'photo', mimeType: 'image/png' };
       const files = [photo, { ...photo, id: MSG }];
-      const t = await openChannel(
-        fakeApi([loadedRow(stage === 'queued' ? files : [photo])]),
-        fakeWs().ws,
-      );
+      const api = fakeApi([loadedRow(stage === 'queued' ? files : [photo])]);
+      const request = await api.attachmentRequest(photo.id);
+      let grant!: () => void;
+      if (stage === 'requested')
+        jest.mocked(api.attachmentRequest).mockImplementation(
+          () =>
+            new Promise(resolve => {
+              grant = () => resolve(request);
+            }),
+        );
+      const t = await openChannel(api, fakeWs().ws);
       await act(() =>
         t.root
           .findByType(FlatList)
           .props.onViewableItemsChanged({ viewableItems: [{ key: OLD }] }),
       );
-      expect(downloadAttachment).toHaveBeenCalledTimes(1);
+      const started = stage === 'requested' ? 0 : 1;
+      expect(downloadAttachment).toHaveBeenCalledTimes(started);
       await act(() => {
         e2eeService.clearKeys();
         useSecurityStore.getState().setLocked(true);
       });
-      await act(() => finish());
+      await act(() => (stage === 'requested' ? grant() : finish()));
       await act();
-      expect(downloadAttachment).toHaveBeenCalledTimes(1);
+      expect(downloadAttachment).toHaveBeenCalledTimes(started);
       expect(decryptAttachment).not.toHaveBeenCalled();
     },
   );

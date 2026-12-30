@@ -451,6 +451,8 @@ export function ChannelChatScreen({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasOlder, setHasOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Apart from `error`, so a reload after an unlock clears only its own.
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [replyTarget, setReplyTarget] = useState<ChatLine | null>(null);
@@ -464,7 +466,6 @@ export function ChannelChatScreen({
   const oldestCursorRef = useRef<string | undefined>(undefined);
   const loadGenRef = useRef(0);
   const historyGenRef = useRef(0);
-  const historyErrorRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -513,18 +514,12 @@ export function ChannelChatScreen({
   // Loads again after an unlock: nothing received while locked could be decrypted.
   useEffect(() => {
     const gen = ++historyGenRef.current;
-    const showError = (message: string | null) => {
-      const last = historyErrorRef.current;
-      historyErrorRef.current = message;
-      // Clears only a history error: one from a send stays until the user acts.
-      setError(shown => message ?? (shown === last ? null : shown));
-    };
+    setHistoryError(null);
     setLoadingOlder(false);
     setHasOlder(false);
     oldestCursorRef.current = undefined;
     if (!locked && api && typeof api.listChannelMessagesPage === 'function') {
       setLoading(true);
-      showError(null);
       hydrateChannelMessages(api, channel.id)
         .then(res => {
           if (mountedRef.current && historyGenRef.current === gen) {
@@ -534,7 +529,7 @@ export function ChannelChatScreen({
         })
         .catch(err => {
           if (mountedRef.current && historyGenRef.current === gen) {
-            showError(describeError(err));
+            setHistoryError(describeError(err));
           }
         })
         .finally(() => {
@@ -697,6 +692,7 @@ export function ChannelChatScreen({
     }
     const gen = historyGenRef.current;
     setLoadingOlder(true);
+    setHistoryError(null);
     hydrateChannelMessages(api, channel.id, { before: oldestCursorRef.current })
       .then(res => {
         if (mountedRef.current && historyGenRef.current === gen) {
@@ -706,7 +702,7 @@ export function ChannelChatScreen({
       })
       .catch(err => {
         if (mountedRef.current && historyGenRef.current === gen) {
-          setError(describeError(err));
+          setHistoryError(describeError(err));
         }
       })
       .finally(() => {
@@ -723,6 +719,7 @@ export function ChannelChatScreen({
     const gen = loadGenRef.current;
     setSending(true);
     setError(null);
+    setHistoryError(null);
     const activeEdit = editTarget;
     const activeReply = replyTarget;
     setDraft('');
@@ -760,6 +757,7 @@ export function ChannelChatScreen({
     const gen = loadGenRef.current;
     setSending(true);
     setError(null);
+    setHistoryError(null);
     sendOwnChannelMessage(ws, channel.id, author, '', {
       gifSlug: slug,
       replyToId: replyTarget?.id,
@@ -957,12 +955,12 @@ export function ChannelChatScreen({
         onOpenPins={() => setPinsOpen(true)}
       />
 
-      {error ? (
+      {error || historyError ? (
         <Text
           accessibilityRole="alert"
           style={[bodyFontStyle(13), styles.errorText, { color: theme.danger }]}
         >
-          {error}
+          {error ?? historyError}
         </Text>
       ) : null}
 
