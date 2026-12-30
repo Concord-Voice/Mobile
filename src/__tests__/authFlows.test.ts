@@ -40,7 +40,7 @@ jest.mock('../ConcordCrypto', () => {
     ),
     rewrapIdentityWithPassword: jest.fn(async () => ({
       publicKeySpkiBase64: 'PUBKEY==',
-      wrappedPrivateKeyBase64: 'WRAP==',
+      wrappedPrivateKeyBase64: 'WRAP==', // pragma: allowlist secret
       keyDerivationSalt: 'SALT==',
       keyDerivationAlg: 'argon2id',
       preferencesKeyHandle: '00000000-0000-4000-8000-0000000000DD',
@@ -100,7 +100,7 @@ function makeFakeApi(overrides: Partial<ConcordApi> = {}) {
       methods: ['totp'],
     })),
     verifyMfa: jest.fn(async () => ({
-      wrappedPrivateKey: 'WRAP==',
+      wrappedPrivateKey: 'WRAP==', // pragma: allowlist secret
       keyDerivationSalt: 'SALT==',
       keyDerivationAlg: 'argon2id',
     })),
@@ -245,7 +245,7 @@ describe('ConcordApi auth, recovery, profile, and server endpoints', () => {
       recoveryToken: 'rec-mfa-2',
       newPassword: 'new-password-123', // pragma: allowlist secret
       publicKey: 'PUBKEY==',
-      wrappedPrivateKey: 'WRAP==',
+      wrappedPrivateKey: 'WRAP==', // pragma: allowlist secret
       keyDerivationSalt: 'SALT==',
     });
     expect(fetchMock.mock.calls[1][0]).toBe(
@@ -255,9 +255,9 @@ describe('ConcordApi auth, recovery, profile, and server endpoints', () => {
       JSON.parse((fetchMock.mock.calls[1][1] as { body: string }).body),
     ).toEqual({
       recovery_token: 'rec-mfa-2',
-      new_password: 'new-password-123',
+      new_password: 'new-password-123', // pragma: allowlist secret
       public_key: 'PUBKEY==',
-      wrapped_private_key: 'WRAP==',
+      wrapped_private_key: 'WRAP==', // pragma: allowlist secret
       key_derivation_salt: 'SALT==',
       key_derivation_alg: 'argon2id',
       acknowledge_data_loss: true,
@@ -404,7 +404,7 @@ describe('session store registration and recovery flows', () => {
       username: 'alice',
       password: 'Super-secret-pw1', // pragma: allowlist secret
       publicKey: 'PUBKEY==',
-      wrappedPrivateKey: 'WRAP==',
+      wrappedPrivateKey: 'WRAP==', // pragma: allowlist secret
       keyDerivationSalt: 'SALT==',
       ageConfirmed: true,
       termsAccepted: true,
