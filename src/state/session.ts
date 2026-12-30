@@ -792,13 +792,13 @@ export function createSessionStore(
             if (
               get().api === api &&
               error instanceof ApiError &&
-              (error.code === 'pending_expired' ||
-                error.code === 'service_invite_invalid')
+              ['pending_expired', 'service_invite_invalid'].includes(
+                error.code ?? '',
+              )
             ) {
               // The server keeps the row after a refused invite, which would
-              // block a new attempt with the same email.
-              if (error.code === 'service_invite_invalid')
-                api.abandonRegistration(stage.pendingId).catch(ignoreCleanupError);
+              // block a new attempt with the same email. An expired row is a 404.
+              api.abandonRegistration(stage.pendingId).catch(ignoreCleanupError);
               await releasePendingRegistration();
               set({ stage: { kind: 'signed_out' }, api: null });
             }
