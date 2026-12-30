@@ -1,14 +1,17 @@
 /**
- * Identity avatar using Desktop `schemeColors.ts` palettes and optional presence dot.
+ * Identity avatar using Desktop `schemeColors.ts` palettes, authenticated
+ * identity media loading, fallback-on-error, and optional presence dot.
  */
+import { useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import type { PresenceStatus } from '../../types/auth';
 import {
   identityInitialStyle,
   resolveUserColors,
 } from '../../utils/schemeColors';
-import { sanitizeProfileImageUrl } from '../../stores/profileStore';
 import { bodyFontStyle, useTheme } from '../theme';
+import { useIdentityImageSource } from './useIdentityImageSource';
+import { useImageBackdrop } from './useImageBackdrop';
 
 const PRESENCE_FALLBACK: Record<PresenceStatus, string> = {
   online: '#43b581',
@@ -24,7 +27,6 @@ export interface AvatarProps {
   imageUrl?: string | null;
   serverBase?: string | null;
   status?: PresenceStatus;
-  square?: boolean;
   borderColor?: string;
 }
 
@@ -35,15 +37,18 @@ export function Avatar({
   imageUrl,
   serverBase,
   status,
-  square = false,
   borderColor,
 }: Readonly<AvatarProps>) {
   const theme = useTheme();
   const initial = (name.trim().charAt(0) || '?').toUpperCase();
   const resolved = resolveUserColors(colorScheme);
   const swatch = identityInitialStyle(resolved);
-  const safeImage = sanitizeProfileImageUrl(imageUrl, serverBase);
-  const borderRadius = square ? Math.round(size * 0.32) : size / 2;
+  const imageSource = useIdentityImageSource(imageUrl, serverBase);
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+  const activeSource =
+    imageSource && imageSource.uri !== failedUri ? imageSource : undefined;
+  const imageBackdrop = useImageBackdrop(activeSource);
+  const borderRadius = size / 2;
   const dotSize = Math.max(10, Math.round(size * 0.3));
   let dotColor: string | undefined;
   if (status === 'online') {
@@ -51,6 +56,10 @@ export function Avatar({
   } else if (status) {
     dotColor = PRESENCE_FALLBACK[status];
   }
+  // Never paint the magenta/pink identity swatch behind a loaded or loading image.
+  const backgroundColor = activeSource
+    ? (imageBackdrop ?? theme.bgTertiary)
+    : (swatch?.backgroundColor ?? theme.accent);
 
   return (
     <View style={[styles.wrap, { width: size, height: size }]}>
@@ -62,15 +71,16 @@ export function Avatar({
             width: size,
             height: size,
             borderRadius,
-            backgroundColor: swatch?.backgroundColor ?? theme.accent,
+            backgroundColor,
             borderColor: borderColor ?? 'transparent',
           },
         ]}
       >
-        {safeImage ? (
+        {activeSource ? (
           <Image
             accessibilityLabel={`${name} avatar`}
-            source={{ uri: safeImage }}
+            source={activeSource}
+            onError={() => setFailedUri(activeSource.uri)}
             style={{ width: size, height: size, borderRadius }}
           />
         ) : (

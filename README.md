@@ -83,6 +83,9 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   refresh with one shared rotation and a single retry on 401, logout), the DM WebSocket,
   and `createSocket`, which opens every socket with the app's fixed origin
   `app://concord-mobile`. Servers must list that origin in `ALLOWED_ORIGINS`.
+  On iOS it uses the native `URLSessionWebSocketTask` transport in
+  `native/ConcordCrypto/Sources/ConcordWebSocket.swift`, which supports TLS 1.3;
+  Android uses React Native's WebSocket.
   Every request and the socket URL also carry the app's version (the bundle's marketing
   version as major.minor.patch) and platform (`X-Concord-Client-Version`,
   `X-Concord-Client-Platform`; `client_version`, `client_platform` on the socket), for the
@@ -333,7 +336,7 @@ no entry there, so the check does not depend on local pre-commit hooks.
 
 ### Not built yet
 
-- Voice, video, push notifications, and server mention alerts (Servers tab, invite join, RBAC-gated `ServerDrawer`, live E2EE text `ChannelChatScreen`, encrypted attachment uploads [inline rendering DM-only], sensitive clipboard copy, iOS `.webm` tap-to-open/share fallback, and in-memory `GlobalSearchModal` are built, and `AlertsTab` shows pending friend requests and unread DMs; calling and push notifications remain to be wired).
+- Voice, video, push notifications, and server mention alerts (Servers tab, invite join, RBAC-gated `ServerDrawer`, live E2EE text `ChannelChatScreen`, encrypted attachment uploads and inline rendering, sensitive clipboard copy, iOS `.webm` tap-to-open/share fallback, and in-memory `GlobalSearchModal` are built, and `AlertsTab` shows pending friend requests and unread DMs; calling and push notifications remain to be wired).
 - WebAuthn (passkey) MFA.
 - MFA setup. When a server requires MFA at sign-up, the app warns before registration and sends the person to the desktop app to set it up.
 - Store-release CI.

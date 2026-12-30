@@ -7,6 +7,18 @@ import {
   WsReconnectGate,
 } from '../core/wsEventBudget';
 
+// clientVersionCheck.test.ts covers the check that comes before a password.
+beforeEach(() => {
+  jest
+    .spyOn(
+      ConcordApi.prototype as unknown as {
+        requireSupportedVersion(): Promise<void>;
+      },
+      'requireSupportedVersion',
+    )
+    .mockResolvedValue();
+});
+
 const UUID_CLIENT = '11111111-1111-4111-8111-111111111111';
 const UUID_USER = '22222222-2222-4222-8222-222222222222';
 const UUID_CH1 = '33333333-3333-4333-8333-333333333333';
@@ -110,7 +122,7 @@ describe('ConcordApi additive WS & auth lineage helpers', () => {
         expires_in: 300,
         user: { id: UUID_USER },
         e2ee_keys: {
-          wrapped_private_key: 'wrap',
+          wrapped_private_key: 'wrap', // pragma: allowlist secret
           key_derivation_salt: 'salt',
           key_derivation_alg: 'argon2id',
         },
@@ -217,21 +229,48 @@ describe('MobileWebSocketClient', () => {
       }),
     });
     expect(client.info).toEqual({ clientId: UUID_CLIENT, userId: UUID_USER });
+    expect(sockets[0].sent).toEqual([
+      { type: 'subscribe', data: { channel_id: UUID_CH1 } },
+      { type: 'subscribe_server', data: { server_id: UUID_SRV1 } },
+      { type: 'subscribe_dm', data: { conversation_id: UUID_DM1 } },
+      { type: 'connection_ready_probe', data: {} },
+    ]);
 
     sockets[0].onmessage?.({
       data: JSON.stringify({ type: 'connection_ready', data: {} }),
     });
     expect(client.isReady).toBe(true);
-    expect(sockets[0].sent).toEqual([
-      { type: 'subscribe', data: { channel_id: UUID_CH1 } },
-      { type: 'subscribe_server', data: { server_id: UUID_SRV1 } },
-      { type: 'subscribe_dm', data: { conversation_id: UUID_DM1 } },
-    ]);
 
     jest.advanceTimersByTime(30_000);
     expect(sockets[0].sent.at(-1)).toEqual({ type: 'heartbeat', data: {} });
     jest.advanceTimersByTime(30_000);
     expect(sockets[0].sent.filter(f => f.type === 'heartbeat')).toHaveLength(2);
+
+    client.disconnect();
+  });
+
+  it('subscribes immediately after connected and marks ready on 5s fallback timer', async () => {
+    const { sockets, client } = setup();
+    client.connect();
+    await flushMicrotasks();
+    sockets[0].onopen?.();
+    sockets[0].onmessage?.({
+      data: JSON.stringify({
+        type: 'connected',
+        data: { client_id: UUID_CLIENT, user_id: UUID_USER },
+      }),
+    });
+    // Channel opened before connection_ready arrives must still subscribe.
+    client.subscribeChannel(UUID_CH1);
+    expect(sockets[0].sent).toContainEqual({
+      type: 'subscribe',
+      data: { channel_id: UUID_CH1 },
+    });
+
+    // If connection_ready never arrives, 5s timer flips client.isReady to true.
+    expect(client.isReady).toBe(false);
+    jest.advanceTimersByTime(5_000);
+    expect(client.isReady).toBe(true);
 
     client.disconnect();
   });
@@ -684,5 +723,58 @@ describe('MobileWebSocketClient', () => {
     await flushMicrotasks();
     expect(client.connectionState).toBe('connecting');
     client.disconnect();
+  });
+
+  it('remembers a connect() made without a token after an earlier disconnect()', async () => {
+    const api = createMockApi();
+    const client = new MobileWebSocketClient(api as unknown as ConcordApi, {
+      createSocket: createMockSocket,
+    });
+    client.disconnect();
+    api.accessToken = null;
+    client.connect();
+    expect(api.wsTicket).not.toHaveBeenCalled();
+
+    const renewed = createMockApi().accessToken as string;
+    api.accessToken = renewed;
+    client.renewToken(renewed, api.authGeneration);
+    await flushMicrotasks();
+    expect(api.wsTicket).toHaveBeenCalledTimes(1);
+    client.disconnect();
+  });
+
+  it('does not connect on renewToken when nobody asked for a connection', async () => {
+    const api = createMockApi();
+    const client = new MobileWebSocketClient(api as unknown as ConcordApi, {
+      createSocket: createMockSocket,
+    });
+    client.renewToken('fresh-token', api.authGeneration);
+    await flushMicrotasks();
+    expect(api.wsTicket).not.toHaveBeenCalled();
+  });
+
+  it('connects on renewToken after deferred connect() with no access token, unless disconnected', async () => {
+    const api = createMockApi();
+    api.accessToken = null;
+    const client = new MobileWebSocketClient(api as unknown as ConcordApi, {
+      createSocket: createMockSocket,
+    });
+
+    client.connect();
+    await flushMicrotasks();
+    expect(api.wsTicket).not.toHaveBeenCalled();
+    expect(client.connectionState).toBe('disconnected');
+
+    api.accessToken = 'late-token';
+    client.renewToken('late-token', api.authGeneration);
+    await flushMicrotasks();
+    expect(api.wsTicket).toHaveBeenCalledTimes(1);
+    expect(client.connectionState).toBe('connecting');
+
+    client.disconnect();
+    api.wsTicket.mockClear();
+    client.renewToken('after-disconnect-token', api.authGeneration);
+    await flushMicrotasks();
+    expect(api.wsTicket).not.toHaveBeenCalled();
   });
 });

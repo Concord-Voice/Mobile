@@ -227,7 +227,7 @@ jobs:
       contents: read
       # required by upload-sarif in private repos to read the Actions run status
       actions: read
-    uses: "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932" # v2.7.1
+    uses: "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@a2b667c3c1f146327c5e3ec33cc24173895ae77e" # v2.8.0
     with:
       # No --skip-git: osv-scanner v2 no longer scans the .git root by default
       # (opt back in with --include-git-root), and v2.6.0 rejects the flag.
@@ -244,7 +244,7 @@ jobs:
       contents: read
       # required by upload-sarif in private repos to read the Actions run status
       actions: read
-    uses: "google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932" # v2.7.1
+    uses: "google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@a2b667c3c1f146327c5e3ec33cc24173895ae77e" # v2.8.0
     with:
       fail-on-vuln: ${{ fromJSON(needs.select-osv.outputs.fail-on-vuln || 'true') }}
       # No --skip-git: osv-scanner v2 no longer scans the .git root by default
@@ -321,7 +321,7 @@ jobs:
           cp "$RUNNER_TEMP/osv-results/new-results.json" new-results.json
 
       - name: Report new vulnerabilities
-        uses: google/osv-scanner-action/osv-reporter-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        uses: google/osv-scanner-action/osv-reporter-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         with:
           scan-args: |-
             --output=results.sarif
