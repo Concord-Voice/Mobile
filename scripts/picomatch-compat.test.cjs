@@ -37,6 +37,28 @@ for (const [consumer, line] of Object.entries(consumers)) {
   });
 }
 
+for (const line of ['2', '4']) {
+  test(`picomatch ${line}.x removes backslashes in linear time`, () => {
+    const { removeBackslashes } = require(
+      `../vendor/picomatch-${line}/lib/utils`,
+    );
+    // Reference: the upstream expression, which is quadratic on unclosed `[`.
+    const upstream = str =>
+      str.replace(/(?:\[.*?[^\\]\]|\\(?=.))/g, m => (m === '\\' ? '' : m));
+    const check = (str, depth) => {
+      assert.equal(removeBackslashes(str), upstream(str), JSON.stringify(str));
+      if (depth === 0) return;
+      for (const ch of ['[', ']', '\\', 'a', '\n']) check(str + ch, depth - 1);
+    };
+    check('', 5);
+
+    const hostile = '['.repeat(1_000_000);
+    const start = process.hrtime.bigint();
+    assert.equal(removeBackslashes(hostile), hostile);
+    assert.ok(process.hrtime.bigint() - start < 5_000_000_000n);
+  });
+}
+
 test('no lockfile entry installs picomatch from the registry', () => {
   const copies = Object.entries(lock.packages).filter(([location]) =>
     location.endsWith('node_modules/picomatch'),
@@ -55,12 +77,9 @@ test('patched copies are inside their upstream re-check window', t => {
     return;
   }
   for (const line of ['2', '4']) {
-    const { concord } = require(path.join(
-      '..',
-      'vendor',
-      `picomatch-${line}`,
-      'package.json',
-    ));
+    const { concord } = require(
+      path.join('..', 'vendor', `picomatch-${line}`, 'package.json'),
+    );
     assert.match(concord.reviewBy, /^\d{4}-\d{2}-\d{2}$/);
     assert.ok(
       Date.parse(concord.reviewBy) > Date.now(),

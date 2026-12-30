@@ -3,7 +3,6 @@
 
 const {
   REGEX_BACKSLASH,
-  REGEX_REMOVE_BACKSLASH,
   REGEX_SPECIAL_CHARS,
   REGEX_SPECIAL_CHARS_GLOBAL
 } = require('./constants');
@@ -27,10 +26,30 @@ exports.isWindows = () => {
   return false;
 };
 
+// Concord patch: same result as upstream's
+// str.replace(/(?:\[.*?[^\\]\]|\\(?=.))/g, match => (match === '\\' ? '' : match))
+// without its quadratic time on many unclosed `[`. See vendor/picomatch-2/README.md.
 exports.removeBackslashes = str => {
-  return str.replace(REGEX_REMOVE_BACKSLASH, match => {
-    return match === '\\' ? '' : match;
-  });
+  const isEol = ch => ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
+  let output = '';
+  let unclosedUntil = 0; // no `[` before this index has a closing `]`
+  for (let i = 0; i < str.length; i++) {
+    if (str[i] === '[' && i >= unclosedUntil) {
+      let end = i + 2;
+      while (end < str.length && (str[end] !== ']' || str[end - 1] === '\\') && !isEol(str[end - 1])) {
+        end++;
+      }
+      if (str[end] === ']' && str[end - 1] !== '\\') {
+        output += str.slice(i, end + 1);
+        i = end;
+        continue;
+      }
+      unclosedUntil = end - 1;
+    }
+    if (str[i] === '\\' && i + 1 < str.length && !isEol(str[i + 1])) continue;
+    output += str[i];
+  }
+  return output;
 };
 
 exports.escapeLast = (input, char, lastIdx) => {

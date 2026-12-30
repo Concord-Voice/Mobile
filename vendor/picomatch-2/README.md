@@ -24,9 +24,17 @@ patched 2.3.2, but fails 34 of them with the patched 4.0.7.
 
 `**` compiled to a regular expression whose `.` does not match line terminators,
 so a path that contains a newline could avoid a `**` deny pattern. The two
-`globstar` helpers in `lib/parse.js` now use `[\s\S]`. This is the only change to
-the published code, in both copies. The upstream README and package metadata are
-not copied.
+`globstar` helpers in `lib/parse.js` now use `[\s\S]`.
+
+`removeBackslashes` in `lib/utils.js` is a local change that is not upstream.
+CodeQL reported its regular expression as quadratic on patterns with many
+unclosed `[` characters. A linear scan replaces it. Before the change was
+committed, both versions gave the same result for every string of up to 7
+characters from `[`, `]`, `\`, `a` and two line terminators, and for 300,000
+longer random strings.
+
+These are the only changes to the published code, in both copies. The upstream
+README and package metadata are not copied.
 
 CVE-2026-112366 also names these versions. Its GitHub advisory was withdrawn on
 2026-11-18 and this patch does not address it.
