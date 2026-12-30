@@ -1194,12 +1194,15 @@ export class ConcordApi {
     if (!response.ok) {
       const errBody = parsed as {
         code?: unknown;
+        error?: unknown;
         error_code?: unknown;
         server_time?: unknown;
       } | null;
       // Some auth refusals, service invites among them, use `error_code`.
       const rawCode = errBody?.code ?? errBody?.error_code;
-      const code = typeof rawCode === 'string' ? rawCode : undefined;
+      let code = typeof rawCode === 'string' ? rawCode : undefined;
+      // This refresh refusal puts its code in `error`, which is otherwise free text.
+      if (errBody?.error === 'mfa_upgrade_required') code ??= errBody.error;
       const serverTime =
         typeof errBody?.server_time === 'number' &&
         Number.isSafeInteger(errBody.server_time)

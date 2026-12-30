@@ -32,6 +32,7 @@ describe('registration policy links', () => {
     ).toEqual({
       terms: 'https://server.example.test/terms',
       privacy: 'https://server.example.test/privacy',
+      mfaRequired: false,
     });
   });
 
@@ -39,6 +40,7 @@ describe('registration policy links', () => {
     expect(registrationPolicies(undefined)).toEqual({
       terms: 'https://concordvoice.com/terms',
       privacy: 'https://concordvoice.com/privacy-policy',
+      mfaRequired: false,
     });
     expect(
       registrationPolicies({
@@ -50,8 +52,20 @@ describe('registration policy links', () => {
     ).toEqual({
       terms: 'https://server.example.test/terms',
       privacy: 'https://concordvoice.com/privacy-policy',
+      mfaRequired: false,
     });
   });
+
+  it.each([
+    ['true', { mfaRequiredAtSignup: true }, true],
+    ['the string "true"', { mfaRequiredAtSignup: 'true' }, false],
+    ['missing', {}, false],
+  ])(
+    'reports whether signup requires MFA when the flag is %s',
+    (_name, auth, mfaRequired) => {
+      expect(registrationPolicies({ auth })).toMatchObject({ mfaRequired });
+    },
+  );
 });
 
 describe('serviceInviteRequired', () => {
