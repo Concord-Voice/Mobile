@@ -1,7 +1,7 @@
 /**
  * A stand-in for the native module with real relations between its values: a wrapped key
- * opens only under the key that wrapped it, and a released handle opens nothing. It hashes
- * where the native code derives, so nothing here is secret. The native tests cover the real
+ * opens only under the key that wrapped it, and a released handle opens nothing. It uses
+ * one cheap derivation for everything, so nothing here is secret. The native tests cover the real
  * algorithms (native/ConcordCrypto).
  *
  * Use: `jest.mock('../ConcordCrypto', () => jest.requireActual('./support/splitCrypto').native)`.
@@ -15,23 +15,27 @@ declare const Buffer: {
     encoding?: string,
   ): { toString(encoding?: string): string };
 };
-export const { createHash, randomBytes, randomUUID } =
+export const { randomBytes, randomUUID, scryptSync } =
   require('node:crypto') as {
-    createHash(name: string): {
-      update(data: string): { digest(encoding: string): string };
-    };
     randomBytes(count: number): { toString(encoding: string): string };
     randomUUID(): string;
+    scryptSync(
+      password: string,
+      salt: string,
+      length: number,
+      options: { N: number },
+    ): { toString(encoding: string): string };
   };
 
 export const AUTHENTICATION_FAILED = 'E_CONCORD_CRYPTO_AUTHENTICATIONFAILED';
 export const nativeError = (code: string) =>
   Object.assign(new Error('native'), { code });
 
-const sha = (...parts: readonly string[]): string =>
-  createHash('sha256').update(JSON.stringify(parts)).digest('base64');
+/** The cost is low because only test passwords go in. */
+const derived = (...parts: readonly string[]): string =>
+  scryptSync(JSON.stringify(parts), 'test', 32, { N: 16 }).toString('base64');
 const seal = (key: string, data: string): string =>
-  Buffer.from(JSON.stringify([sha(key), data])).toString('base64');
+  Buffer.from(JSON.stringify([derived(key), data])).toString('base64');
 function unseal(key: string, sealed: string): string {
   let parts: unknown;
   try {
@@ -39,7 +43,7 @@ function unseal(key: string, sealed: string): string {
   } catch {
     parts = null;
   }
-  if (!Array.isArray(parts) || parts[0] !== sha(key))
+  if (!Array.isArray(parts) || parts[0] !== derived(key))
     throw nativeError(AUTHENTICATION_FAILED);
   return String(parts[1]);
 }
@@ -60,13 +64,13 @@ const read = (handle: string): string => {
 /** The stored account memory, and the public key that belongs to a private key. */
 export const device = { memory: null as string | null };
 export const spkiOf = (secret: string): string =>
-  Buffer.from(`public key of ${sha('spki', secret)}`).toString('base64');
+  Buffer.from(`public key of ${derived('spki', secret)}`).toString('base64');
 
 /** What the server has for a legacy account. */
 export const legacyWrapSecret = (password: string, salt: string): string =>
-  sha('legacy wrap', password, salt);
+  derived('legacy wrap', password, salt);
 export const legacyPreferencesSecret = (password: string, salt: string) =>
-  sha('legacy preferences', password, salt);
+  derived('legacy preferences', password, salt);
 export const legacyProof = (
   password: string,
   salt: string,
@@ -74,20 +78,20 @@ export const legacyProof = (
   nonce: string,
   realm: string,
   subject: string,
-): string => sha('proof', password, salt, name, nonce, realm, subject);
+): string => derived('proof', password, salt, name, nonce, realm, subject);
 export const authOf = (password: string, descriptor: string): string =>
-  sha('auth', password, descriptor)
+  derived('auth', password, descriptor)
     .replaceAll('+', '-')
     .replaceAll('/', '_')
     .replace('=', '');
 export const splitWrapSecret = (password: string, descriptor: string): string =>
-  sha('wrap', password, descriptor);
+  derived('wrap', password, descriptor);
 export const sealed = { seal, unseal };
 export const upgradeProof = (
   secret: string,
   ticket: string,
   fields: readonly string[],
-): string => sha('upgrade', secret, ticket, ...fields);
+): string => derived('upgrade', secret, ticket, ...fields);
 
 export const descriptorOf = (
   realm: string,
@@ -137,7 +141,7 @@ export const native = {
     async (password: string, text: string, _realm: string) => ({
       authProofBase64Url: authOf(password, text),
       wrapKeyHandle: open(splitWrapSecret(password, text)),
-      preferencesKeyHandle: open(sha('preferences', password, text)),
+      preferencesKeyHandle: open(derived('preferences', password, text)),
     }),
   ),
   computeLegacyLoginProof: jest.fn(
@@ -189,7 +193,7 @@ export const native = {
   randomBase64: jest.fn(async (count: number) =>
     randomBytes(count).toString('base64'),
   ),
-  sha256Base64: jest.fn(async (text: string) => sha(text)),
+  sha256Base64: jest.fn(async (text: string) => derived(text)),
   unwrapKeysWithRecoveryKey: jest.fn(async () => ({
     ...identityOf('recovered key'),
     preferencesKeyHandle: open('recovered preferences'),
