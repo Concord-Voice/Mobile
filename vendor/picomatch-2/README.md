@@ -26,13 +26,24 @@ patched 2.3.2, but fails 34 of them with the patched 4.0.7.
 so a path that contains a newline could avoid a `**` deny pattern. The two
 `globstar` helpers in `lib/parse.js` now use `[\s\S]`.
 
-Known limits, which upstream also has after its fix:
+Known limits, which upstream also has after its fix (`(?=.)`, `.*$` and `.*?`
+remain in the generated expressions):
 
-- A path segment that starts with a line terminator does not match a segment that
-  starts with `*`, for example `src/\nkey.pem` and `**/*.pem`.
+- `*`, a leading extglob such as `!(ok)`, and a leading POSIX class do not match
+  a segment that starts with a line terminator, for example `**/*.pem` and
+  `src/\nkey.pem`. A `*` after a dot has the same limit (`**/.*`, `*.*`).
+- As a result, `src/**` with the ignore pattern `**/*.pem` now selects
+  `src/\nkey.pem`. The published versions did not select it. `**` ignore patterns
+  such as `**/node_modules/**` do match.
 - A negated pattern such as `!src/**` does not match any path that contains a
   line terminator.
-- With the `bash` option, a single `*` does not match line terminators.
+- With the `bash` option, a single `*` does not match line terminators. With
+  `bash` and `unescape` together, `*` fails on ordinary paths too, because
+  `[\s\S]` loses its backslashes. No installed consumer sets these options.
+
+The copies stay identical to the upstream fix here, because only build and test
+tools use them. Prettier bundles its own unpatched picomatch, which these
+overrides do not reach. It affects formatting only.
 
 Do not use these packages as the only check on untrusted paths.
 

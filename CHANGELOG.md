@@ -76,7 +76,7 @@ encrypted direct messages.
 
 ### Security
 
-- **Dependencies:** Patched local copies of picomatch 2.3.2 and 4.0.7, used by the build and test tools, now contain the upstream fix for CVE-2026-138148. No npm release has the fix yet.
+- **Dependencies:** Patched local copies of picomatch 2.3.2 and 4.0.7, used by Jest, Metro and React Native's build tools, now contain the upstream fix for CVE-2026-138148. No npm release has the fix yet.
 - **Dependencies:** SonarCloud now checks the app's npm and Ruby dependencies on `main` for known vulnerabilities. Android Gradle dependencies are only partly covered. CocoaPods has no scanner support, but the iOS pods come from React Native npm packages that are scanned, plus the app's own ConcordCrypto module.
 
 ## [0.1.0] - 2026-11-05
