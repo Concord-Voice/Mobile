@@ -125,8 +125,8 @@ function ask(title: string, message: string, go: string): Promise<boolean> {
 const addressesOf = (memory: Memory, realm: string): string[] =>
   Object.keys(memory.realms).filter(at => memory.realms[at] === realm);
 
-/** The server of the saved session. `unknown`: there may be one, but nobody can read which. */
-export type SavedServer = string | null | 'unknown';
+/** The server of the saved session, or `unknown` when there may be one that cannot be read. */
+export type SavedServer = string | null;
 
 /** Whether the user must confirm that `realm` belongs to `at`, and the words for it. */
 function question(
