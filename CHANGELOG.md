@@ -74,6 +74,7 @@ encrypted direct messages.
 - **Layout:** On Android, the tabs and the message box no longer sit under the navigation bar. Screens now pad for the phone's real status and navigation bars.
 - **Messages:** GIF messages and messages with attachments no longer show as empty bubbles. GIFs play through Concord's GIF proxy once their message is on screen. As on desktop, they wait for a tap when "Load GIFs automatically" is off in your privacy settings. Each attachment is named with its size, such as "Photo, 2.0 KB".
 - **Messages:** On iPhone, saving a photo or video to Photos from the share sheet no longer closes the app.
+- **Messages:** A photo or file you send in a direct message now appears in the chat right away, instead of as an empty bubble until you reopen it.
 - **Messages:** When the server refuses a message delete, the app now names the step it asks for: set up an authenticator app or security key, or confirm your password.
 
 ### Security
