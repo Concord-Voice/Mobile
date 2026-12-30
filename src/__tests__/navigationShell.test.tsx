@@ -497,6 +497,75 @@ describe('SignIn and AuthScreens flows', () => {
     ).toBe('');
   });
 
+  // The `false`, rejected and HTTP 500 rows are negative controls.
+  it.each([
+    [
+      'shows the MFA notice when signup requires MFA',
+      async () => ({
+        ok: true,
+        json: async () => ({ auth: { mfaRequiredAtSignup: true } }),
+      }),
+      true,
+    ],
+    [
+      'control: hides the MFA notice when signup does not require MFA',
+      async () => ({
+        ok: true,
+        json: async () => ({ auth: { mfaRequiredAtSignup: false } }),
+      }),
+      false,
+    ],
+    [
+      'control: hides the MFA notice when the capabilities fetch rejects',
+      async () => {
+        throw new Error('network down');
+      },
+      false,
+    ],
+    [
+      'control: hides the MFA notice when the capabilities fetch is an HTTP 500',
+      async () => ({
+        ok: false,
+        json: async () => ({ auth: { mfaRequiredAtSignup: true } }),
+      }),
+      false,
+    ],
+  ])('create-account form %s', async (_name, respond, shown) => {
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(respond as unknown as typeof fetch);
+
+    const tree = await renderNode(
+      <SafeAreaProvider>
+        <SignIn />
+      </SafeAreaProvider>,
+    );
+    await pressByA11yLabel(tree, 'Create New Account');
+    await pressButtonByText(tree, 'Continue');
+    await ReactTestRenderer.act(
+      () => new Promise<void>(resolve => setTimeout(resolve, 0)),
+    );
+
+    // The form rendered and the fetch settled (consent links become enabled).
+    expect(allText(tree)).toContain('Create Your Account');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `${CVNET_SERVER_URL}/api/v1/server/capabilities`,
+      expect.anything(),
+    );
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'Accept Terms of Service' })
+        .props.accessibilityState,
+    ).toMatchObject({ disabled: false });
+
+    const text = allText(tree);
+    expect({
+      mfaNoticeShown: text.includes(
+        'This server requires two-step verification. After creating your account, you will need the Concord Voice desktop app to set up an authenticator app before you can use it here.',
+      ),
+      mentionsTwoStep: text.includes('two-step verification'),
+    }).toEqual({ mfaNoticeShown: shown, mentionsTwoStep: shown });
+  });
+
   it('handles RegisterVerify code entry, Verify, Resend, and Back', async () => {
     const verifyRegistration = jest.fn(async () => {});
     const resendRegistrationCode = jest.fn(async () => {});
