@@ -123,6 +123,21 @@ final class ConcordWebSocketTests: XCTestCase {
     manager.invalidate()
   }
 
+  func testCloseDetailsRecoverCodesThatURLSessionReportsAs1005() {
+    let payload = Data([0x03, 0xF5]) + Data("retry_after_ms=5000".utf8)
+    let overload = ConcordWebSocketManager.closeDetails(code: 1005, reason: payload)
+    XCTAssertEqual(overload.code, 1013)
+    XCTAssertEqual(overload.reason, "retry_after_ms=5000")
+
+    let empty = ConcordWebSocketManager.closeDetails(code: 1005, reason: nil)
+    XCTAssertEqual(empty.code, 1005)
+    XCTAssertEqual(empty.reason, "")
+
+    let known = ConcordWebSocketManager.closeDetails(code: 1011, reason: Data("oops".utf8))
+    XCTAssertEqual(known.code, 1011)
+    XCTAssertEqual(known.reason, "oops")
+  }
+
   func testDeliversMessagesAndPreservesOverloadCloseCodeAndReason() throws {
     let server = try LoopbackWebSocketServer()
     defer { server.stop() }

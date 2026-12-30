@@ -108,6 +108,17 @@ public final class ConcordWebSocketManager: NSObject, URLSessionWebSocketDelegat
     return String(data: capped, encoding: .utf8) ?? ""
   }
 
+  /// URLSession does not know codes 1012-1014. It reports them as 1005 ("no status")
+  /// and passes the whole close payload, two code bytes and then the text, as the
+  /// reason. A real 1005 has no payload. The app needs 1013 to honour the retry delay.
+  static func closeDetails(code: Int, reason: Data?) -> (code: Int, reason: String) {
+    guard code == 1005, let reason, reason.count >= 2 else {
+      return (code, decodeReason(reason))
+    }
+    let bytes = Array(reason.prefix(2))
+    return (Int(bytes[0]) << 8 | Int(bytes[1]), decodeReason(reason.dropFirst(2)))
+  }
+
   private static func closeCode(for raw: Int) -> URLSessionWebSocketTask.CloseCode {
     if raw == 1000 || (3000...4999).contains(raw),
       let mapped = URLSessionWebSocketTask.CloseCode(rawValue: raw)
@@ -294,7 +305,8 @@ public final class ConcordWebSocketManager: NSObject, URLSessionWebSocketDelegat
     entriesById.removeValue(forKey: id)
     lock.unlock()
 
-    emit(.close(id: id, code: closeCode.rawValue, reason: Self.decodeReason(reason)))
+    let close = Self.closeDetails(code: closeCode.rawValue, reason: reason)
+    emit(.close(id: id, code: close.code, reason: close.reason))
   }
 
   public func urlSession(
