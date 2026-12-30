@@ -198,11 +198,11 @@ describe('attachment_ids wire support', () => {
       onclose: null,
     };
     const dmSocket = Reflect.construct(DmSocket, [fakeRaw, 5000, {}]) as DmSocket;
-    const ackId = await dmSocket.send(CID, 'enc: ', 1, 'nonce-1', {
+    const ack = await dmSocket.send(CID, 'enc: ', 1, 'nonce-1', {
       attachmentIds: [FID],
       replyToId: MID,
     });
-    expect(ackId).toBe(MID);
+    expect(ack).toEqual({ id: MID, attachments: [] });
     expect(sentFrames[0].data.attachment_ids).toEqual([FID]);
     expect(sentFrames[0].data.reply_to_id).toBe(MID);
 
