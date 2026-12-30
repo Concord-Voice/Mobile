@@ -23,7 +23,7 @@ The [system guide for this revision](https://github.com/Concord-Voice/.github/bl
 | [Portable Zustand stores](../src/stores) | Domain stores (`chatStore`, `dmStore`, `friendStore`, `serverStore`, `channelStore`, `memberStore`, `permissionStore`, `unreadStore`, `draftMessageStore`, `savedGifsStore`), `securityStore`, in-memory `profileStore`, and Zod-validated `uiStore` (memory storage for theme/density prefs; never stored in Keychain/Keystore) with `resetAllStores()` wired to sign-out and session expiry. |
 | [Conversation](../src/state/conversation.ts) | Owns one open conversation. It merges history with live events and releases key handles when the chat closes. |
 | [Crypto bridge](../src/ConcordCrypto.ts) | Calls the native module. JavaScript receives opaque handles for unwrapped keys, plaintext for display, validated picked-file metadata (`pickAttachment`), and sensitive clipboard writes (`copyToClipboard`). |
-| [Native module](../native/ConcordCrypto) | Encrypts and decrypts messages, picks/stages and stream-encrypts/decrypts files, copies text with OS sensitive/local-only hints, and manages platform storage. |
+| [Native module](../native/ConcordCrypto) | Encrypts and decrypts messages, picks/stages and stream-encrypts/decrypts files, copies text with OS sensitive/local-only hints, and manages platform storage. On iOS it also carries the control-plane WebSocket (`ConcordWebSocket.swift`). |
 
 ## Theme, fonts, and navigation shell
 

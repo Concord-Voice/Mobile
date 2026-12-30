@@ -222,6 +222,7 @@ export class MobileWebSocketClient {
 
   connect(accessToken?: string): void {
     this.wantedConnection = true;
+    this.explicitDisconnect = false;
     if (this.terminalHalted) {
       return;
     }
@@ -229,7 +230,6 @@ export class MobileWebSocketClient {
     if (!nextToken) {
       return;
     }
-    this.explicitDisconnect = false;
     this.token = nextToken;
 
     if (this.overloadTimer) {

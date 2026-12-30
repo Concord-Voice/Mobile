@@ -54,6 +54,9 @@ public final class ConcordWebSocketManager: NSObject, URLSessionWebSocketDelegat
     config.httpShouldSetCookies = false
     config.tlsMinimumSupportedProtocolVersion = .TLSv12
     config.waitsForConnectivity = false
+    // URLSession treats this as an inactivity limit. The server pings every 54 s, so
+    // the 60 s default leaves an idle DM socket almost no margin.
+    config.timeoutIntervalForRequest = 120
     self.session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
   }
 
@@ -70,7 +73,9 @@ public final class ConcordWebSocketManager: NSObject, URLSessionWebSocketDelegat
       let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
       let scheme = components.scheme?.lowercased(),
       let host = components.host?.lowercased(),
-      !host.isEmpty
+      !host.isEmpty,
+      components.user == nil,
+      components.password == nil
     else {
       return nil
     }
@@ -175,6 +180,11 @@ public final class ConcordWebSocketManager: NSObject, URLSessionWebSocketDelegat
     guard let removed else {
       return
     }
+    // Before the upgrade there is no socket to send a close frame on: drop the handshake.
+    guard removed.opened else {
+      removed.task.cancel()
+      return
+    }
     let reasonData = Self.truncateUTF8(reason, maxBytes: Self.maxCloseFrameReasonBytes)
     removed.task.cancel(
       with: Self.closeCode(for: code),
@@ -219,10 +229,14 @@ public final class ConcordWebSocketManager: NSObject, URLSessionWebSocketDelegat
         self.receiveNext(id: id, task: task)
       case .success:
         self.receiveNext(id: id, task: task)
-      case .failure:
+      case .failure(let error):
         // Stop recursing and let didCloseWith / didCompleteWithError emit the
         // authoritative close code and reason (e.g. 1013 retry_after_ms=...).
-        break
+        // An oversized message is the one failure that may leave the task open.
+        let failure = error as NSError
+        if failure.domain == NSPOSIXErrorDomain, failure.code == Int(EMSGSIZE) {
+          task.cancel(with: .messageTooBig, reason: nil)
+        }
       }
     }
   }
@@ -250,6 +264,8 @@ public final class ConcordWebSocketManager: NSObject, URLSessionWebSocketDelegat
       !entry.closed
     else {
       lock.unlock()
+      // Closed or replaced during the handshake: nothing owns this socket any more.
+      webSocketTask.cancel()
       return
     }
     entry.opened = true
