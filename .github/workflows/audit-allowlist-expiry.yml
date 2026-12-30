@@ -34,3 +34,8 @@ jobs:
         run: |
           node scripts/security/npm-audit-gate.mjs --expiry-scan \
             --allowlist .audit-allowlist.json
+
+      # Scanners cannot match advisories against the patched copies in vendor/.
+      - name: Check re-check dates of patched vendor packages
+        if: ${{ !cancelled() }}
+        run: node --test scripts/vendor-review.test.cjs

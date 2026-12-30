@@ -8,6 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 GUARD = ROOT / 'scripts/security/reject-package-manager-config.sh'
 ALLOWED = ['package.json', 'vendor/deepmerge/package.json', 'vendor/glob-compat/package.json',
+           'vendor/picomatch-2/package.json', 'vendor/picomatch-4/package.json',
            '.github/tools/eslint-formatter/package.json', '.github/tools/license-checker/package.json']
 
 
