@@ -354,8 +354,6 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | path-key | 3.1.1 | MIT | https://github.com/sindresorhus/path-key |
 | path-parse | 1.0.7 | MIT | https://github.com/jbgutierrez/path-parse |
 | picocolors | 1.1.1 | ISC | https://github.com/alexeyraspopov/picocolors |
-| picomatch | 2.3.2 | MIT | https://github.com/micromatch/picomatch |
-| picomatch | 4.0.7 | MIT | https://github.com/micromatch/picomatch |
 | pretty-format | 29.7.0 | MIT | https://github.com/jestjs/jest |
 | promise | 8.3.0 | MIT | https://github.com/then/promise |
 | prompts | 2.4.2 | MIT | https://github.com/terkelg/prompts |
@@ -672,6 +670,13 @@ returned-object prototype poisoning. Copyright (c) 2012 James Halliday, Josh Duf
 and other contributors. The complete license is retained in
 `vendor/deepmerge/LICENSE`; source hashes, the exact patch and removal criteria
 are documented in `vendor/deepmerge/README.md`.
+
+`vendor/picomatch-2/` and `vendor/picomatch-4/` contain the MIT-licensed picomatch
+2.3.2 and 4.0.7, with the upstream fix for CVE-2026-138148 and a local linear-time
+rewrite of `removeBackslashes`. Copyright (c) 2017-present, Jon Schlinkert. Each
+directory retains the complete license.
+`vendor/picomatch-2/README.md` documents the sources, the patch and the removal
+criteria for both.
 
 This repository uses `ste-writing` to edit technical documentation. The skill adapts the [cure for AI slop writing kit](https://github.com/woosal1337/blog/tree/b912d5fa59f368253683af2ebfac64ad6d08312d/videos/ep01-the-cure-for-ai-slop). Copyright (c) 2026 Ege Çelebi, MIT License.
 

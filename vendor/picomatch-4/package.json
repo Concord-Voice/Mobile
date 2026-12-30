@@ -1,0 +1,20 @@
+{
+  "name": "@concordvoice/picomatch-4",
+  "version": "4.0.7+concord.1",
+  "private": true,
+  "description": "picomatch 4.0.7 with the unreleased upstream fix for CVE-2026-138148",
+  "main": "index.js",
+  "license": "MIT",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Concord-Voice/Mobile.git",
+    "directory": "vendor/picomatch-4"
+  },
+  "engines": {
+    "node": ">=12"
+  },
+  "concord": {
+    "reviewBy": "2027-01-29"
+  }
+}
