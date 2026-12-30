@@ -1148,9 +1148,12 @@ export class ConcordApi {
     if (!response.ok) {
       const errBody = parsed as {
         code?: unknown;
+        error_code?: unknown;
         server_time?: unknown;
       } | null;
-      const code = typeof errBody?.code === 'string' ? errBody.code : undefined;
+      // Some auth refusals, service invites among them, use `error_code`.
+      const rawCode = errBody?.code ?? errBody?.error_code;
+      const code = typeof rawCode === 'string' ? rawCode : undefined;
       const serverTime =
         typeof errBody?.server_time === 'number' &&
         Number.isSafeInteger(errBody.server_time)
@@ -1711,6 +1714,7 @@ export class ConcordApi {
       publicKey: string;
       wrappedPrivateKey: string;
       keyDerivationSalt: string;
+      serviceInviteCode?: string;
     },
   ): Promise<string> {
     if (!confirmed(input))
@@ -1726,6 +1730,8 @@ export class ConcordApi {
       wrapped_private_key: input.wrappedPrivateKey,
       key_derivation_salt: input.keyDerivationSalt,
       key_derivation_alg: 'argon2id',
+      // JSON.stringify drops this when no code was entered.
+      service_invite_code: input.serviceInviteCode,
     });
     return text(result.pending_id);
   }
@@ -1745,6 +1751,13 @@ export class ConcordApi {
     await this.call('POST', '/auth/register/resend', {
       pending_id: pendingId,
     });
+  }
+
+  async abandonRegistration(pendingId: string): Promise<void> {
+    await this.call(
+      'DELETE',
+      `/auth/register/${encodeURIComponent(pendingId)}`,
+    );
   }
 
   async recoveryBegin(

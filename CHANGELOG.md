@@ -67,6 +67,7 @@ encrypted direct messages.
 - **Servers:** An open server channel loads again after you unlock the app, so messages that arrived while it was locked are readable.
 - **Messages:** Photos and animated images sent from the app are now labeled as such, so they show inline for everyone instead of as a plain file card.
 - **Sign-in:** Replaced the placeholder CSS emblem with the real Concord Voice wordmark and crescent-sparkle PNGs rasterized from `assets/brand/*.svg`, and mirrored Desktop's **Choose how you connect** start screen (`Sign In to Existing Account`, `Create New Account`, `Connect to Self-Hosted Server`) so CVNet flows omit the server field and self-hosted IP/domain entry lives on its own screen.
+- **Registration:** The app now asks for a one-time invite code when a self-hosted server requires one to create an account, and going back from email verification frees the code. A missing or refused code has its own message instead of "This server does not accept this app yet".
 - **Registration** now checks the server’s password requirements and sends your age, Terms of Service and Privacy Policy choices separately.
 - **Messages:** A rejected direct message now reports when the server has reached its message storage limit and keeps your draft.
 - **Sign-in:** An encryption problem on the device no longer shows up as "Could not reach the server", and the unlock button names your phone's biometric feature.
@@ -75,9 +76,11 @@ encrypted direct messages.
 - **Layout:** On Android, the tabs and the message box no longer sit under the navigation bar. Screens now pad for the phone's real status and navigation bars.
 - **Messages:** GIF messages and messages with attachments no longer show as empty bubbles. GIFs play through Concord's GIF proxy once their message is on screen. As on desktop, they wait for a tap when "Load GIFs automatically" is off in your privacy settings. Each attachment is named with its size, such as "Photo, 2.0 KB".
 - **Messages:** On iPhone, saving a photo or video to Photos from the share sheet no longer closes the app.
+- **Messages:** When the server refuses a message delete, the app now names the step it asks for: set up an authenticator app or security key, or confirm your password.
 
 ### Security
 
+- **Dependencies:** Patched local copies of picomatch 2.3.2 and 4.0.7, used by Jest, Metro and React Native's build tools, now contain the upstream fix for CVE-2026-138148. No npm release has the fix yet.
 - **Dependencies:** SonarCloud now checks the app's npm and Ruby dependencies on `main` for known vulnerabilities. Android Gradle dependencies are only partly covered. CocoaPods has no scanner support, but the iOS pods come from React Native npm packages that are scanned, plus the app's own ConcordCrypto module.
 
 ## [0.1.0] - 2026-11-05
