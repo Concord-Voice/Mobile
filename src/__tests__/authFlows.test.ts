@@ -107,6 +107,7 @@ function makeFakeApi(overrides: Partial<ConcordApi> = {}) {
     register: jest.fn(async () => 'pend-1'),
     confirm: jest.fn(async () => {}),
     resendRegistrationCode: jest.fn(async () => {}),
+    abandonRegistration: jest.fn(async () => {}),
     recoveryBegin: jest.fn(async () => ({ format: 'token' as const })),
     recoveryVerify: jest.fn(async () => ({
       kind: 'verified' as const,
@@ -445,8 +446,11 @@ describe('session store registration and recovery flows', () => {
     const urls: string[] = [];
     const fetchMock = jest.fn(async (url: string, init?: RequestInit) => {
       urls.push(url);
+      if (init?.method === 'DELETE') return mockResponse(204, {});
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       bodies.push(body);
+      if (url.endsWith('/confirm'))
+        return mockResponse(403, { error_code: 'service_invite_invalid' });
       const invite = body.service_invite_code;
       if (invite === INVITE) return mockResponse(201, { pending_id: 'pend-9' });
       return mockResponse(403, {
@@ -475,7 +479,7 @@ describe('session store registration and recovery flows', () => {
 
   it('registers on an invite-required server with the code in the body only', async () => {
     const { store, bodies, urls, register } = inviteServer();
-    await register(` ${INVITE}\n`);
+    await register(` ${INVITE.slice(0, 20)}\n${INVITE.slice(20)}\n`);
 
     expect(store.getState().error).toBeNull();
     expect(store.getState().stage).toMatchObject({
@@ -500,6 +504,35 @@ describe('session store registration and recovery flows', () => {
     expect(store.getState().error).toBe(message);
     expect(store.getState().stage).toEqual({ kind: 'signed_out' });
     expect('service_invite_code' in bodies[0]).toBe(invite !== undefined);
+  });
+
+  it('frees the invite when the user goes back from email verification', async () => {
+    const { store, urls, register } = inviteServer();
+    await register(INVITE);
+    await store.getState().cancelRegistration();
+
+    expect(urls.at(-1)).toMatch(/\/auth\/register\/pend-9$/);
+    expect(store.getState().stage).toEqual({ kind: 'signed_out' });
+  });
+
+  it('starts over when the invite is refused at the email code step', async () => {
+    const { store, register } = inviteServer();
+    await register(INVITE);
+    await store.getState().verifyRegistration('123456');
+
+    expect(store.getState().stage).toEqual({ kind: 'signed_out' });
+    expect(store.getState().error).toMatch(/^That invite code is not valid/);
+  });
+
+  it('prefers `code` over `error_code` in a refusal', async () => {
+    const api = new ConcordApi('https://chat.example.test', 'm', (async () =>
+      mockResponse(403, {
+        code: 'registration_disabled',
+        error_code: 'service_invite_invalid',
+      })) as unknown as typeof fetch);
+    await expect(api.resendRegistrationCode('p')).rejects.toMatchObject({
+      code: 'registration_disabled',
+    });
   });
 
   it('refuses missing legal consent before generating native key material', async () => {

@@ -755,7 +755,9 @@ export function createSessionStore(
                 publicKey: created.publicKeySpkiBase64,
                 wrappedPrivateKey: created.wrappedPrivateKeyBase64,
                 keyDerivationSalt: created.keyDerivationSalt,
-                serviceInviteCode: serviceInviteCode?.trim() || undefined,
+                // A pasted code can carry line breaks from the message it came in.
+                serviceInviteCode:
+                  serviceInviteCode?.replaceAll(/\s+/g, '') || undefined,
               });
             } catch (error) {
               await releasePendingRegistration();
@@ -787,7 +789,11 @@ export function createSessionStore(
           try {
             await api.confirm(stage.pendingId, code.trim());
           } catch (error) {
-            if (error instanceof ApiError && error.code === 'pending_expired') {
+            if (
+              error instanceof ApiError &&
+              (error.code === 'pending_expired' ||
+                error.code === 'service_invite_invalid')
+            ) {
               await releasePendingRegistration();
               set({ stage: { kind: 'signed_out' }, api: null });
             }
@@ -833,7 +839,11 @@ export function createSessionStore(
         }),
 
       cancelRegistration: async () => {
-        get().api?.wsReconnect.retire();
+        const { api, stage } = get();
+        // Best effort: frees the invite code the server holds for this attempt.
+        if (api && stage.kind === 'register_verify')
+          api.abandonRegistration(stage.pendingId).catch(ignoreCleanupError);
+        api?.wsReconnect.retire();
         await releasePendingRegistration();
         setPendingPassword(null);
         set({

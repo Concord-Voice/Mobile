@@ -501,57 +501,124 @@ describe('SignIn and AuthScreens flows', () => {
     ).toBe('');
   });
 
-  it('asks for an invite code when the self-hosted server requires one', async () => {
-    const beginRegister = jest.fn(async () => {});
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+  describe('invite code on self-hosted sign-up', () => {
+    const HOST_A = 'https://chat.example.test';
+    const required = {
       ok: true,
+      status: 200,
       json: async () => ({ auth: { serviceInviteRequired: true } }),
-    } as Response);
-    useSession.setState({ beginRegister });
-    const tree = await renderNode(
-      <SafeAreaProvider>
-        <SignIn />
-      </SafeAreaProvider>,
-    );
-    const fill = (label: string, value: string) =>
-      ReactTestRenderer.act(async () => {
-        tree.root
-          .findByProps({ accessibilityLabel: label })
-          .props.onChangeText(value);
-      });
-    const consent = {
-      ageConfirmed: true,
-      termsAccepted: true,
-      privacyAccepted: true,
     };
 
-    await pressByA11yLabel(tree, 'Connect to Self-Hosted Server');
-    await pressButtonByText(tree, 'Continue');
-    await fill('Server address', 'chat.example.test');
-    await pressButtonByText(tree, 'Connect to Server');
-    await pressButtonByText(tree, "Don't have an account? Create one");
-    await fill('Email', 'alice@example.test');
-    await fill('Username', 'alice');
-    await fill('Password', 'Ab1!abcdefgh');
-    await pressByA11yLabel(tree, 'I am at least 16 years old');
-    await pressByA11yLabel(tree, 'Accept Terms of Service');
-    await pressByA11yLabel(tree, 'Accept Privacy Policy');
-
-    const submit = () => findButtonByText(tree, 'Create Account')?.props;
-    expect(submit()?.disabled).toBe(true);
-    await fill('Invite code', '   ');
-    expect(submit()?.disabled).toBe(true);
-    await fill('Invite code', 'cvsi1.m.id.secret');
-    expect(submit()?.disabled).toBe(false);
-    await pressButtonByText(tree, 'Create Account');
-    expect(beginRegister).toHaveBeenCalledWith(
-      'https://chat.example.test',
+    /** Opens the register form on server A with everything but the invite filled in. */
+    async function openForm(answer: (url: string) => Promise<unknown>) {
+      const beginRegister = jest.fn(async () => {});
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation((async (url: string) => answer(url)) as never);
+      useSession.setState({ beginRegister, error: null });
+      const tree = await renderNode(
+        <SafeAreaProvider>
+          <SignIn />
+        </SafeAreaProvider>,
+      );
+      const fill = (label: string, value: string) =>
+        ReactTestRenderer.act(async () => {
+          tree.root
+            .findByProps({ accessibilityLabel: label })
+            .props.onChangeText(value);
+        });
+      const fillAccount = async () => {
+        await fill('Email', 'alice@example.test');
+        await fill('Username', 'alice');
+        await fill('Password', 'Ab1!abcdefgh');
+        await pressByA11yLabel(tree, 'I am at least 16 years old');
+        await pressByA11yLabel(tree, 'Accept Terms of Service');
+        await pressByA11yLabel(tree, 'Accept Privacy Policy');
+      };
+      await pressByA11yLabel(tree, 'Connect to Self-Hosted Server');
+      await pressButtonByText(tree, 'Continue');
+      await fill('Server address', 'chat.example.test');
+      await pressButtonByText(tree, 'Connect to Server');
+      await pressButtonByText(tree, "Don't have an account? Create one");
+      await fillAccount();
+      return {
+        tree,
+        fill,
+        fillAccount,
+        beginRegister,
+        submit: () => findButtonByText(tree, 'Create Account')?.props,
+        hasField: () =>
+          tree.root.findAll(n => n.props.accessibilityLabel === 'Invite code')
+            .length > 0,
+      };
+    }
+    const sent = (server: string, invite?: string) => [
+      server,
       'alice@example.test',
       'alice',
       'Ab1!abcdefgh',
-      consent,
-      'cvsi1.m.id.secret',
-    );
+      { ageConfirmed: true, termsAccepted: true, privacyAccepted: true },
+      invite,
+    ];
+
+    it('requires the code when the server says so', async () => {
+      const urls: string[] = [];
+      const form = await openForm(async url => {
+        urls.push(url);
+        return required;
+      });
+      expect(urls).toEqual([`${HOST_A}/api/v1/server/capabilities`]);
+      expect(form.submit()?.disabled).toBe(true);
+      await form.fill('Invite code', '   ');
+      expect(form.submit()?.disabled).toBe(true);
+      await form.fill('Invite code', 'cvsi1.m.id.secret');
+      expect(form.submit()?.disabled).toBe(false);
+      await pressButtonByText(form.tree, 'Create Account');
+      expect(form.beginRegister).toHaveBeenCalledWith(
+        ...sent(HOST_A, 'cvsi1.m.id.secret'),
+      );
+    });
+
+    it.each([
+      ['the request fails', () => Promise.reject(new Error('timeout'))],
+      ['the server is busy', async () => ({ ok: false, status: 503 })],
+    ])('offers an optional code when %s', async (_name, answer) => {
+      const form = await openForm(answer);
+      expect(form.submit()?.disabled).toBe(false);
+      await form.fill('Invite code', 'cvsi1.m.id.secret');
+      await pressButtonByText(form.tree, 'Create Account');
+      expect(form.beginRegister).toHaveBeenCalledWith(
+        ...sent(HOST_A, 'cvsi1.m.id.secret'),
+      );
+    });
+
+    it('shows no field on an older server without the endpoint', async () => {
+      const form = await openForm(async () => ({ ok: false, status: 404 }));
+      expect(form.hasField()).toBe(false);
+      expect(form.submit()?.disabled).toBe(false);
+    });
+
+    it('drops the code and the error when the server changes', async () => {
+      const form = await openForm(async url =>
+        url.startsWith(HOST_A)
+          ? required
+          : { ok: true, status: 200, json: async () => ({ auth: {} }) },
+      );
+      await form.fill('Invite code', 'cvsi1.m.id.secret');
+      await ReactTestRenderer.act(async () => {
+        useSession.setState({ error: 'That invite code is not valid' });
+      });
+      await pressButtonByText(form.tree, 'Change');
+      await form.fill('Server address', 'other.example.test');
+      await pressButtonByText(form.tree, 'Connect to Server');
+      expect(form.hasField()).toBe(false);
+      expect(useSession.getState().error).toBeNull();
+      await form.fillAccount();
+      await pressButtonByText(form.tree, 'Create Account');
+      expect(form.beginRegister).toHaveBeenCalledWith(
+        ...sent('https://other.example.test', undefined),
+      );
+    });
   });
 
   it('handles RegisterVerify code entry, Verify, Resend, and Back', async () => {

@@ -1753,6 +1753,13 @@ export class ConcordApi {
     });
   }
 
+  async abandonRegistration(pendingId: string): Promise<void> {
+    await this.call(
+      'DELETE',
+      `/auth/register/${encodeURIComponent(pendingId)}`,
+    );
+  }
+
   async recoveryBegin(
     email: string,
     format: 'code' | 'token' = 'token',

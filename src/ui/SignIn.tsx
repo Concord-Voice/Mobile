@@ -119,6 +119,8 @@ export function AuthField(
     onBlur?: () => void;
     keyboard?: 'email-address' | 'url' | 'number-pad' | 'default';
     autoCapitalize?: 'none' | 'sentences';
+    hint?: string;
+    noAutofill?: boolean;
   }>,
 ) {
   const theme = useTheme();
@@ -129,6 +131,9 @@ export function AuthField(
       </Text>
       <TextInput
         accessibilityLabel={props.label}
+        accessibilityHint={props.hint}
+        autoComplete={props.noAutofill ? 'off' : undefined}
+        importantForAutofill={props.noAutofill ? 'no' : undefined}
         placeholder={props.placeholder}
         style={[
           styles.input,
@@ -593,15 +598,13 @@ function RegistrationChoice({
 }
 
 function useRegistrationPolicies(server: string) {
-  // Load on entry and on blur, never while the user is typing a hostname.
-  const [selected, setSelected] = useState(server);
   const [policies, setPolicies] = useState<typeof concordPolicies | null>(null);
-  const [inviteRequired, setInviteRequired] = useState(false);
+  // Null means the server could not say, so the form offers an optional field.
+  const [inviteRequired, setInviteRequired] = useState<boolean | null>(false);
   useEffect(() => {
-    if (!selected) return;
     let origin: string;
     try {
-      const address = selected.trim();
+      const address = server.trim();
       let end = address.length;
       while (end > 0 && address[end - 1] === '/') end--;
       origin = checkBaseUrl(address.slice(0, end));
@@ -616,7 +619,10 @@ function useRegistrationPolicies(server: string) {
         credentials: 'omit',
         signal: abort.signal,
       });
-      return response.ok ? ((await response.json()) as unknown) : null;
+      // Older installations can lack this public endpoint.
+      if (response.status === 404) return {};
+      if (!response.ok) throw new Error('Capabilities unavailable');
+      return (await response.json()) as unknown;
     }
     load()
       .then(capabilities => {
@@ -625,8 +631,9 @@ function useRegistrationPolicies(server: string) {
         setInviteRequired(serviceInviteRequired(capabilities));
       })
       .catch(() => {
-        // Older installations can lack this public endpoint.
-        if (active) setPolicies(concordPolicies);
+        if (!active) return;
+        setPolicies(concordPolicies);
+        setInviteRequired(null);
       })
       .finally(() => clearTimeout(timer));
     return () => {
@@ -634,17 +641,8 @@ function useRegistrationPolicies(server: string) {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [selected]);
-  return {
-    policies: selected === server ? policies : null,
-    inviteRequired: selected === server && inviteRequired,
-    select: () => setSelected(server),
-    reset: () => {
-      setSelected('');
-      setPolicies(null);
-      setInviteRequired(false);
-    },
-  };
+  }, [server]);
+  return { policies, inviteRequired };
 }
 
 function RegisterView({
@@ -674,6 +672,10 @@ function RegisterView({
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const consent = { ageConfirmed, termsAccepted, privacyAccepted };
   const { policies, inviteRequired } = useRegistrationPolicies(server);
+  const showInvite = inviteRequired ?? isSelfHosted;
+  const inviteHelp = inviteRequired
+    ? 'This server needs an invite code to create an account. Its operator can give you one.'
+    : 'Enter an invite code if this server needs one. Its operator can give you one.';
   const validPassword = isRegistrationPasswordValid(password);
   const canSubmit =
     policies !== null &&
@@ -691,7 +693,7 @@ function RegisterView({
       username,
       password,
       consent,
-      inviteRequired ? inviteCode : undefined,
+      showInvite ? inviteCode : undefined,
     ).catch(() => {});
   };
 
@@ -747,17 +749,18 @@ function RegisterView({
         Use 12–128 UTF-8 bytes and at least three types of characters. Choose
         from uppercase and lowercase English letters, digits and ASCII symbols.
       </Text>
-      {inviteRequired ? (
+      {showInvite ? (
         <>
           <AuthField
             label="Invite code"
             value={inviteCode}
             onChangeText={setInviteCode}
             placeholder="cvsi1.…"
+            hint={inviteHelp}
+            noAutofill
           />
           <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
-            This server needs an invite code to create an account. Its operator
-            can give you one.
+            {inviteHelp}
           </Text>
         </>
       ) : null}
@@ -927,7 +930,11 @@ export function SignIn() {
     setMode('self-hosted');
   };
 
+  // An error about one server must not show on another server's form.
+  const clearError = () => useSession.setState({ error: null });
+
   const returnToSelector = () => {
+    clearError();
     setCustomServer(null);
     setEmail('');
     setPassword('');
@@ -937,6 +944,7 @@ export function SignIn() {
   };
 
   const openServerChange = (from: 'login' | 'register' | 'forgot') => {
+    clearError();
     setServerReturnMode(from);
     setMode('self-hosted');
   };
