@@ -24,6 +24,7 @@ import { usePermissionStore } from '../stores/permissionStore';
 import { useSecurityStore } from '../stores/securityStore';
 import type { Channel } from '../types/chat';
 import type { ServerWithRole } from '../types/server';
+import { GifView } from '../ui/Chat';
 import { ChannelChatScreen } from '../ui/ChannelChatScreen';
 import { GifPickerSheet } from '../ui/components/GifPickerSheet';
 import {
@@ -269,7 +270,7 @@ describe('messages the user sends in a server channel', () => {
     const { ws } = fakeWs();
     const t = await openChannel(api, ws);
     await act(() => t.root.findByType(GifPickerSheet).props.onSelect('happy-cat'));
-    expect(count(t, 'happy-cat')).toBe(1);
+    expect(t.root.findAllByType(GifView).map(g => g.props.slug)).toEqual(['happy-cat']);
     expect(api.listChannelMessagesPage).toHaveBeenCalledTimes(1);
   });
 

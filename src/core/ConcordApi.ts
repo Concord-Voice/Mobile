@@ -223,6 +223,14 @@ export function clientVersion(bundleVersion: string): string {
   return parts.slice(0, 3).join('.');
 }
 
+/** True when version `a` ("major.minor.patch") is older than `b`. */
+function olderThan(a: string, b: string): boolean {
+  const left = a.split('.').map(Number);
+  const right = b.split('.').map(Number);
+  const at = left.findIndex((part, i) => part !== right[i]);
+  return at >= 0 && left[at] < right[at];
+}
+
 /** ADR-0050 hardware-backed ES256 session-binding key provider. */
 export type SessionBinder = {
   createKey(): Promise<{ keyId: KeyHandle; jwkThumbprint: string }>;
@@ -339,6 +347,8 @@ export type Gif = { uri: string; width?: number; height?: number };
 export type KlipyGifItem = Gif & {
   slug: string;
   title: string;
+  /** The rendition that `gif()` returns for this slug. */
+  full?: Gif;
 };
 
 type KlipyRendition = { url?: unknown; width?: number; height?: number };
@@ -494,6 +504,7 @@ function parseKlipyGif(raw: unknown, base: string): KlipyGifItem | null {
   return {
     slug,
     title: typeof item.title === 'string' ? item.title : '',
+    full: parseKlipySingleGif(raw, base) ?? undefined,
     uri: `${base}/klipy/media?url=${encodeURIComponent(gif.url)}`,
     width: Number.isFinite(gif.width) ? gif.width : undefined,
     height: Number.isFinite(gif.height) ? gif.height : undefined,
@@ -568,6 +579,7 @@ function parseChannelRow(raw: unknown, fallbackServerId: string): Channel | null
     type,
     position: typeof r.position === 'number' && Number.isFinite(r.position) ? r.position : 0,
     group_id: optionalString(r.group_id) ?? null,
+    linked_voice_channel_id: optionalString(r.linked_voice_channel_id) ?? null,
     description: optionalString(r.description),
     created_at: typeof r.created_at === 'string' ? r.created_at : '',
     updated_at: typeof r.updated_at === 'string' ? r.updated_at : '',
@@ -670,6 +682,22 @@ export function checkBaseUrl(base: string): string {
     throw new Error('Plain http is only allowed for the local dev stack');
   }
   return base;
+}
+
+type KlipyCategory = { name: string; query: string; uri: string };
+
+function parseKlipyCategory(item: unknown, base: string): KlipyCategory | null {
+  if (typeof item !== 'object' || item === null) return null;
+  const r = item as Record<string, unknown>;
+  const name = optionalString(r.category);
+  const query = optionalString(r.query);
+  const preview = optionalString(r.preview_url);
+  if (!name || !query || !preview?.startsWith('https://')) return null;
+  return {
+    name,
+    query,
+    uri: `${base}/klipy/media?url=${encodeURIComponent(preview)}`,
+  };
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -1386,6 +1414,9 @@ export class ConcordApi {
       await this.refresh();
   }
 
+  private static readonly PROTECTED_IDENTITY_MEDIA_PATH =
+    /^\/api\/v1\/media\/(?:avatars|banners|server-icons|server-banners|dm-icons)\/[0-9a-fA-F-]{36}$/;
+
   /**
    * An image source for a Concord media URL, with the session headers it needs. Only
    * this server's media proxy gets the credentials.
@@ -1395,6 +1426,32 @@ export class ConcordApi {
   ): Promise<{ uri: string; headers: Record<string, string> }> {
     if (!uri.startsWith(`${this.base}/klipy/media?`))
       throw new Error('Not a Concord media URL');
+    await this.fresh();
+    return { uri, headers: await this.headers() };
+  }
+
+  /** True when `uri` targets one of this server's authenticated identity media routes. */
+  isProtectedIdentityMediaUrl(uri: string): boolean {
+    if (!uri.startsWith(`${this.origin}/`)) {
+      return false;
+    }
+    const rest = uri.slice(this.origin.length);
+    if (rest.includes('?') || rest.includes('#')) {
+      return false;
+    }
+    return ConcordApi.PROTECTED_IDENTITY_MEDIA_PATH.test(rest);
+  }
+
+  /**
+   * Returns an `<Image source>` for identity media, attaching session headers
+   * ONLY for this server's protected `/api/v1/media/*` routes.
+   */
+  async identityMediaSource(
+    uri: string,
+  ): Promise<{ uri: string; headers?: Record<string, string> }> {
+    if (!this.isProtectedIdentityMediaUrl(uri)) {
+      return { uri };
+    }
     await this.fresh();
     return { uri, headers: await this.headers() };
   }
@@ -1719,6 +1776,7 @@ export class ConcordApi {
   ): Promise<string> {
     if (!confirmed(input))
       throw new Error('Registration requires age and policy confirmation.');
+    await this.requireSupportedVersion();
     const result = await this.call('POST', '/auth/register', {
       email: input.email,
       username: input.username,
@@ -1860,6 +1918,7 @@ export class ConcordApi {
     wrappedPrivateKey: string;
     keyDerivationSalt: string;
   }): Promise<void> {
+    await this.requireSupportedVersion();
     await this.call('POST', '/auth/recovery/reset-account', {
       recovery_token: input.recoveryToken,
       new_password: input.newPassword,
@@ -1878,6 +1937,7 @@ export class ConcordApi {
     wrappedPrivateKey: string;
     keyDerivationSalt: string;
   }): Promise<void> {
+    await this.requireSupportedVersion();
     await this.call('POST', '/auth/recovery/reset-password', {
       recovery_token: input.recoveryToken,
       new_password: input.newPassword,
@@ -1940,7 +2000,29 @@ export class ConcordApi {
     };
   }
 
+  /**
+   * Asks the server for this platform's minimum version before a password is
+   * sent, and refuses when the app is older. The server's own check covers only
+   * signed-in routes. Refuses too when the server gives no usable answer. An
+   * answer without this platform's minimum comes from an older server.
+   */
+  private async requireSupportedVersion(): Promise<void> {
+    const config = await this.request('GET', '/client/config');
+    if (typeof config.minVersion !== 'string')
+      throw new Error('Invalid client config response');
+    const minimum =
+      this.clientNow?.platform === 'ios'
+        ? config.minVersionIos
+        : config.minVersionAndroid;
+    if (minimum === undefined || minimum === '') return;
+    if (typeof minimum !== 'string' || !/^\d+\.\d+\.\d+$/.test(minimum))
+      throw new Error('Invalid client config response');
+    if (this.clientNow && olderThan(this.clientNow.version, minimum))
+      throw new ApiError(403, 'CLIENT_VERSION_TOO_OLD');
+  }
+
   async login(email: string, password: string): Promise<LoginResult> {
+    await this.requireSupportedVersion();
     const bindingKeyId = await this.ensureBindingKey();
     const extra = await this.buildAuthDPoPHeader('/auth/login', bindingKeyId);
     let result: Record<string, unknown>;
@@ -2390,6 +2472,90 @@ export class ConcordApi {
     return extractKlipyList(result)
       .map(item => parseKlipyGif(item, this.base))
       .filter((g): g is KlipyGifItem => g !== null);
+  }
+
+  async gifCategories(): Promise<KlipyCategory[]> {
+    let result: Record<string, unknown>;
+    try {
+      await this.fresh();
+      result = await this.call('GET', '/klipy/gifs/categories', undefined, false);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return [];
+      throw error;
+    }
+    const data = result.data as { categories?: unknown } | undefined;
+    const raw = Array.isArray(data?.categories) ? data.categories : [];
+    return raw
+      .map(item => parseKlipyCategory(item, this.base))
+      .filter((c): c is KlipyCategory => c !== null);
+  }
+
+  /**
+   * The lasting ID that KLIPY personalizes with. Null unless the user's privacy settings share
+   * it, as on Desktop. Without it there is no Recent tab and shares are unattributed.
+   */
+  async klipyCustomerId(): Promise<string | null> {
+    try {
+      const { privacy } = await this.call('GET', '/users/me/privacy');
+      if (record(privacy).share_personalization_with_gif_provider !== true) {
+        return null;
+      }
+      await this.fresh();
+      const result = await this.call(
+        'POST',
+        '/klipy/customer-id',
+        undefined,
+        false,
+      );
+      const id =
+        typeof result.customer_id === 'string' ? result.customer_id : '';
+      return GIF_SLUG.test(id) ? id : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async recentGifs(customerId: string, perPage = 20): Promise<KlipyGifItem[]> {
+    if (!GIF_SLUG.test(customerId)) return [];
+    const limit = clampPerPage(perPage);
+    let result: Record<string, unknown>;
+    try {
+      await this.fresh();
+      result = await this.call(
+        'GET',
+        `/klipy/gifs/recent/${encodeURIComponent(customerId)}?page=1&per_page=${limit}&format_filter=gif`,
+        undefined,
+        false,
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return [];
+      throw error;
+    }
+    return extractKlipyList(result)
+      .map(item => parseKlipyGif(item, this.base))
+      .filter((g): g is KlipyGifItem => g !== null);
+  }
+
+  /** Fire-and-forget KLIPY share trigger; never throws. */
+  async notifyGifShared(
+    slug: string,
+    opts?: { q?: string; customerId?: string | null },
+  ): Promise<void> {
+    if (!GIF_SLUG.test(slug)) return;
+    try {
+      await this.fresh();
+      const parts: string[] = [];
+      if (opts?.customerId && GIF_SLUG.test(opts.customerId)) {
+        parts.push(`customer_id=${encodeURIComponent(opts.customerId)}`);
+      }
+      if (opts?.q?.trim()) {
+        parts.push(`q=${encodeURIComponent(opts.q.trim())}`);
+      }
+      const qs = parts.length > 0 ? `?${parts.join('&')}` : '';
+      await this.call('POST', `/klipy/gifs/share/${slug}${qs}`, undefined, false);
+    } catch {
+      // Best-effort share analytics trigger.
+    }
   }
 
   async markDmRead(conversationId: string): Promise<void> {

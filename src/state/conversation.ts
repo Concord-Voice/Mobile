@@ -97,12 +97,24 @@ function unwrap(plaintext: string): { text: string; gifSlug?: string } {
 }
 
 /** desktop parseKeyVersionHeader: absent is null (current key); anything malformed fails. */
-export function keyVersion(raw: string | null): number | null {
-  if (raw === null) return null;
-  const n = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+export function parseKeyVersion(
+  raw: string | number | null | undefined,
+): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw) || raw < 1) {
+      throw new Error('Unreadable attachment key epoch');
+    }
+    return raw;
+  }
+  const n = /^[1-9]\d*$/.test(raw) ? Number(raw) : Number.NaN;
   if (!Number.isSafeInteger(n) || n < 1)
     throw new Error('Unreadable attachment key epoch');
   return n;
+}
+
+function keyVersion(raw: string | null): number | null {
+  return parseKeyVersion(raw);
 }
 
 const EXTENSIONS = new Map([

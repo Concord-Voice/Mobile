@@ -11,7 +11,7 @@ import {
 } from '../core/ConcordApi';
 import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import { e2eeService } from '../e2ee/e2eeService';
-import { extension, keyVersion as parseKeyVersion } from '../state/conversation';
+import { extension, parseKeyVersion } from '../state/conversation';
 import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
 import { useChatStore } from '../stores/chatStore';

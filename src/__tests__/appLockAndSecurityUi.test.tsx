@@ -488,7 +488,7 @@ describe('PrivacySafetyScreen & YouTab navigation', () => {
     await act(async () => {
       backBtn.props.onPress();
     });
-    expect(hasText(tree, 'THEME')).toBe(true);
+    expect(hasText(tree, 'Appearance')).toBe(true);
     await act(async () => {
       tree.unmount();
     });

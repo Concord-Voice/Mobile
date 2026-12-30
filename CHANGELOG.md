@@ -35,6 +35,9 @@ encrypted direct messages.
 
 ### Added
 
+- **Messages:** Added link previews. By default the app asks before it loads each one. Under Privacy & Safety you can also allow trusted sites or every site. Your phone fetches the page itself, so Concord's servers never see the link, and addresses on private networks are refused.
+- **Messages:** The GIF picker now has Trending, Recent and Categories tabs, and shows KLIPY's logo. Recent appears only when your privacy settings share personalization with the GIF provider.
+- **Appearance:** The app now uses Desktop's icons. Server icons, profile photos and banners load, and a logo with a transparent background sits on a light or dark backdrop that keeps it visible.
 - **Messages:** Added encrypted attachment uploads in DMs and server text channels (native `PHPickerViewController`/`UIDocumentPickerViewController` on iOS and `ACTION_OPEN_DOCUMENT` on Android inside `ConcordCryptoModule`, streaming chunked v3 encryption via `attachmentUploadService.ts`, progress bar with cancel), sensitive native clipboard copy (`EXTRA_IS_SENSITIVE` on Android 13+, `localOnly` + 60s expiry on iOS) in `MessageActionSheet`, and native tap-to-open/share fallback for `.webm` videos on iOS.
 - **Servers:** Added end-to-end encrypted server text channel chat (`ChannelChatScreen.tsx`, `channelService.ts`) with live WebSocket updates, cursor pagination, `SEND_MESSAGES` RBAC read-only gating, invite-code/URL joining (`ServersTab.tsx`), on-demand channel/member/permission hydration with highest role badges and presence sorting (`ServerDrawer.tsx`), and strictly in-memory global search (`GlobalSearchModal.tsx`, `localSearch.ts`).
 - **Messages:** Added message replies (with quote previews and reply bar), long-press message action sheet (Reply, React, Pin/Unpin, Edit, Delete with step-up refusal mapping, and Block user), pinned messages modal, DM typing indicators, a curated Unicode emoji picker, and proxied KLIPY GIF trending/search picker (`gifEnvelope.ts`).
@@ -63,7 +66,7 @@ encrypted direct messages.
 
 ### Fixed
 
-- **Servers:** Text, GIFs and attachments you send in a server channel now appear right away instead of only after you reopen the channel. A GIF in a server channel still shows as a text label. Attachments in server channels now show inline, as they do in DMs.
+- **Servers:** Text, GIFs and attachments you send in a server channel now appear right away instead of only after you reopen the channel. Attachments in server channels now show inline, as they do in DMs.
 - **Servers:** An open server channel loads again after you unlock the app, so messages that arrived while it was locked are readable.
 - **Messages:** Photos and animated images sent from the app are now labeled as such, so they show inline for everyone instead of as a plain file card.
 - **Messages:** On iPhone, live connections now work with servers that accept only TLS 1.3, including Concord's own. The app no longer stays on "Reconnecting…", direct messages open, and tapping Retry on the banner now starts a new connection.
@@ -82,6 +85,8 @@ encrypted direct messages.
 
 ### Security
 
+- **Auth:** When a server needs a newer app, sign-in, sign-up and account recovery now ask you to update before they send your password.
+- **Dependencies:** Moved the build tools to a patched minimatch (GHSA-p9q2-3w37-w9wr). The package is not part of the app.
 - **Dependencies:** Patched local copies of picomatch 2.3.2 and 4.0.7, used by Jest, Metro and React Native's build tools, now contain the upstream fix for CVE-2026-138148. No npm release has the fix yet.
 - **Dependencies:** SonarCloud now checks the app's npm and Ruby dependencies on `main` for known vulnerabilities. Android Gradle dependencies are only partly covered. CocoaPods has no scanner support, but the iOS pods come from React Native npm packages that are scanned, plus the app's own ConcordCrypto module.
 

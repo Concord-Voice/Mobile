@@ -35,7 +35,7 @@ The client bundles `Droidiga.otf` (display) and `SourceSans.otf` (body) in `andr
 
 Registration checks the unchanged password against the server’s 12–128 UTF-8 byte limit and requires three of four ASCII character categories. The form collects the age confirmation and both policy choices separately. When the server's public capabilities set `auth.serviceInviteRequired`, the form also requires a one-time invite code. The app sends it only in the registration request body as `service_invite_code` and never stores it. If the app cannot read a self-hosted server's capabilities, the field is optional and the server decides. Changing the server clears the choices and the invite code. Going back from email verification asks the server to drop the pending registration, which frees the code. The client uses the service’s published HTTPS policy links when available and identifies Concord Voice documents when it falls back to them. Existing accounts can still sign in with their original passwords.
 
-The user enters a server address, email address, and password. The client accepts HTTPS and permits HTTP only for local development hosts. It sends its machine identifier with requests. When available, it includes the app version and platform for the server's minimum-version check.
+The user enters a server address, email address, and password. The client accepts HTTPS and permits HTTP only for local development hosts. It sends its machine identifier with requests. When available, it includes the app version and platform for the server's minimum-version check. Before it sends a password at sign-in, registration or account recovery, it reads the server's minimum version for its platform from `GET /client/config`. It stops when it is older, or when the server gives no usable answer. It continues when the server does not report a minimum.
 
 The server can request an authenticator code, backup code, or emailed code. The app offers the methods the account supports. An account that requires a passkey cannot complete this screen.
 
@@ -75,6 +75,14 @@ The control-plane client prepares the download URL and authorization headers. Th
 The screen receives a local file URI. It can also request a bounded text preview. It never needs the full encrypted download in JavaScript. The cache reuses files within the same conversation and session. Cleanup runs at launch, logout, and session expiry. Saving or sharing a file gives the destination its own copy.
 
 Photos and videos can appear inline in DMs and server text channels. Animated content respects the account's GIF preference and the phone's reduced-motion setting. On iOS, `.webm` videos skip `AVPlayer` preload and show a tap-to-open/share fallback (`Share.share` wrapped in `holdFile`); unplayable videos on either platform offer the same tap-to-open/share fallback. iOS offers Quick Look for supported documents. Android offers system share and save actions. See the [chat screen](../src/ui/Chat.tsx) and the [shared file test vectors](../native/ConcordCrypto/Tests/attachment-vectors.json).
+
+## Preview a link
+
+By default (`deny_all`) a preview loads only when the user taps for it. Another policy in Privacy & Safety can load previews on their own, for trusted sites or for all. JavaScript checks the policy against the link's host, then asks native code for one HTTPS request at a time. Native code resolves the host, refuses loopback, private, link-local and other special-use addresses, and returns redirects instead of following them, so [`linkPreviewService.ts`](../src/services/linkPreviewService.ts) checks every hop again. Requests carry no cookies or Concord credentials. HTML stops at 256 KiB. A thumbnail is kept only if native code can decode it and it has at most 4096×4096 pixels. Previews stay in memory and are cleared at app lock and sign-out. The policy lasts until sign-out or until the app closes.
+
+React Native's own `URL` class misreads `@` and `:` in a path, which would let a link pose as a trusted host. `index.js` therefore installs `react-native-url-polyfill` first, and `jest.setup.js` installs the same class for tests.
+
+The same native module downscales an image to 32×32 pixels so that `useImageBackdrop.ts` can choose a contrasting backdrop for a transparent icon, with the same rule as Desktop.
 
 ## Platform and delivery limits
 

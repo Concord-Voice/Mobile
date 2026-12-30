@@ -4,6 +4,18 @@ import { createSessionStore, describeError } from '../state/session';
 import { resetAllStores } from '../stores/resetAll';
 import type { ServerWithRole } from '../types/server';
 
+// clientVersionCheck.test.ts covers the check that comes before a password.
+beforeEach(() => {
+  jest
+    .spyOn(
+      ConcordApi.prototype as unknown as {
+        requireSupportedVersion(): Promise<void>;
+      },
+      'requireSupportedVersion',
+    )
+    .mockResolvedValue();
+});
+
 const REG_HANDLE =
   '00000000-0000-4000-8000-0000000000AA' as cryptoMock.KeyHandle;
 const LOGIN_HANDLE =
@@ -324,7 +336,7 @@ describe('ConcordApi auth, recovery, profile, and server endpoints', () => {
             username: 'bob',
             avatar_url: 'java' + 'script:alert(1)',
             banner_url: 'https://cdn.example.test/banner-only.png',
-            header_image_url: 'https://user:pass@cdn.example.test/bad.png', // pragma: allowlist secret
+            header_image_url: 'https://user:pass@cdn.example.test/bad.png', // pragma: allowlist secret trufflehog:ignore
           },
         }),
       );

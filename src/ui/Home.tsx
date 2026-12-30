@@ -28,6 +28,7 @@ import { Chat } from './Chat';
 import { Avatar } from './components/Avatar';
 import { ConnectionBanner } from './components/ConnectionBanner';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
+import { Icon, type IconName } from './components/Icon';
 import { GroupInfoSheet } from './GroupInfoSheet';
 import { MessagesTab, resolveConversationTitle } from './MessagesTab';
 import {
@@ -51,15 +52,30 @@ function toDmSummary(conv: DMConversation, selfId: string | null): DmSummary {
   };
 }
 
+function tabIconName(tab: Tab): IconName {
+  switch (tab) {
+    case 'Messages':
+      return 'message-square';
+    case 'Servers':
+      return 'folder';
+    case 'Alerts':
+      return 'bell';
+    default:
+      return 'users';
+  }
+}
+
 function HomeTabBar({
   tab,
   totalUnread,
   bottomInset,
+  serverBase,
   onSelect,
 }: Readonly<{
   tab: Tab;
   totalUnread: number;
   bottomInset: number;
+  serverBase?: string;
   onSelect: (t: Tab) => void;
 }>) {
   const theme = useTheme();
@@ -79,6 +95,7 @@ function HomeTabBar({
       {TABS.map(t => {
         const active = t === tab;
         const avatarBorder = active ? theme.accent : 'transparent';
+        const tint = active ? theme.accent : theme.textMuted;
         return (
           <Pressable
             key={t}
@@ -90,17 +107,16 @@ function HomeTabBar({
             {t === 'You' ? (
               <Avatar
                 name={profile?.displayName ?? profile?.username ?? 'You'}
+                imageUrl={profile?.avatarUrl}
+                serverBase={serverBase}
                 size={22}
                 colorScheme={profile?.colorScheme}
                 borderColor={avatarBorder}
               />
-            ) : null}
-            <Text
-              style={[
-                bodyFontStyle(12, active),
-                { color: active ? theme.accent : theme.textMuted },
-              ]}
-            >
+            ) : (
+              <Icon name={tabIconName(t)} size={20} color={tint} />
+            )}
+            <Text style={[bodyFontStyle(12, active), { color: tint }]}>
               {t}
             </Text>
             {t === 'Messages' && totalUnread > 0 ? (
@@ -149,6 +165,24 @@ export function Home() {
   const insets = useSafeAreaInsets();
 
   useEffect(() => {
+    if (!api || typeof api.getMe !== 'function') {
+      return;
+    }
+    let live = true;
+    api
+      .getMe()
+      .then(p => {
+        if (live) useProfileStore.getState().setProfile(p);
+      })
+      .catch(() => {
+        // Keep graceful fallback display when offline or mocked.
+      });
+    return () => {
+      live = false;
+    };
+  }, [api]);
+
+  useEffect(() => {
     if (!api || typeof api.wsTicket !== 'function' || !api.wsReconnect) {
       return;
     }
@@ -178,11 +212,13 @@ export function Home() {
     }
   }, [locked]);
 
+  const canSwipeDrawer =
+    Boolean(drawerServer) && (tab === 'Servers' || Boolean(openChannel));
   const edgeResponder = useMemo(
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponder: (_evt, g) =>
-          Boolean(drawerServer) &&
+          canSwipeDrawer &&
           g.x0 <= 24 &&
           Math.abs(g.dx) > Math.abs(g.dy) * 1.5 &&
           g.dx > 12,
@@ -190,7 +226,7 @@ export function Home() {
           if (g.dx > 40) setDrawerOpen(true);
         },
       }),
-    [drawerServer],
+    [canSwipeDrawer],
   );
 
   const openConversation = (conv: DMConversation) => {
@@ -367,13 +403,26 @@ export function Home() {
 
   if (openChannel) {
     return (
-      <ChannelChatScreen
-        server={openChannel.server}
-        channel={openChannel.channel}
-        api={api}
-        ws={wsClient}
-        onBack={() => setOpenChannel(null)}
-      />
+      <View style={styles.screen} {...edgeResponder.panHandlers}>
+        <ChannelChatScreen
+          server={openChannel.server}
+          channel={openChannel.channel}
+          api={api}
+          ws={wsClient}
+          onBack={() => setOpenChannel(null)}
+          onOpenDrawer={() => {
+            setDrawerServer(openChannel.server);
+            setDrawerOpen(true);
+          }}
+        />
+        <ServerDrawer
+          visible={drawerOpen}
+          server={openChannel.server}
+          ws={wsClient}
+          onClose={() => setDrawerOpen(false)}
+          onSelectChannel={handleSelectChannel}
+        />
+      </View>
     );
   }
 
@@ -396,16 +445,14 @@ export function Home() {
         onRetry={() => wsClient?.connect()}
       />
       <View style={styles.headerRow}>
-        {drawerServer ? (
+        {tab === 'Servers' && drawerServer ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Open server drawer"
             style={styles.hamburger}
             onPress={() => setDrawerOpen(true)}
           >
-            <Text style={[bodyFontStyle(20), { color: theme.textSecondary }]}>
-              ≡
-            </Text>
+            <Icon name="menu" size={22} color={theme.textSecondary} />
           </Pressable>
         ) : null}
         <Text
@@ -419,9 +466,7 @@ export function Home() {
           style={styles.searchBtn}
           onPress={() => setSearchOpen(true)}
         >
-          <Text style={[bodyFontStyle(18), { color: theme.textSecondary }]}>
-            🔍
-          </Text>
+          <Icon name="search" size={20} color={theme.textSecondary} />
         </Pressable>
       </View>
       {notice ? (
@@ -436,6 +481,7 @@ export function Home() {
         {tab === 'Servers' ? (
           <ServersTab
             onSelectServer={srv => {
+              wsClient?.subscribeServer(srv.id);
               setDrawerServer(srv);
               setDrawerOpen(true);
             }}
@@ -448,11 +494,13 @@ export function Home() {
         tab={tab}
         totalUnread={totalUnread}
         bottomInset={insets.bottom}
+        serverBase={api?.apiOrigin}
         onSelect={setTab}
       />
       <ServerDrawer
         visible={drawerOpen}
         server={drawerServer}
+        ws={wsClient}
         onClose={() => setDrawerOpen(false)}
         onSelectChannel={handleSelectChannel}
       />

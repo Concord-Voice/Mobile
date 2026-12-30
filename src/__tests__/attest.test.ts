@@ -51,6 +51,8 @@ function server(verify: (body: Record<string, unknown>) => [number, unknown]) {
           200,
           { access_token: 'a2', refresh_token: 'r2', session_id: 's1' },
         ];
+      } else if (key === 'GET /client/config') {
+        reply = [200, { minVersion: '' }];
       } else if (key === 'POST /auth/logout') {
         reply = [200, {}];
       } else if (key === 'POST /attestation/challenge') {

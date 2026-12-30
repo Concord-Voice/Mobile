@@ -17,7 +17,7 @@ Pod::Spec.new do |s|
   s.subspec 'Core' do |core|
     core.source_files = 'Sources/ConcordCrypto.swift', 'Sources/ConcordKeyStore.swift',
                         'Sources/ConcordKeychain.swift', 'Sources/ConcordAttest.swift',
-                        'Sources/ConcordWebSocket.swift',
+                        'Sources/ConcordWebSocket.swift', 'Sources/ConcordLinkPreview.swift',
                         'Vendor/argon2/include/argon2.h', 'Vendor/argon2/src/**/*.{c,h}'
     core.public_header_files = 'Vendor/argon2/include/argon2.h'
     core.private_header_files = 'Vendor/argon2/src/**/*.h'

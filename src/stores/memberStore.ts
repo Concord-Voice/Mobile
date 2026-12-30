@@ -19,6 +19,7 @@ export interface ServerMember {
 
 export interface MemberState {
   membersByServer: Map<string, ServerMember[]>;
+  presenceByUserId: Map<string, PresenceStatus>;
   setMembers(serverId: string, members: ServerMember[]): void;
   upsertMember(serverId: string, member: ServerMember): void;
   removeMember(serverId: string, userId: string): void;
@@ -34,6 +35,7 @@ export interface MemberState {
 function initialState() {
   return {
     membersByServer: new Map<string, ServerMember[]>(),
+    presenceByUserId: new Map<string, PresenceStatus>(),
   };
 }
 
@@ -41,8 +43,16 @@ export const useMemberStore = create<MemberState>((set, get) => ({
   ...initialState(),
 
   setMembers(serverId, members) {
+    const presence = get().presenceByUserId;
+    const merged = members.map(m => {
+      const live = presence.get(m.userId);
+      if (live !== undefined && m.status !== live) {
+        return { ...m, status: live };
+      }
+      return m;
+    });
     const next = new Map(get().membersByServer);
-    next.set(serverId, members);
+    next.set(serverId, merged);
     set({ membersByServer: next });
   },
 
@@ -68,6 +78,11 @@ export const useMemberStore = create<MemberState>((set, get) => ({
   },
 
   setMemberPresence(userId, status) {
+    const prevPresence = get().presenceByUserId;
+    const nextPresence =
+      prevPresence.get(userId) === status
+        ? prevPresence
+        : new Map(prevPresence).set(userId, status);
     let changed = false;
     const next = new Map<string, ServerMember[]>();
     for (const [serverId, members] of get().membersByServer) {
@@ -86,12 +101,21 @@ export const useMemberStore = create<MemberState>((set, get) => ({
         next.set(serverId, members);
       }
     }
-    if (changed) {
-      set({ membersByServer: next });
+    if (changed || nextPresence !== prevPresence) {
+      set({
+        membersByServer: changed ? next : get().membersByServer,
+        presenceByUserId: nextPresence,
+      });
     }
   },
 
   applyPresenceSnapshot(statuses, resetMissing = false) {
+    const nextPresence = resetMissing
+      ? new Map<string, PresenceStatus>(statuses)
+      : new Map<string, PresenceStatus>([
+          ...get().presenceByUserId,
+          ...statuses,
+        ]);
     let changed = false;
     const next = new Map<string, ServerMember[]>();
     for (const [serverId, members] of get().membersByServer) {
@@ -117,9 +141,10 @@ export const useMemberStore = create<MemberState>((set, get) => ({
         next.set(serverId, members);
       }
     }
-    if (changed) {
-      set({ membersByServer: next });
-    }
+    set({
+      membersByServer: changed ? next : get().membersByServer,
+      presenceByUserId: nextPresence,
+    });
   },
 
   clearServer(serverId) {

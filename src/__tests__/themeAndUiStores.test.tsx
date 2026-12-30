@@ -237,6 +237,9 @@ describe('sanitizeProfileImageUrl, useProfileStore, and resetAllStores', () => {
     expect(sanitizeProfileImageUrl('java' + 'script:alert(1)')).toBeUndefined();
     expect(
       sanitizeProfileImageUrl('data:image/png;base64,AAAA'),
+    ).toBe('data:image/png;base64,AAAA');
+    expect(
+      sanitizeProfileImageUrl('data:image/svg+xml;base64,AAAA'),
     ).toBeUndefined();
     expect(
       sanitizeProfileImageUrl('https://user:pass@cdn.example.test/a.png'),

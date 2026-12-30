@@ -25,9 +25,17 @@ import {
 import { hydrateFriends } from '../services/friendService';
 import { describeError, useSession } from '../state/session';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
-import { useFriendStore } from '../stores/friendStore';
+import { type Friend, useFriendStore } from '../stores/friendStore';
+import {
+  type CurrentUserProfile,
+  useProfileStore,
+} from '../stores/profileStore';
 import { useSecurityStore } from '../stores/securityStore';
 import type { PresenceStatus } from '../types/auth';
+import {
+  describeMessagePreview,
+  truncateSenderName,
+} from '../utils/messagePreview';
 import { Avatar } from './components/Avatar';
 import { EmptyState } from './components/EmptyState';
 import { SkeletonList } from './components/SkeletonList';
@@ -59,7 +67,73 @@ export function resolveConversationTitle(
   return peers.map(p => p.displayName ?? p.username).join(', ');
 }
 
-function previewText(conv: DMConversation): string {
+export function resolveConversationAvatar(
+  conv: DMConversation,
+  selfId: string | null,
+  selfProfile: CurrentUserProfile | null,
+  friends: readonly Friend[],
+): { imageUrl?: string; colorScheme?: string } {
+  if (conv.isGroup) {
+    return { imageUrl: conv.iconUrl };
+  }
+  if (conv.isPersonal) {
+    return {
+      imageUrl: selfProfile?.avatarUrl,
+      colorScheme: selfProfile?.colorScheme,
+    };
+  }
+  const peer = conv.participants.find(p => p.userId !== selfId);
+  if (!peer) {
+    return {
+      imageUrl: selfProfile?.avatarUrl,
+      colorScheme: selfProfile?.colorScheme,
+    };
+  }
+  const friend = friends.find(f => f.userId === peer.userId);
+  return {
+    imageUrl: peer.avatarUrl ?? friend?.avatarUrl,
+    colorScheme: peer.colorScheme ?? friend?.colorScheme,
+  };
+}
+
+function formatReadyPreview(
+  conv: DMConversation,
+  selfId: string | null,
+  plaintext: string,
+): string {
+  const lm = conv.lastMessage;
+  if (!lm) {
+    return '';
+  }
+  const described = describeMessagePreview({
+    content: plaintext,
+    gifSlug: lm.gifSlug,
+    attachmentType: lm.attachmentType,
+    attachmentMime: lm.attachmentMime,
+    callEventPayload: lm.callEventPayload,
+    currentUserId: selfId ?? undefined,
+  });
+  if (described.kind === 'call') {
+    return described.text ?? 'Voice call';
+  }
+  if (described.kind === 'text') {
+    const body = described.text ?? '';
+    return described.suffix ? `${body} · ${described.suffix}` : body;
+  }
+  if (described.kind === 'gif' || described.kind === 'attachment') {
+    const phrase = described.phrase ?? 'an attachment';
+    if (selfId && lm.userId === selfId) {
+      return `You sent ${phrase}`;
+    }
+    if (conv.isGroup && lm.username) {
+      return `${truncateSenderName(lm.username)} sent ${phrase}`;
+    }
+    return `Sent ${phrase}`;
+  }
+  return 'Encrypted message';
+}
+
+function previewText(conv: DMConversation, selfId: string | null): string {
   const lm = conv.lastMessage;
   if (conv.lastMessageDeferred) {
     return 'Open to view latest message';
@@ -67,23 +141,23 @@ function previewText(conv: DMConversation): string {
   if (!lm) {
     return conv.isPersonal ? 'Your private notes' : 'No messages yet';
   }
-  if (lm.plaintextPreview) {
-    return lm.plaintextPreview;
+  if (lm.callEventPayload) {
+    return formatReadyPreview(conv, selfId, '');
+  }
+  if (lm.plaintextPreview !== undefined) {
+    return formatReadyPreview(conv, selfId, lm.plaintextPreview);
   }
   const entry = dmPreviewCache.get(conv.id, lm);
   if (entry?.state === 'ready') {
-    return entry.plaintext;
+    return formatReadyPreview(conv, selfId, entry.plaintext);
   }
   if (entry?.state === 'pending') {
     return 'Decrypting…';
   }
-  if (lm.attachmentType) {
-    return `Attachment (${lm.attachmentType})`;
-  }
   if (lm.content.startsWith('m1:')) {
     return 'Encrypted message';
   }
-  return 'Message preview unavailable';
+  return 'Encrypted message';
 }
 
 function ConversationListPane({
@@ -91,6 +165,8 @@ function ConversationListPane({
   loading,
   hasFilter,
   selfId,
+  selfProfile,
+  friends,
   serverBase,
   previewTick,
   getPeerStatus,
@@ -101,6 +177,8 @@ function ConversationListPane({
   loading: boolean;
   hasFilter: boolean;
   selfId: string | null;
+  selfProfile: CurrentUserProfile | null;
+  friends: readonly Friend[];
   serverBase?: string;
   previewTick: number;
   getPeerStatus: (conv: DMConversation) => PresenceStatus | undefined;
@@ -127,6 +205,12 @@ function ConversationListPane({
       keyExtractor={c => c.id}
       renderItem={({ item }) => {
         const title = resolveConversationTitle(item, selfId);
+        const avatar = resolveConversationAvatar(
+          item,
+          selfId,
+          selfProfile,
+          friends,
+        );
         return (
           <View style={[styles.row, { borderBottomColor: theme.border }]}>
             <Pressable
@@ -136,7 +220,8 @@ function ConversationListPane({
             >
               <Avatar
                 name={title}
-                imageUrl={item.iconUrl}
+                imageUrl={avatar.imageUrl}
+                colorScheme={avatar.colorScheme}
                 serverBase={serverBase}
                 status={getPeerStatus(item)}
                 size={42}
@@ -155,7 +240,7 @@ function ConversationListPane({
                   style={[bodyFontStyle(12), { color: theme.textMuted }]}
                   numberOfLines={1}
                 >
-                  {previewText(item)}
+                  {previewText(item, selfId)}
                 </Text>
               </View>
               {item.unreadCount > 0 ? (
@@ -264,6 +349,7 @@ export function MessagesTab({
   const friends = useFriendStore(s => s.friends);
   const presenceByUserId = useFriendStore(s => s.presenceByUserId);
   const incomingCount = useFriendStore(s => s.incomingRequests.length);
+  const selfProfile = useProfileStore(s => s.profile);
   const locked = useSecurityStore(s => s.locked);
   const [segment, setSegment] = useState<Segment>('Messages');
   const [filter, setFilter] = useState('');
@@ -536,6 +622,8 @@ export function MessagesTab({
               loading={loading}
               hasFilter={q.length > 0}
               selfId={selfId}
+              selfProfile={selfProfile}
+              friends={friends}
               serverBase={api?.apiOrigin}
               getPeerStatus={peerStatus}
               onOpen={openConv}
