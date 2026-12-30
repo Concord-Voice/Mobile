@@ -21,12 +21,14 @@ import { describeError, useSession } from '../state/session';
 import { useChatStore } from '../stores/chatStore';
 import { useMemberStore } from '../stores/memberStore';
 import { usePermissionStore } from '../stores/permissionStore';
+import { useProfileStore } from '../stores/profileStore';
 import { useSecurityStore } from '../stores/securityStore';
 import type { Channel } from '../types/chat';
 import type { ServerWithRole } from '../types/server';
 import { GifView } from '../ui/Chat';
 import { ChannelChatScreen } from '../ui/ChannelChatScreen';
 import { GifPickerSheet } from '../ui/components/GifPickerSheet';
+import { LinkPreviewCard } from '../ui/components/LinkPreviewCard';
 import {
   READ_MESSAGE_HISTORY,
   SEND_MESSAGES,
@@ -144,7 +146,11 @@ async function act(run: () => void = () => {}): Promise<void> {
   });
 }
 
-async function openChannel(api: ConcordApi, ws: MobileWebSocketClient) {
+async function openChannel(
+  api: ConcordApi,
+  ws: MobileWebSocketClient,
+  server = SERVER,
+) {
   await act(() => {
     tree = ReactTestRenderer.create(
       <SafeAreaProvider
@@ -154,7 +160,7 @@ async function openChannel(api: ConcordApi, ws: MobileWebSocketClient) {
         }}
       >
         <ChannelChatScreen
-          server={SERVER}
+          server={server}
           channel={CHANNEL}
           api={api}
           ws={ws}
@@ -464,6 +470,27 @@ describe('messages the user sends in a server channel', () => {
     expect(count(t, 'You')).toBe(0);
     expect(count(t, 'Alice')).toBe(1);
   });
+
+  it('uses the profile name when the member list never arrives', async () => {
+    useMemberStore.getState().reset();
+    useProfileStore.setState({ profile: { username: 'alice99' } as never });
+    const t = await openChannel(fakeApi(), fakeWs().ws);
+    await sendText(t, 'Hi');
+    expect(count(t, 'alice99')).toBe(1);
+    useProfileStore.setState({ profile: null });
+  });
+
+  it.each([true, false])(
+    'offers a preview of a sent link only if the server allows it (%s)',
+    async allowed => {
+      const t = await openChannel(fakeApi(), fakeWs().ws, {
+        ...SERVER,
+        allow_embedded_content: allowed,
+      });
+      await sendText(t, 'See https://example.com/page');
+      expect(t.root.findAllByType(LinkPreviewCard)).toHaveLength(allowed ? 1 : 0);
+    },
+  );
 
   it('adds nothing when the send fails', async () => {
     const { ws, sendMessage } = fakeWs();

@@ -40,6 +40,7 @@ import { describeError, useSession } from '../state/session';
 import { useChatStore } from '../stores/chatStore';
 import { type ServerMember, useMemberStore } from '../stores/memberStore';
 import { usePermissionStore } from '../stores/permissionStore';
+import { useProfileStore } from '../stores/profileStore';
 import { useSecurityStore } from '../stores/securityStore';
 import type {
   AttachmentSummary,
@@ -586,7 +587,14 @@ export function ChannelChatScreen({
   }, [api, ws, channel.id, locked]);
 
   const me = members.find(m => m.userId === myUserId);
-  const myName = me?.displayName || me?.username || '';
+  const profile = useProfileStore(s => s.profile);
+  const myName =
+    me?.displayName ||
+    me?.username ||
+    profile?.displayName ||
+    profile?.username ||
+    '';
+  const embedsSuppressed = !server.allow_embedded_content;
   const author = useMemo(
     () => ({ userId: myUserId, name: myName }),
     [myUserId, myName],
@@ -781,6 +789,7 @@ export function ChannelChatScreen({
       } else if (ws) {
         await sendOwnChannelMessage(ws, channel.id, author, text, {
           replyToId: activeReply?.id,
+          embedsSuppressed,
         });
       } else {
         throw new Error('Not connected to server.');
@@ -807,6 +816,7 @@ export function ChannelChatScreen({
     setHistoryError(null);
     sendOwnChannelMessage(ws, channel.id, author, '', {
       gifSlug: slug,
+      embedsSuppressed,
       replyToId: replyTarget?.id,
     })
       .then(() => {
@@ -900,12 +910,13 @@ export function ChannelChatScreen({
       await sendOwnChannelMessage(ws, channel.id, author, '', {
         attachment,
         replyToId: replyTarget?.id,
+        embedsSuppressed,
       });
       if (mountedRef.current) {
         setReplyTarget(null);
       }
     },
-    [canSend, ws, channel.id, author, replyTarget],
+    [canSend, ws, channel.id, author, replyTarget, embedsSuppressed],
   );
   const attachmentUpload = useAttachmentUpload({
     api,
@@ -1171,8 +1182,6 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
   },
   toolBtn: { paddingHorizontal: 6, paddingVertical: 8 },
-  toolIcon: { fontSize: 20 },
-  gifBtnText: { fontSize: 12, fontWeight: '800' },
   input: {
     flex: 1,
     maxHeight: 120,

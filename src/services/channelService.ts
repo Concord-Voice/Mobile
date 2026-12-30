@@ -236,7 +236,13 @@ export async function sendOwnChannelMessage(
   channelId: string,
   author: { userId: string; name: string },
   text: string,
-  options?: { replyToId?: string; gifSlug?: string; attachment?: Attachment },
+  options?: {
+    replyToId?: string;
+    gifSlug?: string;
+    attachment?: Attachment;
+    /** The server turns link previews off. Its ack does not say so. */
+    embedsSuppressed?: boolean;
+  },
 ): Promise<void> {
   const { attachment, replyToId, gifSlug } = options ?? {};
   const { api } = useSession.getState();
@@ -260,6 +266,7 @@ export async function sendOwnChannelMessage(
     ...(replyToId ? { reply_to_id: replyToId } : {}),
     ...(gifSlug ? { gif_slug: gifSlug } : {}),
     ...(attachment ? { attachments: [toSummary(attachment)] } : {}),
+    ...(options?.embedsSuppressed ? { embeds_suppressed: true } : {}),
   });
 }
 
