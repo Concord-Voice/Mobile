@@ -221,6 +221,12 @@ const API_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   resends_exhausted:
     'You have reached the resend limit. Start registration again later.',
   cooldown_active: 'Please wait a moment before requesting another code.',
+  // An authenticator app only: this app cannot sign in with a security key yet.
+  mfa_setup_required:
+    'This server requires two-step verification. Set up an authenticator app in the Concord Voice desktop app, then log out here and log in again.',
+  // The refresh refusal for a session that is older than the account's MFA.
+  mfa_upgrade_required:
+    'Two-step verification is now on for this account. Log out here and log in again.',
 };
 
 /** Maps HTTP failures without exposing server text or changing auth state. */

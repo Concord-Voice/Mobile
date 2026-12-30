@@ -74,11 +74,16 @@ export function serviceInviteRequired(payload: unknown): boolean {
 export function registrationPolicies(payload: unknown) {
   const auth = (
     payload as {
-      auth?: { termsUrl?: unknown; privacyPolicyUrl?: unknown };
+      auth?: {
+        termsUrl?: unknown;
+        privacyPolicyUrl?: unknown;
+        mfaRequiredAtSignup?: unknown;
+      };
     } | null
   )?.auth;
   return {
     terms: policyLink(auth?.termsUrl, concordPolicies.terms),
     privacy: policyLink(auth?.privacyPolicyUrl, concordPolicies.privacy),
+    mfaRequired: auth?.mfaRequiredAtSignup === true,
   };
 }

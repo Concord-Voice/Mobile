@@ -11,6 +11,7 @@ import {
   WsReconnectCooldownError,
   WsReconnectGate,
 } from '../core/wsEventBudget';
+import { describeError } from '../state/session';
 
 const ME = 'user-mobile';
 const PEER = 'user-peer';
@@ -98,6 +99,102 @@ class FakeSocket implements SocketLike {
 }
 
 describe('ConcordApi', () => {
+  const MFA_SETUP_BODY = {
+    error: 'MFA setup is required before using this account',
+    error_code: 'mfa_setup_required',
+  };
+
+  // Signs in, then has the server refuse a protected route with a 403 body.
+  async function refusal(
+    route: string,
+    body: unknown,
+    read: (api: ConcordApi) => Promise<unknown>,
+    extraRoutes: Parameters<typeof fakeFetch>[0] = {},
+  ) {
+    const { impl, calls } = fakeFetch({
+      'POST /auth/login': () => [
+        200,
+        {
+          access_token: 'a1',
+          refresh_token: 'r1',
+          session_id: 's1',
+          user: { id: ME },
+          e2ee_keys: {
+            wrapped_private_key: 'V1JBUA==', // pragma: allowlist secret
+            key_derivation_salt: 'U0FMVA==',
+            key_derivation_alg: 'argon2id',
+          },
+        },
+      ],
+      [route]: () => [403, body],
+      ...extraRoutes,
+    });
+    const api = new ConcordApi('https://api.example.test', MACHINE, impl);
+    await api.login('m@example.test', 'synthetic-pass');
+    const error = await read(api).catch(e => e);
+    expect(calls.map(c => c.key)).toContain(route);
+    expect(error).toBeInstanceOf(ApiError);
+    return error as ApiError;
+  }
+
+  it.each([
+    [
+      'DM conversations',
+      'GET /dm/conversations',
+      (api: ConcordApi) => api.listDmConversations(),
+    ],
+    ['servers', 'GET /servers', (api: ConcordApi) => api.listServers()],
+  ])(
+    'tells an account without MFA how to enrol when listing %s is refused',
+    async (_name, route, read) => {
+      expect(describeError(await refusal(route, MFA_SETUP_BODY, read))).toBe(
+        'This server requires two-step verification. Set up an authenticator app in the Concord Voice desktop app, then log out here and log in again.',
+      );
+    },
+  );
+
+  // Setting up MFA on another device locks sessions that are older than it.
+  it.each([
+    [
+      'asks for a new login when the session is older than MFA',
+      'mfa_upgrade_required',
+      'mfa_upgrade_required',
+      'Two-step verification is now on for this account. Log out here and log in again.',
+    ],
+    [
+      'control: never shows other server text from `error`',
+      'Server says hello',
+      undefined,
+      'This server does not accept this app yet.',
+    ],
+  ])('%s', async (_name, serverError, code, text) => {
+    const error = await refusal(
+      'POST /auth/refresh',
+      { error: serverError, message: 'Please verify your identity.' },
+      api => api.listServers(),
+      { 'GET /servers': () => [401, { error: 'expired' }] },
+    );
+    expect(error.code).toBe(code);
+    expect(describeError(error)).toBe(text);
+  });
+
+  // Negative controls: these pass before and after the fix.
+  it.each([
+    [
+      'keeps `code` when the body also has `error_code`',
+      { code: 'CLIENT_VERSION_TOO_OLD', error_code: 'mfa_setup_required' },
+      'CLIENT_VERSION_TOO_OLD',
+    ],
+    [
+      'ignores a non-string `error_code`',
+      { error_code: ['mfa_setup_required'] },
+      undefined,
+    ],
+  ])('control: %s', async (_name, body, code) => {
+    const error = await refusal('GET /servers', body, api => api.listServers());
+    expect(error.code).toBe(code);
+  });
+
   it('signs up, logs in and distributes a DM key with recipient versions', async () => {
     const { impl, calls } = fakeFetch({
       'POST /auth/register': () => [201, { pending_id: 'pending-1' }],

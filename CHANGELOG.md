@@ -66,6 +66,7 @@ encrypted direct messages.
 
 ### Fixed
 
+- **Registration:** When a server requires two-step verification for new accounts, the app now says so before you register. If you log in before you set it up, the app tells you to set up an authenticator app in the desktop app. After you set it up, the app tells you to log in again. Both messages replace "This server does not accept this app yet."
 - **Servers:** Text, GIFs and attachments you send in a server channel now appear right away instead of only after you reopen the channel. Attachments in server channels now show inline, as they do in DMs.
 - **Servers:** An open server channel loads again after you unlock the app, so messages that arrived while it was locked are readable.
 - **Messages:** Photos and animated images sent from the app are now labeled as such, so they show inline for everyone instead of as a plain file card.
