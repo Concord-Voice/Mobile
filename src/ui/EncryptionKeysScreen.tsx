@@ -26,15 +26,12 @@ import { useSession } from '../state/session';
 import { useSecurityStore } from '../stores/securityStore';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
 
-/** How far the shown key got. It holds no key, so it can outlive the form. */
-type RecoveryDraft = 'unsent' | 'sent' | null;
+// Accounts with an upload whose result never reached the screen. Holds no key
+// material, so it outlives the form: leaving the screen must not lose the warning.
+const unconfirmedUploads = new Set<string>();
 
-const MAY_BE_SAVED = 'The last recovery key may be saved on your account. Keep your copy.';
-
-function clearedNotice(draft: RecoveryDraft): string | null {
-  if (draft === 'sent') return MAY_BE_SAVED;
-  return draft && 'The app locked and cleared the recovery key before it was saved. Discard your copy and generate a new key.';
-}
+const MAY_BE_SAVED = 'A recovery key you sent earlier may be saved on your account. Keep your copy of it.';
+const CLEARED_UNSENT = 'The app locked and cleared a recovery key that was not sent. Discard your copy of that key and generate a new one.';
 
 function RecoveryKeyCard() {
   const api = useSession(s => s.api);
@@ -43,8 +40,8 @@ function RecoveryKeyCard() {
   const accountId = useSession(s => s.stage.kind === 'signed_in' ? s.stage.userId : null);
   const [scope, setScope] = useState({
     api, identity, preferencesKeyHandle, accountId, generation: 0,
-    draft: null as RecoveryDraft,
-    notice: null as string | null,
+    unsent: false,
+    clearedUnsent: false,
   });
 
   // Remount before displaying a different session. A late response can only
@@ -52,11 +49,10 @@ function RecoveryKeyCard() {
   if (scope.api !== api || scope.identity !== identity ||
       scope.preferencesKeyHandle !== preferencesKeyHandle || scope.accountId !== accountId) {
     // App Lock clears the key handles, and unlock sets new ones: the notice survives both.
-    const sameSession = scope.api === api && scope.accountId === accountId;
     setScope({
       api, identity, preferencesKeyHandle, accountId, generation: scope.generation + 1,
-      draft: null,
-      notice: sameSession ? clearedNotice(scope.draft) ?? scope.notice : null,
+      unsent: false,
+      clearedUnsent: scope.accountId === accountId && (scope.unsent || scope.clearedUnsent),
     });
     return null;
   }
@@ -67,31 +63,41 @@ function RecoveryKeyCard() {
       api={api}
       identity={accountId ? identity : null}
       preferencesKeyHandle={preferencesKeyHandle}
-      notice={scope.notice}
-      onDraft={draft => setScope(prev =>
-        prev.generation === scope.generation ? { ...prev, draft, notice: null } : prev)}
+      accountId={accountId}
+      clearedUnsent={scope.clearedUnsent}
+      onDraft={unsent => setScope(prev =>
+        prev.generation === scope.generation ? { ...prev, unsent, clearedUnsent: false } : prev)}
       cancel={() => setScope(prev => ({
         ...prev,
         generation: prev.generation + 1,
-        draft: null,
-        notice: prev.draft === 'sent' ? MAY_BE_SAVED : null,
+        unsent: false,
+        clearedUnsent: false,
       }))}
     />
   );
 }
 
 type RecoveryKeyFormProps = Pick<ReturnType<typeof useSession.getState>, 'api' | 'identity' | 'preferencesKeyHandle'> & {
-  notice: string | null;
-  onDraft: (draft: RecoveryDraft) => void;
+  accountId: string | null;
+  clearedUnsent: boolean;
+  onDraft: (unsent: boolean) => void;
   cancel: () => void;
 };
 
-function RecoveryKeyForm({ api, identity, preferencesKeyHandle, notice, onDraft, cancel }: RecoveryKeyFormProps) {
+function RecoveryKeyForm({ api, identity, preferencesKeyHandle, accountId, clearedUnsent, onDraft, cancel }: RecoveryKeyFormProps) {
   const theme = useTheme();
   const [prepared, setPrepared] = useState<PreparedRecoveryKey | null>(null);
   const [confirmed, setConfirmed] = useState(false);
-  const [status, setStatus] = useState<string | null>(notice);
+  const [status, setStatus] = useState<string | null>(() => [
+    clearedUnsent && CLEARED_UNSENT,
+    accountId && unconfirmedUploads.has(accountId) && MAY_BE_SAVED,
+  ].filter(Boolean).join(' ') || null);
   const [working, setWorking] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   // Disable the handler synchronously, including taps before React renders.
   const busy = useRef(false);
   useLayoutEffect(() => {
@@ -107,7 +113,7 @@ function RecoveryKeyForm({ api, identity, preferencesKeyHandle, notice, onDraft,
     setConfirmed(false);
     try {
       setPrepared(await prepareRecoveryKeyCeremony(identity, preferencesKeyHandle));
-      onDraft('unsent');
+      onDraft(true);
     } catch {
       setStatus('Could not generate a recovery key on this device.');
     } finally {
@@ -116,18 +122,20 @@ function RecoveryKeyForm({ api, identity, preferencesKeyHandle, notice, onDraft,
   };
 
   const save = async () => {
-    if (!api || !prepared || !confirmed || busy.current) return;
+    if (!api || !accountId || !prepared || !confirmed || busy.current) return;
     busy.current = true;
     setWorking(true);
     setStatus(null);
-    onDraft('sent');
+    onDraft(false);
+    unconfirmedUploads.add(accountId);
     const outcome = await commitRecoveryKey(api, prepared).catch(() => 'failed');
     if (outcome === 'created' || outcome === 'kept') {
+      // A form that is gone could not show the result, so the warning stays.
+      if (mounted.current) unconfirmedUploads.delete(accountId);
       setStatus(outcome === 'created'
         ? 'Recovery key saved to your account.'
         : 'A recovery key is already stored on your account. Keep your original key, which can be one from an earlier attempt. The new key will not work.');
       setPrepared(null);
-      onDraft(null);
       setConfirmed(false);
     } else {
       setStatus('Could not confirm that this recovery key was saved. Retry with the same key. Keep your copy until you get confirmation.');
@@ -190,7 +198,10 @@ function RecoveryKeyForm({ api, identity, preferencesKeyHandle, notice, onDraft,
                 working && styles.disabled,
               ]}
               onPress={() => {
-                if (!busy.current) cancel();
+                if (busy.current) return;
+                // A Save tap queued behind this one must not send the canceled key.
+                busy.current = true;
+                cancel();
               }}
             >
               <Text style={[bodyFontStyle(14, true), { color: theme.text }]}>

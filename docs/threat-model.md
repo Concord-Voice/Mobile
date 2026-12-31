@@ -137,7 +137,7 @@ A change must keep each of these. Each is written so a reviewer can test it.
 11. On Android only the launcher activity is exported, backup is off, and the file provider is not exported.
 12. Sign-out releases every native handle, clears all ADR-0050 session-binding keys (`deleteAllSessionBindingKeys`), and deletes both stored items; a failed delete is retried and then reported to the user.
 13. Third-party actions are pinned by commit hash. Pull-request code never runs in a job that holds a secret. Scanner rules for the required build come from the protected revision, not from the pull request.
-14. Mobile requires a storage receipt before reporting a saved recovery key. A generic refusal leaves storage unconfirmed. Only the current form retains a draft for retry. Cancel is disabled during upload because it cannot undo a request already sent. Cancel, sign-out, navigation, App Lock and changes to the account, client or key handles discard the form. For the same account, App Lock and Cancel leave only a notice, never the key. Late responses cannot update its replacement.
+14. Mobile requires a storage receipt before reporting a saved recovery key. A generic refusal leaves storage unconfirmed. Only the current form retains a draft for retry. Cancel is disabled during upload because it cannot undo a request already sent. Cancel, sign-out, navigation, App Lock and changes to the account, client or key handles discard the form. After an unconfirmed upload, the app keeps only the account ID in memory, never the key, to warn that the key may be stored. Late responses cannot update its replacement.
 
 ## Attack paths
 

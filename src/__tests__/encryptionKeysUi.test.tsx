@@ -297,8 +297,8 @@ describe('E2EE UI screens', () => {
   };
 
   it.each([
-    ['never sent', false, 'Discard your copy and generate a new key.'],
-    ['sent without an answer', true, 'may be saved on your account. Keep your copy.'],
+    ['never sent', false, 'Discard your copy of that key and generate a new one.'],
+    ['sent without an answer', true, 'may be saved on your account. Keep your copy of it.'],
   ])('says what happened to a key that was %s when the app locks', async (_name, sent, notice) => {
     useSession.setState({
       api: recoveryApi(jest.fn(() => new Promise(() => {}))) as never,
@@ -330,23 +330,58 @@ describe('E2EE UI screens', () => {
     });
   });
 
-  it('warns that an unconfirmed key may be saved after Cancel, until a new key is made', async () => {
+  it.each(['Cancel', 'leaving the screen'])('warns after %s that an unconfirmed key may be saved, until a save is confirmed', async how => {
     const putRecoveryKey = jest.fn(async () => ({ ok: false, status: 502, stepUpRequired: false }));
+    useSession.setState({ api: recoveryApi(putRecoveryKey) as never });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    const open = () => act(async () => {
+      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
+    });
+    const leave = () => act(async () => {
+      renderer.unmount();
+    });
+    const save = () => act(async () => {
+      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
+    });
+    const warning = 'may be saved on your account';
+    await open();
+    await generateAndConfirmRecoveryKey(renderer);
+    await save();
+    if (how === 'Cancel') {
+      await act(async () => {
+        findButtonByText(renderer.root, 'Cancel').props.onPress();
+      });
+    } else {
+      await leave();
+      await open();
+    }
+    expect(JSON.stringify(renderer.toJSON())).toContain(warning);
+
+    putRecoveryKey.mockResolvedValue({ ok: false, status: 403, stepUpRequired: true });
+    await generateAndConfirmRecoveryKey(renderer);
+    await save();
+    expect(JSON.stringify(renderer.toJSON())).toContain('Keep your original key');
+    await leave();
+    await open();
+    expect(JSON.stringify(renderer.toJSON())).not.toContain(warning);
+    await leave();
+  });
+
+  it('does not send a canceled key when a Save tap was queued behind Cancel', async () => {
+    const putRecoveryKey = jest.fn(async () => ({ ok: true, status: 200, stepUpRequired: false }));
     useSession.setState({ api: recoveryApi(putRecoveryKey) as never });
     let renderer!: ReactTestRenderer.ReactTestRenderer;
     await act(async () => {
       renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
     });
     await generateAndConfirmRecoveryKey(renderer);
+    const cancel = findButtonByText(renderer.root, 'Cancel');
+    const save = findButtonByText(renderer.root, 'Save recovery key');
     await act(async () => {
-      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
+      cancel.props.onPress();
+      save.props.onPress();
     });
-    await act(async () => {
-      findButtonByText(renderer.root, 'Cancel').props.onPress();
-    });
-    expect(JSON.stringify(renderer.toJSON())).toContain('may be saved on your account');
-    await generateAndConfirmRecoveryKey(renderer);
-    expect(JSON.stringify(renderer.toJSON())).not.toContain('may be saved on your account');
+    expect(putRecoveryKey).not.toHaveBeenCalled();
     await act(async () => {
       renderer.unmount();
     });
