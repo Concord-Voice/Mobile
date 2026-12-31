@@ -41,6 +41,8 @@ const iosCases = [
   'wrongPasswordRefusal',
   'wrongKindRefusal',
   'releasedHandleRefusal',
+  'splitCredential',
+  'accountMemory',
   'cleanup',
 ];
 function verdict(platform = 'ios') {

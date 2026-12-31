@@ -211,7 +211,8 @@ async function handleChannelMessage(
       version,
     );
     const unwrapped = unwrapGifEnvelope(plaintext);
-    content = unwrapped.text;
+    // An attachment sent without text carries a blank body.
+    content = unwrapped.text.trim() ? unwrapped.text : '';
     gifSlug = unwrapped.gifSlug ?? gifSlug;
     decryptFailed = false;
   } catch {
@@ -229,6 +230,7 @@ async function handleChannelMessage(
     updated_at: d.updated_at,
     ...(d.reply_to_id ? { reply_to_id: d.reply_to_id } : {}),
     ...(gifSlug ? { gif_slug: gifSlug } : {}),
+    ...(d.attachments?.length ? { attachments: d.attachments } : {}),
     ...(d.embeds_suppressed ? { embeds_suppressed: true } : {}),
     ...(decryptFailed ? { decryptFailed: true } : {}),
   });

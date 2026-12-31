@@ -29,11 +29,36 @@ export interface ProfileState {
 
 // eslint-disable-next-line no-control-regex -- intentionally rejects control chars in URLs
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const SAFE_RASTER_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const MAX_DATA_URL_LENGTH = 2_000_000;
+
+function resolveServerPath(
+  path: string,
+  serverOrigin: string | null | undefined,
+): string | undefined {
+  if (path.startsWith('//') || !serverOrigin) return undefined;
+  const base = parseStrictUri(serverOrigin);
+  if (!base || base.hasUserinfo || base.scheme !== 'https') return undefined;
+  const port = base.port ? `:${base.port}` : '';
+  const candidate = `${base.scheme}://${base.host}${port}${path}`;
+  const resolved = parseStrictUri(candidate);
+  if (
+    !resolved ||
+    resolved.hasUserinfo ||
+    resolved.scheme !== base.scheme ||
+    resolved.host !== base.host ||
+    resolved.port !== base.port
+  ) {
+    return undefined;
+  }
+  return candidate;
+}
 
 /**
- * Only allows https:// URLs or same-origin root-relative paths on the
- * configured server origin. Uses `parseStrictUri` instead of RN's `URL`
- * shim so `@` in paths (e.g. `/@alice/avatar.png`) works safely on Hermes.
+ * Only allows https:// URLs, same-origin root-relative paths on the configured
+ * server origin, or bounded raster base64 data URLs (never SVG). Uses
+ * `parseStrictUri` instead of RN's `URL` shim so `@` in paths works safely.
  */
 export function sanitizeProfileImageUrl(
   raw: string | null | undefined,
@@ -44,27 +69,14 @@ export function sanitizeProfileImageUrl(
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || trimmed.includes('\\')) {
     return undefined;
   }
+  if (trimmed.startsWith('data:')) {
+    return trimmed.length <= MAX_DATA_URL_LENGTH &&
+      SAFE_RASTER_DATA_URL_RE.test(trimmed)
+      ? trimmed
+      : undefined;
+  }
   if (trimmed.startsWith('/')) {
-    if (trimmed.startsWith('//') || !serverOrigin) return undefined;
-    const base = parseStrictUri(serverOrigin);
-    if (!base || base.hasUserinfo || base.scheme !== 'https') {
-      return undefined;
-    }
-    const baseOrigin = base.port
-      ? `${base.scheme}://${base.host}:${base.port}`
-      : `${base.scheme}://${base.host}`;
-    const candidate = `${baseOrigin}${trimmed}`;
-    const resolved = parseStrictUri(candidate);
-    if (
-      !resolved ||
-      resolved.hasUserinfo ||
-      resolved.scheme !== base.scheme ||
-      resolved.host !== base.host ||
-      resolved.port !== base.port
-    ) {
-      return undefined;
-    }
-    return candidate;
+    return resolveServerPath(trimmed, serverOrigin);
   }
   const parsed = parseStrictUri(trimmed);
   if (!parsed || parsed.hasUserinfo || parsed.scheme !== 'https') {

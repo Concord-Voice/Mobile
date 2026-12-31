@@ -13,16 +13,20 @@ import {
   Text,
   View,
 } from 'react-native';
+import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import { hydrateServerDrawerData } from '../services/channelService';
 import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
 import { type ServerMember, useMemberStore } from '../stores/memberStore';
 import { usePermissionStore } from '../stores/permissionStore';
+import { useUIStore } from '../stores/uiStore';
+import type { PresenceStatus } from '../types/auth';
 import type { Channel } from '../types/chat';
 import type { MemberRoleInfo, ServerWithRole } from '../types/server';
 import { READ_MESSAGE_HISTORY, VIEW_TEXT_CHANNELS } from '../utils/permissions';
 import { Avatar } from './components/Avatar';
 import { EmptyState } from './components/EmptyState';
+import { Icon } from './components/Icon';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
 
 const DRAWER_WIDTH = 286;
@@ -36,6 +40,7 @@ export type ChannelSelectionResult =
 export interface ServerDrawerProps {
   visible: boolean;
   server: ServerWithRole | null;
+  ws?: MobileWebSocketClient | null;
   onClose: () => void;
   onSelectChannel?: (channelId: string) => ChannelSelectionResult | void;
 }
@@ -78,7 +83,11 @@ function ChannelList({
   onSelect: (channel: Channel) => void;
 }>) {
   const theme = useTheme();
-  if (channels.length === 0) {
+  const visible = useMemo(
+    () => channels.filter(c => !c.linked_voice_channel_id),
+    [channels],
+  );
+  if (visible.length === 0) {
     return (
       <EmptyState
         title="No channels"
@@ -88,7 +97,7 @@ function ChannelList({
   }
   return (
     <FlatList
-      data={channels}
+      data={visible}
       keyExtractor={c => c.id}
       renderItem={({ item }) => (
         <Pressable
@@ -101,9 +110,11 @@ function ChannelList({
           style={styles.row}
           onPress={() => onSelect(item)}
         >
-          <Text style={[bodyFontStyle(16), { color: theme.textMuted }]}>
-            {item.type === 'voice' ? '🔊' : '#'}
-          </Text>
+          <Icon
+            name={item.type === 'voice' ? 'volume-2' : 'hash'}
+            size={16}
+            color={theme.textMuted}
+          />
           <Text
             numberOfLines={1}
             style={[bodyFontStyle(14.5), styles.flex, { color: theme.text }]}
@@ -150,9 +161,35 @@ export function sortMembersByPresence(
   });
 }
 
-function MemberList({ members }: Readonly<{ members: ServerMember[] }>) {
+function MemberList({
+  members,
+  serverBase,
+  selfId,
+  selfStatus,
+}: Readonly<{
+  members: ServerMember[];
+  serverBase?: string;
+  selfId?: string | null;
+  selfStatus?: PresenceStatus;
+}>) {
   const theme = useTheme();
-  const sorted = useMemo(() => sortMembersByPresence(members), [members]);
+  const effectiveMembers = useMemo(
+    () =>
+      members.map(m => {
+        if (selfId && m.userId === selfId && selfStatus) {
+          return {
+            ...m,
+            status: selfStatus === 'invisible' ? 'offline' : selfStatus,
+          };
+        }
+        return m;
+      }),
+    [members, selfId, selfStatus],
+  );
+  const sorted = useMemo(
+    () => sortMembersByPresence(effectiveMembers),
+    [effectiveMembers],
+  );
   if (sorted.length === 0) {
     return (
       <EmptyState
@@ -177,6 +214,8 @@ function MemberList({ members }: Readonly<{ members: ServerMember[] }>) {
             <Avatar
               name={item.displayName ?? item.username}
               size={32}
+              imageUrl={item.avatarUrl}
+              serverBase={serverBase}
               colorScheme={item.colorScheme}
               status={item.status}
             />
@@ -214,11 +253,15 @@ function MemberList({ members }: Readonly<{ members: ServerMember[] }>) {
 export function ServerDrawer({
   visible,
   server,
+  ws,
   onClose,
   onSelectChannel,
 }: Readonly<ServerDrawerProps>) {
   const theme = useTheme();
   const api = useSession(s => s.api);
+  const stage = useSession(s => s.stage);
+  const selfStatus = useUIStore(s => s.presenceStatus);
+  const selfId = stage.kind === 'signed_in' ? stage.userId : null;
   const [tab, setTab] = useState<'channels' | 'members'>('channels');
   const [channelNotice, setChannelNotice] = useState<string | null>(null);
   const [permsLoading, setPermsLoading] = useState(false);
@@ -251,11 +294,14 @@ export function ServerDrawer({
   }, [visible, serverId, tab]);
 
   useEffect(() => {
-    if (!visible || !serverId || !api) {
+    if (!visible || !serverId) {
       return;
     }
-    hydrateServerDrawerData(api, serverId).catch(() => {});
-  }, [visible, serverId, api]);
+    ws?.subscribeServer(serverId);
+    if (api) {
+      hydrateServerDrawerData(api, serverId).catch(() => {});
+    }
+  }, [visible, serverId, api, ws]);
 
   useEffect(() => {
     if (
@@ -394,7 +440,12 @@ export function ServerDrawer({
         ]}
       >
         <View style={[styles.header, { borderBottomColor: theme.border }]}>
-          <Avatar name={server.name} size={36} square />
+          <Avatar
+            name={server.name}
+            imageUrl={server.icon_url}
+            serverBase={api?.apiOrigin}
+            size={36}
+          />
           <Text
             numberOfLines={1}
             style={[displayFontStyle(17), styles.flex, { color: theme.text }]}
@@ -406,9 +457,7 @@ export function ServerDrawer({
             accessibilityLabel="Close drawer"
             onPress={onClose}
           >
-            <Text style={[bodyFontStyle(18), { color: theme.textMuted }]}>
-              ×
-            </Text>
+            <Icon name="x" size={18} color={theme.textMuted} />
           </Pressable>
         </View>
 
@@ -464,7 +513,12 @@ export function ServerDrawer({
         {tab === 'channels' ? (
           <ChannelList channels={channels} onSelect={handleSelectChannel} />
         ) : (
-          <MemberList members={members} />
+          <MemberList
+            members={members}
+            serverBase={api?.apiOrigin}
+            selfId={selfId}
+            selfStatus={selfStatus}
+          />
         )}
       </Animated.View>
       <Pressable

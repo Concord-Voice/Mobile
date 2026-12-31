@@ -1,59 +1,18 @@
 import { ApiError, type ConcordApi } from '../core/ConcordApi';
+import { SignInStoppedError } from '../e2ee/accountMemory';
 import {
   WsRateLimitedError,
   WsReconnectCooldownError,
 } from '../core/wsEventBudget';
 import { createSessionStore, describeError } from '../state/session';
+import { device, live, native } from './support/splitCrypto';
+import { splitAccount, type SplitServer } from './support/splitServer';
 
-jest.mock('../ConcordCrypto', () => {
-  const unlockIdentity = jest.fn(async () => 'HANDLE');
-  const persistIdentity = jest.fn(async () => {});
-  const loadIdentity = jest.fn(async () => 'SAVED_HANDLE');
-  return {
-    unlockIdentity,
-    unlockIdentityWithPreferences: jest.fn(
-      async (pw: string, s: string, w: string, a: string) => ({
-        privateKeyHandle: await (unlockIdentity as jest.Mock)(pw, s, w, a),
-        preferencesKeyHandle: 'PREFS_HANDLE',
-        publicKeySpkiBase64: 'AAAA',
-      }),
-    ),
-    releaseAll: jest.fn(async () => {}),
-    releaseKey: jest.fn(async () => {}),
-    persistIdentity,
-    persistIdentityWithPreferences: jest.fn(
-      async (pk: string, _prefs: string | null, acct: string) =>
-        (persistIdentity as jest.Mock)(pk, acct),
-    ),
-    loadIdentity,
-    loadIdentityWithPreferences: jest.fn(async (acct: string, reason: string) => ({
-      privateKeyHandle: await (loadIdentity as jest.Mock)(acct, reason),
-      preferencesKeyHandle: 'PREFS_HANDLE',
-      publicKeySpkiBase64: 'AAAA',
-    })),
-    deleteIdentity: jest.fn(async () => {}),
-    saveSession: jest.fn(async () => {}),
-    loadSession: jest.fn(async () => null),
-    deleteSession: jest.fn(async () => {}),
-    deleteAllSessionBindingKeys: jest.fn(async () => {}),
-    randomId: jest.fn(async () => '00000000-0000-4000-8000-000000000001'),
-    clearAttachments: jest.fn(async () => {}),
-    nativeErrorCode: (e: unknown) =>
-      (e as { code?: string } | null)?.code ?? null,
-  };
-});
-const crypto = jest.requireMock('../ConcordCrypto') as {
-  unlockIdentity: jest.Mock;
-  releaseAll: jest.Mock;
-  releaseKey: jest.Mock;
-  persistIdentity: jest.Mock;
-  loadIdentity: jest.Mock;
-  deleteIdentity: jest.Mock;
-  saveSession: jest.Mock;
-  loadSession: jest.Mock;
-  deleteSession: jest.Mock;
-  clearAttachments: jest.Mock;
-};
+jest.mock(
+  '../ConcordCrypto',
+  () => jest.requireActual('./support/splitCrypto').native,
+);
+const crypto = native as unknown as Record<keyof typeof native, jest.Mock>;
 
 const SAVED = {
   server: 'https://c.test',
@@ -65,37 +24,10 @@ const SAVED = {
 const lastSaved = () =>
   JSON.parse(crypto.saveSession.mock.calls.at(-1)[0]) as typeof SAVED;
 
-const KEYS = {
-  wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
-  keyDerivationSalt: 'U0FMVA==',
-  keyDerivationAlg: 'argon2id',
-};
-
-function fakeApi(overrides: Partial<Record<string, jest.Mock>> = {}) {
-  const wsReconnect = {
-    active: true,
-    assertCanOpen: jest.fn(),
-    recordOverload: jest.fn(),
-    retire: jest.fn(function (this: { active: boolean }) {
-      this.active = false;
-    }),
-  };
-  const api = {
-    userId: 'user-1',
-    wsReconnect,
-    onExpired: null as (() => void) | null,
-    onRotated: null as (() => void) | null,
-    tokens: { refreshToken: 'rt-1', sessionId: 'sess-1', userId: 'user-1' },
-    saved: jest.fn((): unknown => api.tokens),
-    resume: jest.fn(async () => {}),
-    login: jest.fn(async () => ({ kind: 'signed_in', keys: KEYS })),
-    verifyMfa: jest.fn(async () => KEYS),
-    sendMfaEmail: jest.fn(async () => {}),
-    logout: jest.fn(async () => {}),
-    ...overrides,
-  };
-  return api;
-}
+const fakeApi = (
+  overrides: Partial<Record<string, jest.Mock>> = {},
+  server: SplitServer = splitAccount(),
+) => server.api(overrides);
 
 function store(api: ReturnType<typeof fakeApi>) {
   const makeApi = jest.fn(() => api as unknown as ConcordApi);
@@ -106,7 +38,11 @@ function store(api: ReturnType<typeof fakeApi>) {
   return { useStore, makeApi };
 }
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  live.clear();
+  device.memory = null;
+});
 
 describe('session store', () => {
   it('signs in and unlocks the identity with the password', async () => {
@@ -121,19 +57,23 @@ describe('session store', () => {
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
       ),
     );
-    expect(api.login).toHaveBeenCalledWith('m@x.test', 'pw');
-    expect(crypto.unlockIdentity).toHaveBeenCalledWith(
-      'pw',
-      KEYS.keyDerivationSalt,
-      KEYS.wrappedPrivateKey,
-      'argon2id',
-    );
-    expect(useStore.getState()).toMatchObject({
+    expect(Object.keys(api.login.mock.calls[0][0]).sort()).toEqual([
+      'auth',
+      'email',
+      'legacy_proof',
+      'nonce',
+    ]);
+    const state = useStore.getState();
+    expect(state).toMatchObject({
       stage: { kind: 'signed_in', userId: 'user-1' },
-      identity: 'HANDLE',
       busy: false,
       error: null,
     });
+    expect(live.get(state.identity as string)).toBe('the account key');
+    // Only the two keys of the session are left.
+    expect([...live.keys()].sort()).toEqual(
+      [state.identity, state.preferencesKeyHandle].sort(),
+    );
   });
 
   it('carries the password through an MFA step', async () => {
@@ -145,7 +85,7 @@ describe('session store', () => {
       })),
     });
     const { useStore } = store(api);
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     expect(useStore.getState().stage).toEqual({
       kind: 'mfa',
       challengeToken: 'chal',
@@ -156,7 +96,6 @@ describe('session store', () => {
     expect(api.sendMfaEmail).toHaveBeenCalledWith('chal');
     await useStore.getState().verifyMfa('totp', ' 123456 ');
     expect(api.verifyMfa).toHaveBeenCalledWith('chal', 'totp', '123456');
-    expect(crypto.unlockIdentity.mock.calls[0][0]).toBe('pw');
     expect(useStore.getState().stage.kind).toBe('signed_in');
   });
 
@@ -167,7 +106,7 @@ describe('session store', () => {
       }),
     });
     const { useStore } = store(api);
-    await useStore.getState().signIn('https://c.test', 'm', 'bad');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'bad');
     expect(useStore.getState()).toMatchObject({
       stage: { kind: 'signed_out' },
       error: 'Wrong email, password or code.',
@@ -176,20 +115,47 @@ describe('session store', () => {
   });
 
   it('logs the server session out when the key will not unlock', async () => {
-    crypto.unlockIdentity.mockRejectedValueOnce(
+    crypto.unwrapIdentityWithSplitWrapKey.mockRejectedValueOnce(
       Object.assign(new Error('x'), {
         code: 'E_CONCORD_CRYPTO_AUTHENTICATIONFAILED',
       }),
     );
     const api = fakeApi();
     const { useStore } = store(api);
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     expect(api.logout).toHaveBeenCalled();
     expect(useStore.getState()).toMatchObject({
       stage: { kind: 'signed_out' },
       api: null,
-      error: 'Encryption failed on this device. Try again.',
+      error: expect.stringMatching(/does not open the encryption key/),
     });
+    expect(live.size).toBe(0);
+  });
+
+  it('refuses keys that are not under the credential it used', async () => {
+    for (const change of [
+      { keyDerivationAlg: 'argon2id' },
+      { keyDerivationSalt: 'AAAAAAAAAAAAAAAAAAAAAA==' },
+    ]) {
+      const server = splitAccount();
+      const api = fakeApi(
+        {
+          login: jest.fn(async () => ({
+            kind: 'signed_in',
+            keys: { ...server.keys, ...change },
+          })),
+        },
+        server,
+      );
+      const { useStore } = store(api);
+      await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
+      expect(api.logout).toHaveBeenCalled();
+      expect(useStore.getState()).toMatchObject({
+        stage: { kind: 'signed_out' },
+        error: 'This server sent sign-in details that this app cannot use.',
+      });
+      expect(live.size).toBe(0);
+    }
   });
 
   it('refuses MFA actions without a challenge', async () => {
@@ -207,7 +173,7 @@ describe('session store', () => {
       }),
     });
     const { useStore } = store(api);
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     await useStore.getState().signOut();
     expect(api.logout).toHaveBeenCalled();
     expect(crypto.releaseAll).toHaveBeenCalled();
@@ -221,17 +187,17 @@ describe('session store', () => {
   });
 
   it('drops a key that finishes unlocking after sign-out', async () => {
-    let unlock!: (handle: string) => void;
-    crypto.unlockIdentity.mockReturnValueOnce(
+    let unlock!: (key: object) => void;
+    crypto.unwrapIdentityWithSplitWrapKey.mockReturnValueOnce(
       new Promise(resolve => {
         unlock = resolve;
       }),
     );
     const { useStore } = store(fakeApi());
-    const signingIn = useStore.getState().signIn('https://c.test', 'm', 'pw');
+    const signingIn = useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     await new Promise(setImmediate);
     await useStore.getState().signOut();
-    unlock('LATE');
+    unlock({ privateKeyHandle: 'LATE', publicKeySpkiBase64: 'AAAA' }); // pragma: allowlist secret
     await signingIn;
     expect(crypto.releaseKey).toHaveBeenCalledWith('LATE');
     expect(useStore.getState()).toMatchObject({
@@ -243,7 +209,7 @@ describe('session store', () => {
   it('returns to sign-in when the server ends the session', async () => {
     const api = fakeApi();
     const { useStore } = store(api);
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     api.onExpired?.();
     expect(crypto.releaseAll).toHaveBeenCalled();
     expect(crypto.clearAttachments).toHaveBeenCalled();
@@ -258,9 +224,10 @@ describe('session store', () => {
   it('keeps the session behind Face ID and saves every rotation', async () => {
     const api = fakeApi();
     const { useStore } = store(api);
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
-    expect(crypto.persistIdentity).toHaveBeenCalledWith(
-      'HANDLE',
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
+    expect(crypto.persistIdentityWithPreferences).toHaveBeenCalledWith(
+      useStore.getState().identity,
+      useStore.getState().preferencesKeyHandle,
       'user-1@https://c.test',
     );
     expect(lastSaved()).toMatchObject({
@@ -285,14 +252,14 @@ describe('session store', () => {
       .mockReturnValueOnce(second as unknown as ConcordApi);
     const useStore = createSessionStore(makeApi);
     useStore.setState({ stage: { kind: 'signed_out' } });
-    await useStore.getState().signIn('https://first.test', 'a', 'pw');
+    await useStore.getState().signIn('https://first.test', 'm@x.test', 'pw');
     expect(useStore.getState().api).toBe(first);
     const published: boolean[] = [];
     const unsubscribe = useStore.subscribe(state => {
       if (state.api === (second as unknown as ConcordApi))
         published.push(first.wsReconnect.active);
     });
-    await useStore.getState().signIn('https://second.test', 'b', 'pw');
+    await useStore.getState().signIn('https://second.test', 'm@x.test', 'pw');
     unsubscribe();
     expect(first.wsReconnect.retire).toHaveBeenCalledTimes(1);
     expect(published.length).toBeGreaterThan(0);
@@ -304,7 +271,7 @@ describe('session store', () => {
   it('retires the owned reconnect gate before expiry publishes signed-out state', async () => {
     const api = fakeApi();
     const { useStore } = store(api);
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     const published: boolean[] = [];
     const unsubscribe = useStore.subscribe(state => {
       if (state.stage.kind === 'signed_out' && state.api === null)
@@ -319,7 +286,7 @@ describe('session store', () => {
   it('retires the reconnect owner synchronously when sign-out begins', async () => {
     const api = fakeApi();
     const { useStore } = store(api);
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     let finishLogout!: () => void;
     api.logout.mockImplementationOnce(
       () =>
@@ -336,32 +303,32 @@ describe('session store', () => {
   });
 
   it('saves nothing when the device has no biometrics', async () => {
-    crypto.persistIdentity.mockRejectedValueOnce(new Error('no biometrics'));
+    crypto.persistIdentityWithPreferences.mockRejectedValueOnce(new Error('no biometrics'));
     const { useStore } = store(fakeApi());
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     expect(crypto.saveSession).not.toHaveBeenCalled();
     expect(useStore.getState().stage.kind).toBe('signed_in');
     expect(useStore.getState().notice).toMatch(/password next time/);
   });
 
   it('says when no fingerprint is enrolled, and clears the notice on sign-out', async () => {
-    crypto.persistIdentity.mockRejectedValueOnce(
+    crypto.persistIdentityWithPreferences.mockRejectedValueOnce(
       Object.assign(new Error('x'), { code: 'E_CONCORD_CRYPTO_NOBIOMETRICS' }),
     );
     const { useStore } = store(fakeApi());
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     expect(useStore.getState().notice).toMatch(/no fingerprint set up/);
     await useStore.getState().signOut();
     expect(useStore.getState().notice).toBeNull();
   });
 
   it('clears an old notice when a later sign-in saves', async () => {
-    crypto.persistIdentity.mockRejectedValueOnce(new Error('cancelled'));
+    crypto.persistIdentityWithPreferences.mockRejectedValueOnce(new Error('cancelled'));
     const { useStore } = store(fakeApi());
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     expect(useStore.getState().notice).not.toBeNull();
     useStore.setState({ stage: { kind: 'signed_out' }, api: null });
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     expect(useStore.getState().notice).toBeNull();
   });
 
@@ -371,15 +338,15 @@ describe('session store', () => {
     const { useStore, makeApi } = store(api);
     await useStore.getState().restore();
     expect(makeApi).toHaveBeenCalledWith('https://c.test', 'machine-1');
-    expect(crypto.loadIdentity).toHaveBeenCalledWith(
+    expect(crypto.loadIdentityWithPreferences).toHaveBeenCalledWith(
       'user-1@https://c.test',
       expect.any(String),
     );
     expect(api.resume).toHaveBeenCalledWith(SAVED);
     expect(useStore.getState()).toMatchObject({
       stage: { kind: 'signed_in', userId: 'user-1' },
-      identity: 'SAVED_HANDLE',
     });
+    expect(live.get(useStore.getState().identity as string)).toBe('saved key');
     expect(lastSaved()).toMatchObject({
       machineId: 'machine-1',
       refreshToken: 'rt-1',
@@ -396,12 +363,12 @@ describe('session store', () => {
         canResume: false,
       });
     }
-    expect(crypto.loadIdentity).not.toHaveBeenCalled();
+    expect(crypto.loadIdentityWithPreferences).not.toHaveBeenCalled();
   });
 
   it('keeps the saved session when Face ID is cancelled', async () => {
     crypto.loadSession.mockResolvedValueOnce(JSON.stringify(SAVED));
-    crypto.loadIdentity.mockRejectedValueOnce(
+    crypto.loadIdentityWithPreferences.mockRejectedValueOnce(
       Object.assign(new Error('x'), { code: 'E_CONCORD_CRYPTO_USERCANCELLED' }),
     );
     const api = fakeApi();
@@ -417,7 +384,7 @@ describe('session store', () => {
 
   it('revokes and forgets a session whose Face ID key is gone', async () => {
     crypto.loadSession.mockResolvedValueOnce(JSON.stringify(SAVED));
-    crypto.loadIdentity.mockRejectedValueOnce(
+    crypto.loadIdentityWithPreferences.mockRejectedValueOnce(
       Object.assign(new Error('x'), { code: 'E_CONCORD_CRYPTO_NOTFOUND' }),
     );
     const api = fakeApi();
@@ -443,7 +410,7 @@ describe('session store', () => {
     });
     const { useStore } = store(api);
     await useStore.getState().restore();
-    expect(crypto.releaseKey).toHaveBeenCalledWith('SAVED_HANDLE');
+    expect(live.size).toBe(0);
     expect(crypto.deleteSession).toHaveBeenCalled();
     // No stage names the account yet: the saved record does.
     expect(crypto.deleteIdentity).toHaveBeenCalledWith('user-1@https://c.test');
@@ -475,14 +442,15 @@ describe('session store', () => {
   it('never restores over a live session', async () => {
     const api = fakeApi();
     const { useStore } = store(api);
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
+    crypto.loadSession.mockClear();
     await useStore.getState().restore();
     expect(crypto.loadSession).not.toHaveBeenCalled();
   });
 
   it('forgets the saved session on sign-out', async () => {
     const { useStore } = store(fakeApi());
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     await useStore.getState().signOut();
     expect(crypto.deleteSession).toHaveBeenCalled();
     expect(crypto.deleteIdentity).toHaveBeenCalledWith('user-1@https://c.test');
@@ -493,7 +461,7 @@ describe('session store edges', () => {
   it('writes no token that rotates after sign-out', async () => {
     const api = fakeApi();
     const { useStore } = store(api);
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     const rotated = api.onRotated;
     await useStore.getState().signOut();
     crypto.saveSession.mockClear();
@@ -504,7 +472,7 @@ describe('session store edges', () => {
   it('retries a failed wipe on sign-out and says when it still fails', async () => {
     crypto.deleteSession.mockRejectedValue(new Error('keychain'));
     const { useStore } = store(fakeApi());
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     await useStore.getState().signOut();
     expect(crypto.deleteSession).toHaveBeenCalledTimes(2);
     expect(useStore.getState()).toMatchObject({
@@ -523,7 +491,7 @@ describe('session store edges', () => {
       })),
     });
     const { useStore } = store(api);
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     await useStore.getState().signOut();
     expect(crypto.deleteSession).toHaveBeenCalled();
     expect(crypto.deleteIdentity).not.toHaveBeenCalled();
@@ -532,7 +500,7 @@ describe('session store edges', () => {
 
   it('keeps the rotated record when the old session cannot be revoked offline', async () => {
     crypto.loadSession.mockResolvedValueOnce(JSON.stringify(SAVED));
-    crypto.loadIdentity.mockRejectedValueOnce(
+    crypto.loadIdentityWithPreferences.mockRejectedValueOnce(
       Object.assign(new Error('x'), { code: 'E_CONCORD_CRYPTO_NOTFOUND' }),
     );
     const api = fakeApi({
@@ -570,9 +538,9 @@ describe('session store edges', () => {
   });
 
   it('drops an older record when this sign-in cannot be kept', async () => {
-    crypto.persistIdentity.mockRejectedValueOnce(new Error('no biometrics'));
+    crypto.persistIdentityWithPreferences.mockRejectedValueOnce(new Error('no biometrics'));
     const { useStore } = store(fakeApi());
-    await useStore.getState().signIn('https://c.test', 'm', 'pw');
+    await useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     expect(crypto.deleteSession).toHaveBeenCalled();
   });
 
@@ -592,7 +560,7 @@ describe('session store edges', () => {
     useStore.setState({ api: null });
     finishResume();
     await restoring;
-    expect(crypto.releaseKey).toHaveBeenCalledWith('SAVED_HANDLE');
+    expect(live.size).toBe(0);
     expect(useStore.getState().stage.kind).not.toBe('signed_in');
   });
 });
@@ -600,7 +568,7 @@ describe('session store edges', () => {
 describe('session store unlock failures and races', () => {
   it('says so when Face ID is locked out, and keeps the record', async () => {
     crypto.loadSession.mockResolvedValueOnce(JSON.stringify(SAVED));
-    crypto.loadIdentity.mockRejectedValueOnce(
+    crypto.loadIdentityWithPreferences.mockRejectedValueOnce(
       Object.assign(new Error('x'), {
         code: 'E_CONCORD_CRYPTO_AUTHENTICATIONFAILED',
       }),
@@ -617,13 +585,13 @@ describe('session store unlock failures and races', () => {
 
   it('undoes an identity save that finishes after sign-out', async () => {
     let saved!: () => void;
-    crypto.persistIdentity.mockReturnValueOnce(
+    crypto.persistIdentityWithPreferences.mockReturnValueOnce(
       new Promise<void>(resolve => {
         saved = resolve;
       }),
     );
     const { useStore } = store(fakeApi());
-    const signingIn = useStore.getState().signIn('https://c.test', 'm', 'pw');
+    const signingIn = useStore.getState().signIn('https://c.test', 'm@x.test', 'pw');
     await new Promise(setImmediate);
     await useStore.getState().signOut();
     crypto.deleteIdentity.mockClear();
@@ -659,9 +627,9 @@ describe('describeError', () => {
     expect(describeError(new Error('Plain http is only allowed'))).toMatch(
       /server address/,
     );
-    expect(
-      describeError(new Error('Unsupported key derivation: pbkdf2')),
-    ).toMatch(/older key format/);
+    expect(describeError(new SignInStoppedError('Stopped here.'))).toBe(
+      'Stopped here.',
+    );
     expect(
       describeError(new Error('Concord native crypto is unavailable')),
     ).toMatch(/no secure encryption module/);

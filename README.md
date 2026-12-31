@@ -83,6 +83,9 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   refresh with one shared rotation and a single retry on 401, logout), the DM WebSocket,
   and `createSocket`, which opens every socket with the app's fixed origin
   `app://concord-mobile`. Servers must list that origin in `ALLOWED_ORIGINS`.
+  On iOS it uses the native `URLSessionWebSocketTask` transport in
+  `native/ConcordCrypto/Sources/ConcordWebSocket.swift`, which supports TLS 1.3;
+  Android uses React Native's WebSocket.
   Every request and the socket URL also carry the app's version (the bundle's marketing
   version as major.minor.patch) and platform (`X-Concord-Client-Version`,
   `X-Concord-Client-Platform`; `client_version`, `client_platform` on the socket), for the
@@ -204,10 +207,10 @@ has runtime evidence only for the exact OS recorded in its own artifact. Android
 minSdk is 26; the automated runtime guest is API 36, and other API levels are not
 covered by that run.
 
-Release builds are unsigned on purpose until a release key exists. New accounts
-and key upgrades use Argon2id exclusively; legacy PBKDF2 (600,000 iterations)
-accounts can unlock and upgrade to Argon2id under **You › Encryption Keys**
-(biometric persistence is deferred until upgraded).
+Release builds are unsigned on purpose until a release key exists. The password
+never leaves the phone: the app derives one value that signs in and another that
+opens the account key ([design](docs/superpowers/specs/2026-12-30-split-credential-mobile-design.md)).
+An account from before this change moves to it at its next sign-in with a password.
 
 ### Native validation
 
@@ -333,8 +336,9 @@ no entry there, so the check does not depend on local pre-commit hooks.
 
 ### Not built yet
 
-- Voice, video, push notifications, and server mention alerts (Servers tab, invite join, RBAC-gated `ServerDrawer`, live E2EE text `ChannelChatScreen`, encrypted attachment uploads [inline rendering DM-only], sensitive clipboard copy, iOS `.webm` tap-to-open/share fallback, and in-memory `GlobalSearchModal` are built, and `AlertsTab` shows pending friend requests and unread DMs; calling and push notifications remain to be wired).
+- Voice, video, push notifications, and server mention alerts (Servers tab, invite join, RBAC-gated `ServerDrawer`, live E2EE text `ChannelChatScreen`, encrypted attachment uploads and inline rendering, sensitive clipboard copy, iOS `.webm` tap-to-open/share fallback, and in-memory `GlobalSearchModal` are built, and `AlertsTab` shows pending friend requests and unread DMs; calling and push notifications remain to be wired).
 - WebAuthn (passkey) MFA.
+- MFA setup. When a server requires MFA at sign-up, the app warns before registration and sends the person to the desktop app to set it up.
 - Store-release CI.
 
 Scanner workflows are shared with the server repositories. The IOC-gated app

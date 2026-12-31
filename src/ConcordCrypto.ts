@@ -1,4 +1,5 @@
 import { NativeModules } from 'react-native';
+import { base64ToBytes } from './utils/base64url';
 
 /**
  * Opaque native key handle. Key bytes never cross into JavaScript, and the identity key
@@ -6,6 +7,12 @@ import { NativeModules } from 'react-native';
  * 4096-bit public key it passes, so the JS bundle is part of the trust boundary.
  */
 export type KeyHandle = string & { readonly __brand: 'ConcordKeyHandle' };
+
+/**
+ * What proves a sign-in in place of the password. The server keeps the field name `password`
+ * for it in some requests, so only this type tells the two apart.
+ */
+export type AuthText = string & { readonly __brand: 'ConcordAuthText' };
 
 export type KeyDerivationAlg = 'argon2id' | 'pbkdf2';
 
@@ -17,22 +24,10 @@ export type CreatedIdentity = {
   keyDerivationAlg: 'argon2id';
 };
 
-export type CreatedIdentityWithPreferences = CreatedIdentity & {
-  preferencesKeyHandle: KeyHandle;
-};
-
 export type UnlockedIdentity = {
   privateKeyHandle: KeyHandle;
   preferencesKeyHandle: KeyHandle;
   publicKeySpkiBase64: string;
-};
-
-export type RewrappedIdentity = {
-  publicKeySpkiBase64: string;
-  wrappedPrivateKeyBase64: string;
-  keyDerivationSalt: string;
-  keyDerivationAlg: 'argon2id';
-  preferencesKeyHandle: KeyHandle;
 };
 
 export type LoadedIdentityBundle = {
@@ -43,10 +38,7 @@ export type LoadedIdentityBundle = {
 
 export type NonmediaScope = 'channel' | 'dm';
 export type NonmediaBlobPurpose =
-  | 'preferences'
-  | 'saved_gifs'
-  | 'friend_organization'
-  | 'presence_overrides';
+  'preferences' | 'saved_gifs' | 'friend_organization' | 'presence_overrides';
 
 export type MessageV1Context = {
   realm: string;
@@ -161,11 +153,6 @@ type NativeCrypto = {
     keyDerivationAlg: string,
   ): Promise<unknown>;
   createIdentity(password: string): Promise<unknown>;
-  createIdentityWithPreferences(password: string): Promise<unknown>;
-  rewrapIdentityWithPassword(
-    privateKeyHandle: string,
-    newPassword: string,
-  ): Promise<unknown>;
   publicKeySpki(privateKeyHandle: string): Promise<unknown>;
   generateChannelKey(): Promise<unknown>;
   unwrapChannelKey(wrapped: string, privateKeyHandle: string): Promise<unknown>;
@@ -253,6 +240,19 @@ type NativeCrypto = {
     privateKeyHandle: string,
     wrapKeyHandle: string,
   ): Promise<unknown>;
+  createIdentityKey(): Promise<unknown>;
+  unwrapIdentityWithSplitWrapKey(
+    wrappedPrivateKeyBase64: string,
+    wrapKeyHandle: string,
+  ): Promise<unknown>;
+  reencryptBlob(
+    ciphertextBase64: string,
+    fromKeyHandle: string,
+    toKeyHandle: string,
+  ): Promise<unknown>;
+  randomBytes(count: number): Promise<unknown>;
+  saveAccountMemory(record: string): Promise<unknown>;
+  loadAccountMemory(): Promise<unknown>;
   decryptMessageV1(
     envelope: string,
     channelKeyHandle: string,
@@ -455,13 +455,15 @@ function base64url43(value: unknown): string {
 }
 
 function text(value: unknown): string {
-  if (typeof value !== 'string') throw new Error('Invalid native crypto output');
+  if (typeof value !== 'string')
+    throw new Error('Invalid native crypto output');
   return value;
 }
 
 function optionalString(value: unknown): string | null {
   if (value === null || value === undefined) return null;
-  if (typeof value !== 'string') throw new Error('Invalid native crypto output');
+  if (typeof value !== 'string')
+    throw new Error('Invalid native crypto output');
   return value;
 }
 
@@ -473,7 +475,8 @@ function count(value: unknown): number {
 }
 
 function flag(value: unknown): boolean {
-  if (typeof value !== 'boolean') throw new Error('Invalid native crypto output');
+  if (typeof value !== 'boolean')
+    throw new Error('Invalid native crypto output');
   return value;
 }
 
@@ -555,46 +558,6 @@ export async function createIdentity(
     wrappedPrivateKeyBase64: base64(record.wrappedPrivateKeyBase64),
     keyDerivationSalt: base64(record.keyDerivationSalt),
     keyDerivationAlg: 'argon2id',
-  };
-}
-
-export async function createIdentityWithPreferences(
-  password: string,
-): Promise<CreatedIdentityWithPreferences> {
-  assertValidUnicodeScalars(password);
-  const record = asRecord(
-    await native().createIdentityWithPreferences(password),
-  );
-  if (record.keyDerivationAlg !== 'argon2id') {
-    throw new Error('Invalid native crypto output');
-  }
-  return {
-    privateKeyHandle: handle(record.privateKeyHandle),
-    preferencesKeyHandle: handle(record.preferencesKeyHandle),
-    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
-    wrappedPrivateKeyBase64: base64(record.wrappedPrivateKeyBase64),
-    keyDerivationSalt: base64(record.keyDerivationSalt),
-    keyDerivationAlg: 'argon2id',
-  };
-}
-
-export async function rewrapIdentityWithPassword(
-  privateKey: KeyHandle,
-  newPassword: string,
-): Promise<RewrappedIdentity> {
-  assertValidUnicodeScalars(newPassword);
-  const record = asRecord(
-    await native().rewrapIdentityWithPassword(privateKey, newPassword),
-  );
-  if (record.keyDerivationAlg !== 'argon2id') {
-    throw new Error('Invalid native crypto output');
-  }
-  return {
-    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
-    wrappedPrivateKeyBase64: base64(record.wrappedPrivateKeyBase64),
-    keyDerivationSalt: base64(record.keyDerivationSalt),
-    keyDerivationAlg: 'argon2id',
-    preferencesKeyHandle: handle(record.preferencesKeyHandle),
   };
 }
 
@@ -798,7 +761,7 @@ export async function deriveSplitCredential(
   descriptorUtf8: string,
   authenticatedRealm: string,
 ): Promise<{
-  authProofBase64Url: string;
+  authProofBase64Url: AuthText;
   wrapKeyHandle: KeyHandle;
   preferencesKeyHandle: KeyHandle;
 }> {
@@ -811,7 +774,7 @@ export async function deriveSplitCredential(
     ),
   );
   return {
-    authProofBase64Url: base64url43(record.authProofBase64Url),
+    authProofBase64Url: base64url43(record.authProofBase64Url) as AuthText,
     wrapKeyHandle: handle(record.wrapKeyHandle),
     preferencesKeyHandle: handle(record.preferencesKeyHandle),
   };
@@ -881,6 +844,63 @@ export async function rewrapIdentityWithSplitWrapKey(
   return base64(
     await native().rewrapIdentityWithSplitWrapKey(privateKey, wrapKey),
   );
+}
+
+export type IdentityKey = {
+  privateKeyHandle: KeyHandle;
+  publicKeySpkiBase64: string;
+};
+
+function identityKey(value: unknown): IdentityKey {
+  const record = asRecord(value);
+  return {
+    privateKeyHandle: handle(record.privateKeyHandle),
+    publicKeySpkiBase64: base64(record.publicKeySpkiBase64),
+  };
+}
+
+/** A new account key without a wrap: wrap it with `rewrapIdentityWithSplitWrapKey`. */
+export async function createIdentityKey(): Promise<IdentityKey> {
+  return identityKey(await native().createIdentityKey());
+}
+
+/** Opens an account key that `rewrapIdentityWithSplitWrapKey` wrapped. */
+export async function unwrapIdentityWithSplitWrapKey(
+  wrappedPrivateKeyBase64: string,
+  wrapKey: KeyHandle,
+): Promise<IdentityKey> {
+  return identityKey(
+    await native().unwrapIdentityWithSplitWrapKey(
+      wrappedPrivateKeyBase64,
+      wrapKey,
+    ),
+  );
+}
+
+/** Moves a document to another preferences key without reading it as text. */
+export async function reencryptBlob(
+  ciphertextBase64: string,
+  fromKey: KeyHandle,
+  toKey: KeyHandle,
+): Promise<string> {
+  return base64(await native().reencryptBlob(ciphertextBase64, fromKey, toKey));
+}
+
+export async function randomBase64(size: 16 | 32): Promise<string> {
+  const value = base64(await native().randomBytes(size));
+  // 16 bytes are 24 characters, 32 bytes are 44.
+  if (value.length !== (size === 16 ? 24 : 44))
+    throw new Error('Invalid native crypto output');
+  return value;
+}
+
+/** The record of src/e2ee/accountMemory.ts. Null only when nothing was ever stored. */
+export async function loadAccountMemory(): Promise<string | null> {
+  return optionalString(await native().loadAccountMemory());
+}
+
+export async function saveAccountMemory(record: string): Promise<void> {
+  await native().saveAccountMemory(record);
 }
 
 export async function decryptMessageV1(
@@ -1249,7 +1269,9 @@ export async function uploadAttachmentChunk(
   };
 }
 
-export async function resetAttachmentUpload(uploadId: KeyHandle): Promise<void> {
+export async function resetAttachmentUpload(
+  uploadId: KeyHandle,
+): Promise<void> {
   await native().resetAttachmentUpload(uploadId);
 }
 
@@ -1582,4 +1604,71 @@ export async function pickAttachment(
     throw new TypeError('Invalid picked attachment response');
   }
   return { uri, name, mimeType, size };
+}
+
+/**
+ * Samples a 32x32 downscale of an image natively (no redirects/cookies, 2 MiB and
+ * 4096x4096 caps) as straight RGBA bytes. Returns null when the native method is
+ * unavailable (e.g. Jest) or decoding fails.
+ */
+export async function sampleImagePixels(
+  uri: string,
+  headers?: Record<string, string>,
+): Promise<Uint8Array | null> {
+  const mod = NativeModules.ConcordCryptoModule as
+    | {
+        sampleImagePixels?: (
+          u: string,
+          h: Record<string, string>,
+        ) => Promise<unknown>;
+      }
+    | undefined;
+  if (typeof mod?.sampleImagePixels !== 'function') {
+    return null;
+  }
+  const raw = await mod.sampleImagePixels(uri, headers ?? {});
+  if (typeof raw !== 'string') return null;
+  const pixels = base64ToBytes(raw);
+  return pixels.length === 32 * 32 * 4 ? pixels : null;
+}
+
+export type LinkPreviewHopResponse = {
+  status: number;
+  location: string | null;
+  contentType: string;
+  bodyBase64: string;
+  truncated: boolean;
+};
+
+/**
+ * Performs a single SSRF-checked HTTPS GET hop natively (no redirects, no cookies,
+ * Tier 1/Tier 2 egress IP blocking, bounded body size).
+ */
+export async function fetchLinkPreviewHop(
+  url: string,
+  headers: Record<string, string>,
+  maxBytes: number,
+): Promise<LinkPreviewHopResponse> {
+  const mod = NativeModules.ConcordCryptoModule as
+    | {
+        fetchLinkPreviewHop?: (
+          u: string,
+          h: Record<string, string>,
+          m: number,
+        ) => Promise<unknown>;
+      }
+    | undefined;
+  if (typeof mod?.fetchLinkPreviewHop !== 'function') {
+    throw Object.assign(new Error('Link preview fetcher unavailable'), {
+      code: 'E_CONCORD_PREVIEW_UNAVAILABLE',
+    });
+  }
+  const rec = asRecord(await mod.fetchLinkPreviewHop(url, headers, maxBytes));
+  return {
+    status: count(rec.status),
+    location: optionalString(rec.location),
+    contentType: typeof rec.contentType === 'string' ? rec.contentType : '',
+    bodyBase64: typeof rec.bodyBase64 === 'string' ? rec.bodyBase64 : '',
+    truncated: rec.truncated === true,
+  };
 }

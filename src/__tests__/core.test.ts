@@ -11,6 +11,8 @@ import {
   WsReconnectCooldownError,
   WsReconnectGate,
 } from '../core/wsEventBudget';
+import { authText, keyFields, signInFields } from './support/signInFields';
+import { describeError } from '../state/session';
 
 const ME = 'user-mobile';
 const PEER = 'user-peer';
@@ -49,7 +51,10 @@ function fakeFetch(routes: Record<string, Route>) {
         credentials: init.credentials,
         body,
       });
-      const route = routes[key];
+      const route =
+        key === 'GET /client/config'
+          ? () => [200, { minVersion: '' }] as [number, unknown]
+          : routes[key];
       const [status, json] = route ? route(body) : [404, { code: 'not_found' }];
       return {
         ok: status >= 200 && status < 300,
@@ -95,6 +100,102 @@ class FakeSocket implements SocketLike {
 }
 
 describe('ConcordApi', () => {
+  const MFA_SETUP_BODY = {
+    error: 'MFA setup is required before using this account',
+    error_code: 'mfa_setup_required',
+  };
+
+  // Signs in, then has the server refuse a protected route with a 403 body.
+  async function refusal(
+    route: string,
+    body: unknown,
+    read: (api: ConcordApi) => Promise<unknown>,
+    extraRoutes: Parameters<typeof fakeFetch>[0] = {},
+  ) {
+    const { impl, calls } = fakeFetch({
+      'POST /auth/login': () => [
+        200,
+        {
+          access_token: 'a1',
+          refresh_token: 'r1',
+          session_id: 's1',
+          user: { id: ME },
+          e2ee_keys: {
+            wrapped_private_key: 'V1JBUA==', // pragma: allowlist secret
+            key_derivation_salt: 'U0FMVA==',
+            key_derivation_alg: 'argon2id',
+          },
+        },
+      ],
+      [route]: () => [403, body],
+      ...extraRoutes,
+    });
+    const api = new ConcordApi('https://api.example.test', MACHINE, impl);
+    await api.login(signInFields('m@example.test'));
+    const error = await read(api).catch(e => e);
+    expect(calls.map(c => c.key)).toContain(route);
+    expect(error).toBeInstanceOf(ApiError);
+    return error as ApiError;
+  }
+
+  it.each([
+    [
+      'DM conversations',
+      'GET /dm/conversations',
+      (api: ConcordApi) => api.listDmConversations(),
+    ],
+    ['servers', 'GET /servers', (api: ConcordApi) => api.listServers()],
+  ])(
+    'tells an account without MFA how to enrol when listing %s is refused',
+    async (_name, route, read) => {
+      expect(describeError(await refusal(route, MFA_SETUP_BODY, read))).toBe(
+        'This server requires two-step verification. Set up an authenticator app in the Concord Voice desktop app, then log out here and log in again.',
+      );
+    },
+  );
+
+  // Setting up MFA on another device locks sessions that are older than it.
+  it.each([
+    [
+      'asks for a new login when the session is older than MFA',
+      'mfa_upgrade_required',
+      'mfa_upgrade_required',
+      'Two-step verification is now on for this account. Log out here and log in again.',
+    ],
+    [
+      'control: never shows other server text from `error`',
+      'Server says hello',
+      undefined,
+      'This server does not accept this app yet.',
+    ],
+  ])('%s', async (_name, serverError, code, text) => {
+    const error = await refusal(
+      'POST /auth/refresh',
+      { error: serverError, message: 'Please verify your identity.' },
+      api => api.listServers(),
+      { 'GET /servers': () => [401, { error: 'expired' }] },
+    );
+    expect(error.code).toBe(code);
+    expect(describeError(error)).toBe(text);
+  });
+
+  // Negative controls: these pass before and after the fix.
+  it.each([
+    [
+      'keeps `code` when the body also has `error_code`',
+      { code: 'CLIENT_VERSION_TOO_OLD', error_code: 'mfa_setup_required' },
+      'CLIENT_VERSION_TOO_OLD',
+    ],
+    [
+      'ignores a non-string `error_code`',
+      { error_code: ['mfa_setup_required'] },
+      undefined,
+    ],
+  ])('control: %s', async (_name, body, code) => {
+    const error = await refusal('GET /servers', body, api => api.listServers());
+    expect(error.code).toBe(code);
+  });
+
   it('signs up, logs in and distributes a DM key with recipient versions', async () => {
     const { impl, calls } = fakeFetch({
       'POST /auth/register': () => [201, { pending_id: 'pending-1' }],
@@ -141,10 +242,10 @@ describe('ConcordApi', () => {
     const pending = await api.register({
       email: 'm@example.test',
       username: 'mobile',
-      password: 'synthetic-pass', // pragma: allowlist secret
+      auth: authText('A'),
+      pendingAuth: authText('B'),
       publicKey: 'UEs=',
-      wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
-      keyDerivationSalt: 'U0FMVA==',
+      keyFields,
       ageConfirmed: true,
       termsAccepted: true,
       privacyAccepted: true,
@@ -152,26 +253,27 @@ describe('ConcordApi', () => {
     expect(calls.find(c => c.key === 'POST /auth/register')?.body).toEqual({
       email: 'm@example.test',
       username: 'mobile',
-      password: 'synthetic-pass', // pragma: allowlist secret
+      password: authText('A'),
+      pending_auth: authText('B'),
       age_confirmation: true,
       terms_accepted: true,
       privacy_accepted: true,
       public_key: 'UEs=',
-      wrapped_private_key: 'V1JBUA==', // pragma: allowlist secret
-      key_derivation_salt: 'U0FMVA==',
-      key_derivation_alg: 'argon2id',
+      ...keyFields,
     });
     await api.confirm(pending, '123456');
     expect(api.userId).toBe(ME);
-    expect(await api.login('m@example.test', 'synthetic-pass')).toEqual({
+    expect(await api.login(signInFields('m@example.test'))).toEqual({
       kind: 'signed_in',
       keys: {
         wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
         keyDerivationSalt: 'U0FMVA==',
         keyDerivationAlg: 'argon2id',
+        names: [ME],
       },
     });
-    expect(calls.find(c => c.key === 'POST /auth/login')?.body).toMatchObject({
+    expect(calls.find(c => c.key === 'POST /auth/login')?.body).toEqual({
+      ...signInFields('m@example.test'),
       remember_me: true,
     });
     const peer = await api.findUserId('peer');
@@ -211,10 +313,10 @@ describe('ConcordApi', () => {
       api.register({
         email: 'm@example.test',
         username: 'mobile',
-        password: 'x'.repeat(12),
+        auth: authText('A'),
+        pendingAuth: authText('B'),
         publicKey: 'UEs=',
-        wrappedPrivateKey: 'V1JBUA==', // pragma: allowlist secret
-        keyDerivationSalt: 'U0FMVA==',
+        keyFields,
         ageConfirmed: true,
         termsAccepted: false,
         privacyAccepted: true,
@@ -253,7 +355,7 @@ describe('ConcordApi', () => {
           : [401, { code: 'invalid_code' }],
     });
     const api = new ConcordApi('https://api.example.test', MACHINE, impl);
-    expect(await api.login('e', 'p')).toEqual({
+    expect(await api.login(signInFields())).toEqual({
       kind: 'mfa',
       challengeToken: 'chal',
       methods: ['totp', 'email'],
@@ -263,8 +365,10 @@ describe('ConcordApi', () => {
     await expect(
       api.verifyMfa('chal', 'email', '000000'),
     ).rejects.toMatchObject({ status: 401 });
-    const keys = await api.verifyMfa('chal', 'email', '424242');
-    expect(keys.keyDerivationAlg).toBe('argon2id');
+    expect(await api.verifyMfa('chal', 'email', '424242')).toMatchObject({
+      kind: 'signed_in',
+      keys: { keyDerivationAlg: 'argon2id' },
+    });
     expect(api.userId).toBe(ME);
     expect(calls.find(c => c.key === 'POST /auth/mfa/verify')?.body).toEqual({
       mfa_challenge_token: 'chal',
@@ -339,7 +443,7 @@ describe('ConcordApi', () => {
       ],
     });
     await expect(api.conversations()).rejects.toThrow('Not signed in');
-    await api.login('e', 'p');
+    await api.login(signInFields());
     expect(await api.conversations()).toEqual([
       { id: 'd1', title: 'Peer P', unreadCount: 3, lastActivity: 't1' },
       { id: 'd2', title: 'Team', unreadCount: 0, lastActivity: 't2' },
@@ -362,7 +466,7 @@ describe('ConcordApi', () => {
           ? [200, { ticket: 'tkt' }]
           : [401, { code: 'token_expired' }],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     expect(await Promise.all([api.wsTicket(), api.wsTicket()])).toEqual([
       'tkt',
       'tkt',
@@ -453,7 +557,7 @@ describe('ConcordApi', () => {
       ],
       'POST /dm/conversations/c1/read': () => [200, {}],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     expect(await api.dmKey('c1')).toEqual({
       wrappedKey: 'd3JhcA==',
       keyVersion: 4,
@@ -534,7 +638,7 @@ describe('ConcordApi', () => {
       ],
       'GET /klipy/gifs/items?slugs=boom&format_filter=gif': () => [500, {}],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     const gif = await api.gif('cat-1');
     expect(gif).toEqual({
       uri: `https://api.example.test/api/v1/klipy/media?url=${encodeURIComponent(
@@ -574,7 +678,7 @@ describe('ConcordApi', () => {
 
   it('hands out the attachment download with the session headers', async () => {
     const { api, calls } = signedIn({});
-    await api.login('e', 'p');
+    await api.login(signInFields());
     const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
     const { url, headers } = await api.attachmentRequest(id);
     expect(url).toBe(`https://api.example.test/api/v1/media/attachments/${id}`);
@@ -628,7 +732,7 @@ describe('ConcordApi', () => {
     const now = jest.spyOn(Date, 'now');
     try {
       now.mockReturnValue(1_000_000);
-      await api.login('e', 'p');
+      await api.login(signInFields());
       const uri = 'https://api.example.test/api/v1/klipy/media?url=x';
       // Fresh: no rotation. A 401 from the GIF proxy may be KLIPY's, so none then either.
       expect((await api.mediaSource(uri)).headers.Authorization).toBe(
@@ -652,7 +756,7 @@ describe('ConcordApi', () => {
     const { api } = signedIn({
       'GET /users/me/privacy': () => [200, { privacy: {} }],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     expect(await api.loadGifsAutomatically()).toBe(false);
   });
 
@@ -666,7 +770,7 @@ describe('ConcordApi', () => {
     expect(api.saved()).toBeNull();
     const rotated = jest.fn();
     api.onRotated = rotated;
-    await api.login('e', 'p');
+    await api.login(signInFields());
     await api.refresh();
     expect(rotated).toHaveBeenCalledTimes(2);
     const saved = api.saved();
@@ -724,7 +828,7 @@ describe('ConcordApi', () => {
       'POST /auth/refresh': () => [401, { code: 'invalid_refresh' }],
       'POST /auth/ws-ticket': () => [401, { code: 'token_expired' }],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     const expired = jest.fn();
     api.onExpired = expired;
     await expect(api.wsTicket()).rejects.toMatchObject({ status: 401 });
@@ -750,7 +854,7 @@ describe('ConcordApi', () => {
       },
       'POST /auth/mfa/verify': () => [401, { code: 'invalid_code' }],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     await expect(api.wsTicket()).rejects.toMatchObject({ status: 401 });
     expect(tickets).toBe(2);
     await expect(api.verifyMfa('c', 'totp', '1')).rejects.toMatchObject({
@@ -788,7 +892,7 @@ describe('ConcordApi', () => {
       MACHINE,
       slow as unknown as typeof fetch,
     );
-    await racing.login('e', 'p');
+    await racing.login(signInFields());
     const rotation = racing.refresh();
     await racing.logout();
     release();
@@ -801,7 +905,7 @@ describe('ConcordApi', () => {
       'POST /auth/logout': () => [500, {}],
     });
     await api.logout();
-    await api.login('e', 'p');
+    await api.login(signInFields());
     await expect(api.logout()).rejects.toMatchObject({ status: 500 });
     expect(() => api.userId).toThrow('Not signed in');
     const logout = calls.find(c => c.key === 'POST /auth/logout');
@@ -816,7 +920,7 @@ describe('ConcordApi', () => {
         { access_token: 'a2', refresh_token: 'r2', session_id: 's2' },
       ],
     });
-    await api.login('e', 'p');
+    await api.login(signInFields());
     const owner = api.wsReconnect;
     owner.recordOverload(30000);
     expect(() => owner.assertCanOpen()).toThrow(WsReconnectCooldownError);
@@ -833,7 +937,7 @@ describe('ConcordApi', () => {
       const { api } = signedIn({
         'POST /auth/refresh': () => [401, { code: 'invalid_refresh' }],
       });
-      await api.login('e', 'p');
+      await api.login(signInFields());
       const owner = api.wsReconnect;
       const activeAtExpiry: boolean[] = [];
       if (observeExpiry)
@@ -867,7 +971,7 @@ describe('ConcordApi', () => {
       MACHINE,
       delayed as unknown as typeof fetch,
     );
-    await api.login('e', 'p');
+    await api.login(signInFields());
     const owner = api.wsReconnect;
     expect(owner.active).toBe(true);
     const loggingOut = api.logout();
@@ -942,7 +1046,7 @@ describe('ConcordApi', () => {
                 reject(new Error('aborted')),
               ),
             ),
-        } as unknown as Response),
+        }) as unknown as Response,
     );
     const api = new ConcordApi(
       'http://localhost:8080',
@@ -960,7 +1064,7 @@ describe('ConcordApi', () => {
           ok: true,
           status: 200,
           json: () => Promise.reject(new TypeError('network lost')),
-        } as unknown as Response),
+        }) as unknown as Response,
     );
     const api = new ConcordApi(
       'http://localhost:8080',
@@ -1021,7 +1125,7 @@ describe('ConcordApi', () => {
             ok: status < 300,
             status,
             json: () => Promise.reject(new SyntaxError('Unexpected token')),
-          } as unknown as Response),
+          }) as unknown as Response,
       ) as unknown as typeof fetch;
     const failing = new ConcordApi(
       'http://localhost:8080',
@@ -1042,7 +1146,7 @@ describe('ConcordApi', () => {
       'GET /users/search?q=x': () => [200, { users: ['not-an-object'] }],
     });
     const api = new ConcordApi('https://api.example.test', MACHINE, impl);
-    await expect(api.login('e', 'p')).rejects.toThrow('Invalid API response');
+    await expect(api.login(signInFields())).rejects.toThrow('Invalid API response');
     await expect(api.findUserId('x')).rejects.toThrow('Invalid API response');
     expect(calls.every(c => c.headers.Authorization === undefined)).toBe(true);
   });
@@ -1095,7 +1199,10 @@ describe('DmSocket', () => {
     const live: string[] = [];
     dm.onMessage = m => live.push(m.id);
     const reply = dm.nextMessage(CONV, PEER);
-    expect(await dm.send(CONV, 'c', 1, 'n1')).toBe('m1');
+    expect(await dm.send(CONV, 'c', 1, 'n1')).toEqual({
+      id: 'm1',
+      attachments: [],
+    });
     expect(await reply).toEqual({
       id: 'm2',
       conversationId: CONV,
@@ -1210,12 +1317,10 @@ describe('DmSocket', () => {
       () => (socket = new FakeSocket(() => undefined)),
     );
 
-    const refused = dm
-      .send(CAPACITY_CONV, 'first', 1, 'nonce-refused')
-      .then(
-        value => ({ state: 'resolved' as const, value }),
-        error => ({ state: 'rejected' as const, error }),
-      );
+    const refused = dm.send(CAPACITY_CONV, 'first', 1, 'nonce-refused').then(
+      value => ({ state: 'resolved' as const, value }),
+      error => ({ state: 'rejected' as const, error }),
+    );
     const accepted = dm.send(OTHER_CONV, 'second', 1, 'nonce-accepted').then(
       value => ({ state: 'resolved' as const, value }),
       error => ({ state: 'rejected' as const, error }),
@@ -1225,7 +1330,10 @@ describe('DmSocket', () => {
       conversation_id: CAPACITY_CONV,
       nonce: 'nonce-refused',
     });
-    socket.emit('dm_message_ack', { nonce: 'nonce-accepted', id: 'accepted-id' });
+    socket.emit('dm_message_ack', {
+      nonce: 'nonce-accepted',
+      id: 'accepted-id',
+    });
 
     const refusedResult = await refused;
     expect(refusedResult.state).toBe('rejected');
@@ -1237,7 +1345,7 @@ describe('DmSocket', () => {
     }
     await expect(accepted).resolves.toEqual({
       state: 'resolved',
-      value: 'accepted-id',
+      value: { id: 'accepted-id', attachments: [] },
     });
   });
 
@@ -1251,20 +1359,25 @@ describe('DmSocket', () => {
     const oversizedNonce = '€'.repeat(43);
     expect(oversizedNonce.length).toBeLessThan(128);
 
-    const pending = dm.send(CAPACITY_CONV, 'ciphertext', 1, oversizedNonce).then(
-      value => ({ state: 'resolved' as const, value }),
-      error => ({ state: 'rejected' as const, error }),
-    );
+    const pending = dm
+      .send(CAPACITY_CONV, 'ciphertext', 1, oversizedNonce)
+      .then(
+        value => ({ state: 'resolved' as const, value }),
+        error => ({ state: 'rejected' as const, error }),
+      );
     socket.emit('error', {
       code: 'message_storage_capacity',
       conversation_id: CAPACITY_CONV,
       nonce: oversizedNonce,
     });
-    socket.emit('dm_message_ack', { nonce: oversizedNonce, id: 'ack-after-invalid-refusal' });
+    socket.emit('dm_message_ack', {
+      nonce: oversizedNonce,
+      id: 'ack-after-invalid-refusal',
+    });
 
     await expect(pending).resolves.toEqual({
       state: 'resolved',
-      value: 'ack-after-invalid-refusal',
+      value: { id: 'ack-after-invalid-refusal', attachments: [] },
     });
   });
 
@@ -1275,10 +1388,12 @@ describe('DmSocket', () => {
       () => (socket = new FakeSocket(() => undefined)),
     );
 
-    const pending = dm.send(CAPACITY_CONV, 'ciphertext', 1, 'nonce-legacy').then(
-      value => ({ state: 'resolved' as const, value }),
-      error => ({ state: 'rejected' as const, error }),
-    );
+    const pending = dm
+      .send(CAPACITY_CONV, 'ciphertext', 1, 'nonce-legacy')
+      .then(
+        value => ({ state: 'resolved' as const, value }),
+        error => ({ state: 'rejected' as const, error }),
+      );
     socket.emit('error', { code: 'message_storage_capacity' });
 
     const result = await pending;
@@ -1677,7 +1792,10 @@ describe('DmSocket budget compatibility and native ownership', () => {
     expect(dropped).not.toHaveBeenCalled();
     expect(socket.sent).toHaveLength(1);
     socket.ack();
-    await expect(observed).resolves.toBe('budget-ack');
+    await expect(observed).resolves.toEqual({
+      id: 'budget-ack',
+      attachments: [],
+    });
     expect(settled).toHaveBeenCalledTimes(1);
     expect(settled).toHaveBeenCalledWith('ack');
     expect(jest.getTimerCount()).toBe(0);
@@ -1725,7 +1843,10 @@ describe('DmSocket budget compatibility and native ownership', () => {
     // A new explicit action is allowed; the advisory creates no operation cooldown.
     const manual = dm.send(CONV, 'new-cipher', 3, 'manual-nonce');
     socket.ack('manual-nonce');
-    await expect(manual).resolves.toBe('budget-ack');
+    await expect(manual).resolves.toEqual({
+      id: 'budget-ack',
+      attachments: [],
+    });
     expect(socket.sent).toHaveLength(3);
     dm.close();
   });

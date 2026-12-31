@@ -192,61 +192,6 @@ class ConcordCryptoService(
     }
   }
 
-  fun createIdentityWithPreferences(password: String): Map<String, String> {
-    ConcordCrypto.validateUnicodeScalars(password)
-    val salt = ConcordCrypto.randomBytes(16)
-    val prefsSalt = salt + ConcordCrypto.PREFERENCES_DOMAIN_SEPARATOR
-    val wrappingKey = derive(password, salt)
-    val prefsKey =
-      try {
-        derive(password, prefsSalt)
-      } finally {
-        prefsSalt.fill(0)
-      }
-    try {
-      val pair = ConcordCrypto.generateRSAKeyPair()
-      val spki = ConcordCrypto.spki(pair.public)
-      val wrapped = ConcordCrypto.wrapPrivateKey(pair.private, wrappingKey)
-      return mapOf(
-        "privateKeyHandle" to store.add(ConcordKeyStore.Entry.RsaPrivate(pair.private)),
-        "preferencesKeyHandle" to store.add(ConcordKeyStore.Entry.PreferencesKey(prefsKey)),
-        "publicKeySpkiBase64" to encode(spki),
-        "wrappedPrivateKeyBase64" to encode(wrapped),
-        "keyDerivationSalt" to encode(salt),
-        "keyDerivationAlg" to "argon2id",
-      )
-    } finally {
-      wrappingKey.fill(0)
-    }
-  }
-
-  fun rewrapIdentityWithPassword(privateKeyHandle: String, newPassword: String): Map<String, String> {
-    ConcordCrypto.validateUnicodeScalars(newPassword)
-    val privateKey = store.rsaPrivate(privateKeyHandle)
-    val salt = ConcordCrypto.randomBytes(16)
-    val prefsSalt = salt + ConcordCrypto.PREFERENCES_DOMAIN_SEPARATOR
-    val wrappingKey = derive(newPassword, salt)
-    val prefsKey =
-      try {
-        derive(newPassword, prefsSalt)
-      } finally {
-        prefsSalt.fill(0)
-      }
-    try {
-      val spki = ConcordCrypto.spki(privateKey)
-      val wrapped = ConcordCrypto.wrapPrivateKey(privateKey, wrappingKey)
-      return mapOf(
-        "publicKeySpkiBase64" to encode(spki),
-        "wrappedPrivateKeyBase64" to encode(wrapped),
-        "keyDerivationSalt" to encode(salt),
-        "keyDerivationAlg" to "argon2id",
-        "preferencesKeyHandle" to store.add(ConcordKeyStore.Entry.PreferencesKey(prefsKey)),
-      )
-    } finally {
-      wrappingKey.fill(0)
-    }
-  }
-
   fun publicKeySpki(privateKeyHandle: String): String =
     encode(ConcordCrypto.spki(store.rsaPrivate(privateKeyHandle)))
 
@@ -372,6 +317,39 @@ class ConcordCryptoService(
 
   fun rewrapIdentityWithSplitWrapKey(privateKeyHandle: String, wrapKeyHandle: String): String =
     encode(ConcordCrypto.wrapPrivateKey(store.rsaPrivate(privateKeyHandle), store.splitWrapKey(wrapKeyHandle)))
+
+  /** A new account key without a wrap: the caller wraps it under a split credential. */
+  fun createIdentityKey(): Map<String, String> {
+    val pair = ConcordCrypto.generateRSAKeyPair()
+    return identityOf(pair.private)
+  }
+
+  /** Opens an account key that [rewrapIdentityWithSplitWrapKey] wrapped. */
+  fun unwrapIdentityWithSplitWrapKey(wrappedPrivateKeyBase64: String, wrapKeyHandle: String): Map<String, String> =
+    identityOf(ConcordCrypto.unwrapPrivateKey(decode(wrappedPrivateKeyBase64), store.splitWrapKey(wrapKeyHandle)))
+
+  private fun identityOf(privateKey: PrivateKey): Map<String, String> {
+    val spki = ConcordCrypto.spki(privateKey)
+    return mapOf(
+      "privateKeyHandle" to store.add(ConcordKeyStore.Entry.RsaPrivate(privateKey)),
+      "publicKeySpkiBase64" to encode(spki),
+    )
+  }
+
+  /** Moves a document to another preferences key, byte for byte: it is never read as text. */
+  fun reencryptBlob(ciphertextBase64: String, fromKeyHandle: String, toKeyHandle: String): String {
+    val plaintext = ConcordCrypto.open(decode(ciphertextBase64), store.preferencesKey(fromKeyHandle))
+    try {
+      return encode(ConcordCrypto.seal(plaintext, store.preferencesKey(toKeyHandle)))
+    } finally {
+      plaintext.fill(0)
+    }
+  }
+
+  fun randomBytes(count: Int): String {
+    if (count !in 16..32) fail(Failure.INVALIDINPUT)
+    return encode(ConcordCrypto.randomBytes(count))
+  }
 
   fun decryptMessageV1(envelope: String, channelKeyHandle: String, fields: List<Any>): String =
     ConcordCrypto.decodeStrictUtf8(

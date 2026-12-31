@@ -12,6 +12,8 @@ import UniformTypeIdentifiers
 final class ConcordCryptoModule: NSObject, RCTInvalidating {
   private let service = ConcordCryptoService()
   private let sessions = ConcordSessionKeychain()
+  /// What this device knows about servers and accounts (src/e2ee/accountMemory.ts).
+  private let accountMemory = ConcordSessionKeychain(service: "com.concordvoice.accounts")
   private let bindingStore = ConcordSessionBindingStore()
   // Argon2id holds 64 MiB for a few hundred milliseconds; keep it off the JS and main threads.
   private let queue = DispatchQueue(label: "com.concordvoice.mobile.crypto")
@@ -128,27 +130,6 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     run(resolve, reject) {
       let clean = try ConcordCrypto.validateUnicodeScalars(password)
       return try self.service.createIdentity(password: clean)
-    }
-  }
-
-  @objc func createIdentityWithPreferences(
-    _ password: NSString, resolve: @escaping RCTPromiseResolveBlock,
-    reject: @escaping RCTPromiseRejectBlock
-  ) {
-    run(resolve, reject) {
-      let clean = try ConcordCrypto.validateUnicodeScalars(password)
-      return try self.service.createIdentityWithPreferences(password: clean)
-    }
-  }
-
-  @objc func rewrapIdentityWithPassword(
-    _ privateKeyHandle: String, newPassword: NSString,
-    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
-  ) {
-    run(resolve, reject) {
-      let clean = try ConcordCrypto.validateUnicodeScalars(newPassword)
-      return try self.service.rewrapIdentityWithPassword(
-        privateKeyHandle: privateKeyHandle, newPassword: clean)
     }
   }
 
@@ -319,6 +300,25 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     }
   }
 
+  @objc func saveAccountMemory(
+    _ record: String, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: sessionQueue) {
+      try self.accountMemory.save(record)
+      return NSNull()
+    }
+  }
+
+  @objc func loadAccountMemory(
+    _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: sessionQueue) {
+      guard let record = try self.accountMemory.load() else { return NSNull() }
+      return record
+    }
+  }
+
   @objc func deleteSession(
     _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
   ) {
@@ -454,6 +454,42 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     run(resolve, reject) {
       try self.service.rewrapIdentityWithSplitWrapKey(
         privateKeyHandle: privateKeyHandle, wrapKeyHandle: wrapKeyHandle)
+    }
+  }
+
+  @objc func createIdentityKey(
+    _ resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) { try self.service.createIdentityKey() }
+  }
+
+  @objc func unwrapIdentityWithSplitWrapKey(
+    _ wrappedPrivateKeyBase64: String, wrapKeyHandle: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.unwrapIdentityWithSplitWrapKey(
+        wrappedPrivateKeyBase64: wrappedPrivateKeyBase64, wrapKeyHandle: wrapKeyHandle)
+    }
+  }
+
+  @objc func reencryptBlob(
+    _ ciphertextBase64: String, fromKeyHandle: String, toKeyHandle: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      try self.service.reencryptBlob(
+        ciphertextBase64: ciphertextBase64, fromKeyHandle: fromKeyHandle, toKeyHandle: toKeyHandle)
+    }
+  }
+
+  @objc func randomBytes(
+    _ count: Double, resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject) {
+      guard let exact = Int(exactly: count) else { throw ConcordCryptoError.invalidInput }
+      return try self.service.randomBytes(count: exact)
     }
   }
 
@@ -1091,6 +1127,73 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
         }
       }
       reject("E_CONCORD_CRYPTO_AUTHENTICATIONFAILED", "Crypto operation failed", nil)
+    }
+  }
+
+  /// Each sample blocks on a download, so a long member list must not take a thread per avatar.
+  private static let imageSampleQueue: OperationQueue = {
+    let queue = OperationQueue()
+    queue.maxConcurrentOperationCount = 4
+    queue.qualityOfService = .utility
+    return queue
+  }()
+
+  @objc(sampleImagePixels:headers:resolve:reject:)
+  func sampleImagePixels(
+    _ uri: String,
+    headers: NSDictionary,
+    resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    var stringHeaders: [String: String] = [:]
+    for (k, v) in headers {
+      if let ks = k as? String, let vs = v as? String {
+        stringHeaders[ks] = vs
+      }
+    }
+    Self.imageSampleQueue.addOperation {
+      guard let sample = ConcordImagePixelSampler.sample(uri: uri, headers: stringHeaders) else {
+        resolve(NSNull())
+        return
+      }
+      resolve(sample.base64EncodedString())
+    }
+  }
+
+  @objc(fetchLinkPreviewHop:headers:maxBytes:resolve:reject:)
+  func fetchLinkPreviewHop(
+    _ url: String,
+    headers: NSDictionary,
+    maxBytes: Double,
+    resolve: @escaping RCTPromiseResolveBlock,
+    reject: @escaping RCTPromiseRejectBlock
+  ) {
+    var stringHeaders: [String: String] = [:]
+    for (k, v) in headers {
+      if let ks = k as? String, let vs = v as? String {
+        stringHeaders[ks] = vs
+      }
+    }
+    let limit = maxBytes.isFinite && maxBytes > 0 ? Int(min(maxBytes, 12.0 * 1024.0 * 1024.0)) : 256 * 1024
+    DispatchQueue.global(qos: .utility).async {
+      do {
+        let result = try ConcordHttpFetcher.fetchLinkPreviewHop(
+          rawUrl: url,
+          headers: stringHeaders,
+          maxBytes: limit
+        )
+        resolve(result.toDictionary())
+      } catch ConcordLinkPreviewError.invalidUrl {
+        reject("E_CONCORD_PREVIEW_INVALID_URL", "Invalid URL", nil)
+      } catch ConcordLinkPreviewError.unsupportedScheme {
+        reject("E_CONCORD_PREVIEW_UNSUPPORTED_SCHEME", "Unsupported scheme", nil)
+      } catch ConcordLinkPreviewError.blockedAddress {
+        reject("E_CONCORD_PREVIEW_BLOCKED_ADDRESS", "Blocked address", nil)
+      } catch ConcordLinkPreviewError.timeout {
+        reject("E_CONCORD_PREVIEW_TIMEOUT", "Request timed out", nil)
+      } catch {
+        reject("E_CONCORD_PREVIEW_NETWORK_ERROR", "Network error", nil)
+      }
     }
   }
 }

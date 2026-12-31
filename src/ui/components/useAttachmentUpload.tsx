@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { pickAttachment } from '../../ConcordCrypto';
-import type { ConcordApi } from '../../core/ConcordApi';
+import type { Attachment, ConcordApi } from '../../core/ConcordApi';
 import { UploadAbortedError } from '../../e2ee/attachmentUploadSession';
 import {
   type AttachmentScope,
@@ -65,7 +65,7 @@ async function performPickedUpload(params: {
   controller: AbortController;
   isCurrent: () => boolean;
   onProgress: (next: UploadProgressState) => void;
-  onUploaded: (fileId: string) => Promise<void>;
+  onUploaded: (attachment: Attachment) => Promise<void>;
 }): Promise<void> {
   const picked = await pickAttachment(params.mode);
   if (!picked || params.controller.signal.aborted || !params.isCurrent()) {
@@ -84,7 +84,12 @@ async function performPickedUpload(params: {
     },
   );
   if (!params.controller.signal.aborted && params.isCurrent()) {
-    await params.onUploaded(uploaded.file_id);
+    await params.onUploaded({
+      id: uploaded.file_id,
+      fileType: uploaded.file_type,
+      fileSize: uploaded.file_size,
+      mimeType: picked.mimeType,
+    });
   }
 }
 
@@ -98,7 +103,7 @@ export function useAttachmentUpload({
   api: ConcordApi | null;
   scope: AttachmentScope;
   locked: boolean;
-  onUploaded: (fileId: string) => Promise<void>;
+  onUploaded: (attachment: Attachment) => Promise<void>;
   onError: (message: string) => void;
 }>) {
   const [progress, setProgress] = useState<UploadProgressState | null>(null);
@@ -147,7 +152,7 @@ export function useAttachmentUpload({
           controller,
           isCurrent,
           onProgress: setProgress,
-          onUploaded: fileId => onUploadedRef.current(fileId),
+          onUploaded: attachment => onUploadedRef.current(attachment),
         });
       } catch (err) {
         if (err instanceof UploadAbortedError || controller.signal.aborted) {

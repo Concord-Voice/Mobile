@@ -54,6 +54,8 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
   private val executor = Executors.newSingleThreadExecutor()
   // Separate thread for attachment download/decrypt/upload.
   private val attachmentExecutor = Executors.newSingleThreadExecutor()
+  /** Slow sites must not hold up attachments. */
+  private val previewExecutor = Executors.newFixedThreadPool(4)
   // Separate thread for session vault and ADR-0050 DPoP signing (never blocked by biometrics).
   private val sessionExecutor = Executors.newSingleThreadExecutor()
   // Dedicated serial thread for Account-Key Authority verification & monotonic head storage.
@@ -67,6 +69,7 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
   private val identities =
     ConcordIdentityVault(File(context.noBackupFilesDir, "concord-identity"), strongBox, ::authenticate)
   private val sessions = ConcordSessionVault(File(context.noBackupFilesDir, "concord-session.bin"))
+  private val accountMemory = ConcordAccountMemory(File(context.noBackupFilesDir, "concord-accounts.json"))
   private val bindingVault = ConcordSessionBindingVault(strongBox)
   private val attachments = ConcordAttachmentFiles(File(context.cacheDir, "concord-attachments"))
 
@@ -159,6 +162,7 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
     attachments.cancel()
     executor.shutdown()
     attachmentExecutor.shutdown()
+    previewExecutor.shutdownNow()
     sessionExecutor.shutdown()
     authorityExecutor.shutdown()
     if (!authorityExecutor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS)) {
@@ -168,6 +172,7 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
       executor.shutdownNow()
     }
     attachmentExecutor.shutdownNow()
+    previewExecutor.shutdownNow()
     sessionExecutor.shutdownNow()
     service.store.releaseAll()
     super.invalidate()
@@ -262,14 +267,6 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
   @ReactMethod
   fun createIdentity(password: String, promise: Promise) =
     run(promise) { mapFromStrings(service.createIdentity(password)) }
-
-  @ReactMethod
-  fun createIdentityWithPreferences(password: String, promise: Promise) =
-    run(promise) { mapFromStrings(service.createIdentityWithPreferences(password)) }
-
-  @ReactMethod
-  fun rewrapIdentityWithPassword(privateKeyHandle: String, newPassword: String, promise: Promise) =
-    run(promise) { mapFromStrings(service.rewrapIdentityWithPassword(privateKeyHandle, newPassword)) }
 
   @ReactMethod
   fun publicKeySpki(privateKeyHandle: String, promise: Promise) =
@@ -379,6 +376,15 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
     }
 
   @ReactMethod fun loadSession(promise: Promise) = run(promise, sessionExecutor) { sessions.load() }
+
+  @ReactMethod
+  fun saveAccountMemory(record: String, promise: Promise) =
+    run(promise, sessionExecutor) {
+      accountMemory.save(record)
+      null
+    }
+
+  @ReactMethod fun loadAccountMemory(promise: Promise) = run(promise, sessionExecutor) { accountMemory.load() }
 
   @ReactMethod
   fun deleteSession(promise: Promise) =
@@ -491,6 +497,20 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
   @ReactMethod
   fun rewrapIdentityWithSplitWrapKey(privateKeyHandle: String, wrapKeyHandle: String, promise: Promise) =
     run(promise) { service.rewrapIdentityWithSplitWrapKey(privateKeyHandle, wrapKeyHandle) }
+
+  @ReactMethod
+  fun createIdentityKey(promise: Promise) = run(promise) { mapFromStrings(service.createIdentityKey()) }
+
+  @ReactMethod
+  fun unwrapIdentityWithSplitWrapKey(wrappedPrivateKeyBase64: String, wrapKeyHandle: String, promise: Promise) =
+    run(promise) { mapFromStrings(service.unwrapIdentityWithSplitWrapKey(wrappedPrivateKeyBase64, wrapKeyHandle)) }
+
+  @ReactMethod
+  fun reencryptBlob(ciphertextBase64: String, fromKeyHandle: String, toKeyHandle: String, promise: Promise) =
+    run(promise) { service.reencryptBlob(ciphertextBase64, fromKeyHandle, toKeyHandle) }
+
+  @ReactMethod
+  fun randomBytes(count: Double, promise: Promise) = run(promise) { service.randomBytes(count.toInt()) }
 
   @ReactMethod
   fun decryptMessageV1(envelope: String, channelKeyHandle: String, fields: ReadableArray, promise: Promise) =
@@ -1161,6 +1181,32 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
       } catch (_: Exception) {
         picking = null
         promise.reject("E_CONCORD_CRYPTO_INTERACTIONNOTALLOWED", "Crypto operation failed")
+      }
+    }
+  }
+
+  @ReactMethod
+  fun sampleImagePixels(uri: String, headers: ReadableMap?, promise: Promise) {
+    previewExecutor.execute {
+      try {
+        promise.resolve(ConcordLinkPreviewHelper.sampleImagePixels(uri, headers))
+      } catch (_: Exception) {
+        promise.resolve(null)
+      } catch (_: OutOfMemoryError) {
+        promise.resolve(null)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun fetchLinkPreviewHop(url: String, headers: ReadableMap?, maxBytes: Double, promise: Promise) {
+    previewExecutor.execute {
+      try {
+        promise.resolve(ConcordLinkPreviewHelper.fetchLinkPreviewHop(url, headers, maxBytes))
+      } catch (e: LinkPreviewException) {
+        promise.reject(e.code, "Link preview request failed")
+      } catch (_: Exception) {
+        promise.reject("E_CONCORD_PREVIEW_NETWORK_ERROR", "Link preview request failed")
       }
     }
   }

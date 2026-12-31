@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { isRegistrationPasswordValid } from '../core/registration';
 import {
   RequesterDeviceRecoveryAttempt,
   type DeviceRecoveryView,
@@ -13,6 +14,7 @@ import {
   AuthErrorLine,
   AuthField,
   AuthSubmit,
+  PasswordRule,
 } from './SignIn';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
 
@@ -67,6 +69,7 @@ export function RegisterVerify({ email }: Readonly<{ email: string }>) {
       />
       <Pressable
         accessibilityRole="button"
+        disabled={busy}
         onPress={() => resendRegistrationCode().catch(() => {})}
       >
         <Text
@@ -167,7 +170,7 @@ function canSubmitRecovery(
   acknowledged: boolean,
   deviceStatus?: DeviceRecoveryView['status'],
 ): boolean {
-  if (newPassword.length < 8) return false;
+  if (!isRegistrationPasswordValid(newPassword)) return false;
   if (mode === 'key') return recoveryKey.trim().length > 0;
   if (mode === 'device') return deviceStatus === 'complete';
   return acknowledged;
@@ -323,7 +326,20 @@ export function RecoveryReset({
     }
     if (mode === 'device') {
       const handle = attemptRef.current?.takeRecoveredKeyHandle();
-      if (handle) completeRecoveryWithDeviceHandle(handle, pw).catch(() => {});
+      if (handle)
+        completeRecoveryWithDeviceHandle(handle, pw)
+          .then(() => {
+            // The recovered key works once, so a failed reset needs a new request.
+            if (useSession.getState().stage.kind === 'recovery_reset')
+              setDeviceView({
+                status: 'error',
+                fingerprint: '',
+                confirmed: false,
+                error: 'The reset did not finish. Start a new request.',
+                retryAt: 0,
+              });
+          })
+          .catch(() => {});
       return;
     }
     completeRecoveryResetAccount(pw).catch(() => {});
@@ -442,8 +458,9 @@ export function RecoveryReset({
         value={newPassword}
         onChangeText={setNewPassword}
         secure
-        placeholder="At least 8 characters"
+        placeholder="12–128 bytes"
       />
+      <PasswordRule />
       {mode === 'reset' ? (
         <Pressable
           accessibilityRole="checkbox"

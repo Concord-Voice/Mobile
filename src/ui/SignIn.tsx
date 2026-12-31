@@ -18,11 +18,13 @@ import {
   confirmed,
   isRegistrationPasswordValid,
   registrationPolicies,
+  serviceInviteRequired,
 } from '../core/registration';
 import { checkBaseUrl, type MfaCodeMethod } from '../core/ConcordApi';
 import { isPasskeyMfaSupported } from '../core/passkey';
 import { isSsoSupported, type SsoProvider } from '../core/sso';
-import { biometricName, useSession } from '../state/session';
+import { forgetServer } from '../e2ee/accountMemory';
+import { biometricName, describeError, useSession } from '../state/session';
 import { BrandMark, ConcordWordmark } from './components/BrandMark';
 import {
   bodyFontStyle,
@@ -118,6 +120,8 @@ export function AuthField(
     onBlur?: () => void;
     keyboard?: 'email-address' | 'url' | 'number-pad' | 'default';
     autoCapitalize?: 'none' | 'sentences';
+    hint?: string;
+    noAutofill?: boolean;
   }>,
 ) {
   const theme = useTheme();
@@ -128,6 +132,9 @@ export function AuthField(
       </Text>
       <TextInput
         accessibilityLabel={props.label}
+        accessibilityHint={props.hint}
+        autoComplete={props.noAutofill ? 'off' : undefined}
+        importantForAutofill={props.noAutofill ? 'no' : undefined}
         placeholder={props.placeholder}
         style={[
           styles.input,
@@ -178,6 +185,17 @@ export function AuthSubmit(
         </Text>
       )}
     </Pressable>
+  );
+}
+
+/** What `isRegistrationPasswordValid` accepts, in words. */
+export function PasswordRule() {
+  const theme = useTheme();
+  return (
+    <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
+      Use 12–128 UTF-8 bytes and at least three types of characters. Choose
+      from uppercase and lowercase English letters, digits and ASCII symbols.
+    </Text>
   );
 }
 
@@ -252,6 +270,7 @@ function ServerContextNote({
   onChangeServer,
 }: Readonly<{ server: string; onChangeServer: () => void }>) {
   const theme = useTheme();
+  const busy = useSession(s => s.busy);
   return (
     <View
       style={[
@@ -265,7 +284,11 @@ function ServerContextNote({
       >
         Server: {displayServerHost(server)}
       </Text>
-      <Pressable accessibilityRole="button" onPress={onChangeServer}>
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={onChangeServer}
+      >
         <Text style={[bodyFontStyle(12.5, true), { color: theme.linkColor }]}>
           Change
         </Text>
@@ -592,14 +615,15 @@ function RegistrationChoice({
 }
 
 function useRegistrationPolicies(server: string) {
-  // Load on entry and on blur, never while the user is typing a hostname.
-  const [selected, setSelected] = useState(server);
-  const [policies, setPolicies] = useState<typeof concordPolicies | null>(null);
+  const [policies, setPolicies] = useState<ReturnType<
+    typeof registrationPolicies
+  > | null>(null);
+  // Null means the server could not say, so the form offers an optional field.
+  const [inviteRequired, setInviteRequired] = useState<boolean | null>(false);
   useEffect(() => {
-    if (!selected) return;
     let origin: string;
     try {
-      const address = selected.trim();
+      const address = server.trim();
       let end = address.length;
       while (end > 0 && address[end - 1] === '/') end--;
       origin = checkBaseUrl(address.slice(0, end));
@@ -614,17 +638,21 @@ function useRegistrationPolicies(server: string) {
         credentials: 'omit',
         signal: abort.signal,
       });
-      return response.ok
-        ? registrationPolicies(await response.json())
-        : concordPolicies;
+      // Older installations can lack this public endpoint.
+      if (response.status === 404) return {};
+      if (!response.ok) throw new Error('Capabilities unavailable');
+      return (await response.json()) as unknown;
     }
     load()
-      .then(links => {
-        if (active) setPolicies(links);
+      .then(capabilities => {
+        if (!active) return;
+        setPolicies(registrationPolicies(capabilities));
+        setInviteRequired(serviceInviteRequired(capabilities));
       })
       .catch(() => {
-        // Older installations can lack this public endpoint.
-        if (active) setPolicies(concordPolicies);
+        if (!active) return;
+        setPolicies(registrationPolicies(null));
+        setInviteRequired(null);
       })
       .finally(() => clearTimeout(timer));
     return () => {
@@ -632,15 +660,8 @@ function useRegistrationPolicies(server: string) {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [selected]);
-  return {
-    policies: selected === server ? policies : null,
-    select: () => setSelected(server),
-    reset: () => {
-      setSelected('');
-      setPolicies(null);
-    },
-  };
+  }, [server]);
+  return { policies, inviteRequired };
 }
 
 function RegisterView({
@@ -662,24 +683,37 @@ function RegisterView({
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
   const [ssoNote, setSsoNote] = useState<string | null>(null);
 
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const consent = { ageConfirmed, termsAccepted, privacyAccepted };
-  const { policies } = useRegistrationPolicies(server);
+  const { policies, inviteRequired } = useRegistrationPolicies(server);
+  const showInvite = inviteRequired ?? isSelfHosted;
+  const inviteHelp = inviteRequired
+    ? 'This server needs an invite code to create an account. Its operator can give you one.'
+    : 'Enter an invite code if this server needs one. Its operator can give you one.';
   const validPassword = isRegistrationPasswordValid(password);
   const canSubmit =
     policies !== null &&
     email.trim().length > 3 &&
     username.trim().length >= 2 &&
     validPassword &&
+    (!inviteRequired || inviteCode.trim().length > 0) &&
     confirmed(consent);
 
   const submit = () => {
     if (!canSubmit || busy) return;
-    beginRegister(server, email, username, password, consent).catch(() => {});
+    beginRegister(
+      server,
+      email,
+      username,
+      password,
+      consent,
+      showInvite ? inviteCode : undefined,
+    ).catch(() => {});
   };
 
   return (
@@ -730,10 +764,22 @@ function RegisterView({
         secure
         placeholder="12–128 bytes"
       />
-      <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
-        Use 12–128 UTF-8 bytes and at least three types of characters. Choose
-        from uppercase and lowercase English letters, digits and ASCII symbols.
-      </Text>
+      <PasswordRule />
+      {showInvite ? (
+        <>
+          <AuthField
+            label="Invite code"
+            value={inviteCode}
+            onChangeText={setInviteCode}
+            placeholder="cvsi1.…"
+            hint={inviteHelp}
+            noAutofill
+          />
+          <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
+            {inviteHelp}
+          </Text>
+        </>
+      ) : null}
       <RegistrationChoice
         label="I am at least 16 years old"
         checked={ageConfirmed}
@@ -759,6 +805,17 @@ function RegisterView({
       {busy ? (
         <Text style={[bodyFontStyle(12.5), { color: theme.accentSecondary }]}>
           Generating Argon2id + RSA-4096 keys on this device…
+        </Text>
+      ) : null}
+      {policies?.mfaRequired ? (
+        <Text
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+          style={[bodyFontStyle(13.5), { color: theme.text }]}
+        >
+          This server requires two-step verification. After creating your
+          account, you will need the Concord Voice desktop app to set up an
+          authenticator app before you can use your account here.
         </Text>
       ) : null}
       <AuthErrorLine />
@@ -864,7 +921,7 @@ function ForgotPasswordView({
 export function SignIn() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { signIn, restore, canResume } = useSession();
+  const { signIn, restore, canResume, busy } = useSession();
   const [mode, setMode] = useState<AuthMode>('connection-select');
   const [customServer, setCustomServer] = useState<string | null>(null);
   const [email, setEmail] = useState('');
@@ -883,7 +940,24 @@ export function SignIn() {
     signIn(activeServer, email, pw).catch(() => {});
   };
 
+  // An error about one server must not show on another server's form.
+  const clearError = () => useSession.setState({ error: null });
+
+  const forget = () => {
+    clearError();
+    forgetServer(activeServer).then(
+      done => {
+        if (done)
+          useSession.setState({
+            notice: `This device forgot your accounts on ${displayServerHost(activeServer)}.`,
+          });
+      },
+      (error: unknown) => useSession.setState({ error: describeError(error) }),
+    );
+  };
+
   const handleSelectOption = (option: ConnectionOption) => {
+    clearError();
     if (option === 'hosted-login') {
       setCustomServer(null);
       setServerReturnMode('login');
@@ -901,6 +975,7 @@ export function SignIn() {
   };
 
   const returnToSelector = () => {
+    clearError();
     setCustomServer(null);
     setEmail('');
     setPassword('');
@@ -910,6 +985,7 @@ export function SignIn() {
   };
 
   const openServerChange = (from: 'login' | 'register' | 'forgot') => {
+    clearError();
     setServerReturnMode(from);
     setMode('self-hosted');
   };
@@ -1057,6 +1133,21 @@ export function SignIn() {
                 Don&apos;t have an account? Create one
               </Text>
             </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={forget}
+            >
+              <Text
+                style={[
+                  bodyFontStyle(12.5),
+                  styles.centerLink,
+                  { color: theme.textMuted },
+                ]}
+              >
+                Forget my accounts on this server
+              </Text>
+            </Pressable>
           </View>
         ) : null}
       </ScrollView>
@@ -1114,6 +1205,7 @@ export function MfaCode({
       <Text style={[displayFontStyle(26), { color: theme.text }]}>
         Two-step check
       </Text>
+      <AuthNoticeLine />
       {usable.length === 0 ? (
         <Text style={[bodyFontStyle(15), { color: theme.textSecondary }]}>
           This account needs a passkey, which the app cannot use yet.

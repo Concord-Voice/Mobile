@@ -97,12 +97,24 @@ function unwrap(plaintext: string): { text: string; gifSlug?: string } {
 }
 
 /** desktop parseKeyVersionHeader: absent is null (current key); anything malformed fails. */
-function keyVersion(raw: string | null): number | null {
-  if (raw === null) return null;
-  const n = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+export function parseKeyVersion(
+  raw: string | number | null | undefined,
+): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw) || raw < 1) {
+      throw new Error('Unreadable attachment key epoch');
+    }
+    return raw;
+  }
+  const n = /^[1-9]\d*$/.test(raw) ? Number(raw) : Number.NaN;
   if (!Number.isSafeInteger(n) || n < 1)
     throw new Error('Unreadable attachment key epoch');
   return n;
+}
+
+function keyVersion(raw: string | null): number | null {
+  return parseKeyVersion(raw);
 }
 
 const EXTENSIONS = new Map([
@@ -894,7 +906,7 @@ export class Conversation {
     const plaintext = options?.gifSlug
       ? wrapGifEnvelope(bodyText, options.gifSlug)
       : bodyText;
-    let id: string;
+    let ack: Awaited<ReturnType<DmSocket['send']>>;
     try {
       const ciphertext = await encryptMessage(
         plaintext,
@@ -904,7 +916,7 @@ export class Conversation {
       const sendOpts: { replyToId?: string; attachmentIds?: string[] } = {};
       if (options?.replyToId) sendOpts.replyToId = options.replyToId;
       if (hasAttachments) sendOpts.attachmentIds = options?.attachmentIds;
-      id =
+      ack =
         sendOpts.replyToId || sendOpts.attachmentIds
           ? await socket.send(this.id, ciphertext, version, nonce, sendOpts)
           : await socket.send(this.id, ciphertext, version, nonce);
@@ -915,12 +927,13 @@ export class Conversation {
     }
     // Queued behind live messages still decrypting, so an earlier arrival stays above it.
     const line: ChatLine = {
-      id,
+      id: ack.id,
       userId: this.me,
       sender: 'You',
       text: (options?.gifSlug || hasAttachments) && !text.trim() ? '' : text,
       ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
       ...(options?.gifSlug ? { gifSlug: options.gifSlug } : {}),
+      ...(ack.attachments.length ? { attachments: ack.attachments } : {}),
     };
     const next: Promise<void> = this.live.then(() => {
       this.add(line);

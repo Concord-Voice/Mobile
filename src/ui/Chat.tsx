@@ -38,8 +38,8 @@ import type {
   Attachment,
   ConcordApi,
   DmSummary,
-  Gif,
 } from '../core/ConcordApi';
+import { getCachedGif, lookupGif } from '../services/gifLookupCache';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { recordUserActivity } from '../security/appLockController';
 import { type ChatLine, Conversation, extension } from '../state/conversation';
@@ -53,6 +53,8 @@ import { describeDeleteRefusal } from '../utils/deleteRefusal';
 import { Avatar } from './components/Avatar';
 import { EmojiPickerSheet } from './components/EmojiPickerSheet';
 import { GifPickerSheet } from './components/GifPickerSheet';
+import { Icon } from './components/Icon';
+import { LinkPreviewList } from './components/LinkPreviewList';
 import { MessageActionSheet } from './components/MessageActionSheet';
 import { MessageMarkdown } from './components/MessageMarkdown';
 import { PinnedMessagesModal } from './components/PinnedMessagesModal';
@@ -183,7 +185,7 @@ function ChatComposerBar({
         onPress={onAttach}
         style={styles.toolBtn}
       >
-        <Text style={styles.toolIcon}>📎</Text>
+        <Icon name="paperclip" size={19} color={theme.textSecondary} />
       </Pressable>
       <Pressable
         accessibilityRole="button"
@@ -191,7 +193,7 @@ function ChatComposerBar({
         onPress={onOpenEmoji}
         style={styles.toolBtn}
       >
-        <Text style={styles.toolIcon}>😊</Text>
+        <Icon name="smile" size={19} color={theme.textSecondary} />
       </Pressable>
       <Pressable
         accessibilityRole="button"
@@ -200,7 +202,7 @@ function ChatComposerBar({
         onPress={onOpenGif}
         style={styles.toolBtn}
       >
-        <Text style={[styles.gifBtnText, { color: theme.accent }]}>GIFs</Text>
+        <Icon name="image-play" size={19} color={theme.accent} />
       </Pressable>
       <TextInput
         accessibilityLabel="Message"
@@ -252,44 +254,12 @@ function shouldGroupWithPrevious(prev: ChatLine | undefined, curr: ChatLine): bo
   return currMs - prevMs >= 0 && currMs - prevMs < GROUP_WINDOW_MS;
 }
 
-// ponytail: GIF lookups are kept for the app run, because the proxy allows 30 a
-// minute per user. Persist them if GIF-heavy conversations still hit that limit.
-type Lookup = {
-  promise: Promise<Gif | null>;
-  gif?: Gif | null;
-  failedAt?: number;
-};
-const gifLookups = new WeakMap<ConcordApi, Map<string, Lookup>>();
-const GIF_RETRY_MS = 60_000;
+function isEmptyLine(line: ChatLine): boolean {
+  return !line.text && !line.gifSlug && !line.attachments?.length;
+}
 
 function hasReactions(line: ChatLine): boolean {
   return Boolean(line.reactions?.length || line.reactionsNextCursor);
-}
-
-function lookupGif(api: ConcordApi, slug: string): Lookup {
-  let lookups = gifLookups.get(api);
-  if (!lookups) {
-    lookups = new Map();
-    gifLookups.set(api, lookups);
-  }
-  const known = lookups.get(slug);
-  // A failed lookup is tried again after a minute, not on every view of the message.
-  if (
-    known &&
-    (known.failedAt === undefined || Date.now() - known.failedAt < GIF_RETRY_MS)
-  )
-    return known;
-  const lookup: Lookup = { promise: api.gif(slug) };
-  lookup.promise.then(
-    gif => {
-      lookup.gif = gif;
-    },
-    () => {
-      lookup.failedAt = Date.now();
-    },
-  );
-  lookups.set(slug, lookup);
-  return lookup;
 }
 
 /** Fits a GIF, photo or video inside 240 x 320 points, keeping its shape. */
@@ -419,7 +389,7 @@ function gifPrompt(auto: boolean | null, still: boolean): string | null {
 }
 
 /** A GIF message, through Concord's proxy. */
-function GifView({
+export function GifView({
   api,
   slug,
   visible,
@@ -443,14 +413,17 @@ function GifView({
     [api, slug],
   );
   return (
-    <InlineImage
-      label="GIF"
-      prompt={gifPrompt(auto, still)}
-      active={visible && auto !== null}
-      open={open}
-      // A GIF seen before keeps its size while it reloads.
-      frame={gifLookups.get(api)?.get(slug)?.gif ?? undefined}
-    />
+    <View style={styles.gifWrap}>
+      <InlineImage
+        label="GIF"
+        prompt={gifPrompt(auto, still)}
+        active={visible && auto !== null}
+        open={open}
+        // A GIF seen before keeps its size while it reloads.
+        frame={getCachedGif(api, slug)}
+      />
+      <Text style={styles.gifAttribution}>Powered by KLIPY</Text>
+    </View>
   );
 }
 
@@ -485,7 +458,7 @@ const EXPANDED_CHARS = 64 * 1024;
 /** A narrow guess at characters per line, so a line that wraps counts as several. */
 const LINE_CHARS = 25;
 
-type OpenFile = (a: Attachment, limit: number) => Promise<string>;
+export type OpenFile = (a: Attachment, limit: number) => Promise<string>;
 
 const TRY_AGAIN = "Couldn't open. Tap to try again";
 const HOLD_HINT = 'Hold to share or save';
@@ -591,7 +564,7 @@ function openError(error: unknown): string {
  * a card that downloads only when tapped, then opens in the iOS previewer. A long press on any
  * of them is the only way to share or save it.
  */
-function AttachmentView({
+export function AttachmentView({
   attachment,
   openFile,
   visible,
@@ -1042,7 +1015,7 @@ function holdFile(uri: string): () => void {
   };
 }
 
-function openCached(
+export function openCached(
   api: ConcordApi,
   chat: string,
   conversation: Pick<Conversation, 'openAttachment'>,
@@ -1098,7 +1071,7 @@ function openCached(
 }
 
 /** The phone's reduce-motion setting, live. */
-function useReduceMotion(): boolean {
+export function useReduceMotion(): boolean {
   const [still, setStill] = useState(false);
   useEffect(() => {
     let live = true;
@@ -1198,6 +1171,7 @@ export function Chat({
     { mode: 'compose' } | { mode: 'react'; messageId: string } | null
   >(null);
   const [gifPickerOpen, setGifPickerOpen] = useState(false);
+  const pendingSeenGifSlugs = useRef<Set<string>>(new Set());
   const lastTypingSentRef = useRef(0);
   const [draft, setDraft] = useState(() =>
     useDraftMessageStore.getState().getDraft(dm.id),
@@ -1259,14 +1233,8 @@ export function Chat({
       : (lines.find(
           line => line.id === reactionMessageId && hasReactions(line),
         ) ?? null);
-  // Animated attachments follow the GIF setting too.
-  const hasGifs = lines.some(
-    l => l.gifSlug || l.attachments?.some(a => a.fileType === 'animated'),
-  );
-
   useEffect(() => {
-    // Read only for a conversation that has GIFs.
-    if (!api || !hasGifs) return;
+    if (!api || typeof api.loadGifsAutomatically !== 'function') return;
     let live = true;
     api.loadGifsAutomatically().then(
       on => {
@@ -1279,7 +1247,7 @@ export function Chat({
     return () => {
       live = false;
     };
-  }, [api, hasGifs]);
+  }, [api]);
 
   useEffect(() => {
     if (!conversation) return;
@@ -1443,12 +1411,14 @@ export function Chat({
       return;
     }
     const activeReplyId = replyTarget?.id;
+    pendingSeenGifSlugs.current.add(slug);
     setSending(true);
     setError(null);
     setReplyTarget(null);
     conversation
       .send('', { gifSlug: slug, replyToId: activeReplyId })
       .catch(e => {
+        pendingSeenGifSlugs.current.delete(slug);
         if (liveConversation.current === conversation) {
           setError(describeError(e));
         }
@@ -1627,19 +1597,13 @@ export function Chat({
 
   const modeBarLabel = formatModeBarLabel(editTarget, replyTarget, me, dm.title);
 
-  const renderMessageItem = ({
-    item,
-    index,
-  }: {
-    item: ChatLine;
-    index: number;
-  }) => {
-    // Because `reversedLines` is newest-first, index + 1 is chronologically earlier.
-    const prev = reversedLines[index + 1];
+  const renderMessageItem = ({ item }: { item: ChatLine }) => {
+    // Because `reversedLines` is newest-first, find chronological predecessor safely.
+    const idx = reversedLines.indexOf(item);
+    const prev = idx >= 0 ? reversedLines[idx + 1] : undefined;
     const grouped = shouldGroupWithPrevious(prev, item);
     const isMine = item.userId === me;
     const displayName = isMine ? 'You' : item.sender || dm.title;
-    const isEmpty = !item.text && !item.gifSlug && !item.attachments?.length;
     return (
       <View
         style={[
@@ -1667,9 +1631,12 @@ export function Chat({
         >
           {item.replyToId ? renderReplyPreview(item.replyToId) : null}
           {item.pinnedAt ? (
-            <Text style={[styles.pinnedBadge, { color: theme.accent }]}>
-              📌 Pinned
-            </Text>
+            <View style={styles.pinnedBadgeRow}>
+              <Icon name="pin" size={12} color={theme.accent} />
+              <Text style={[styles.pinnedBadge, { color: theme.accent }]}>
+                Pinned
+              </Text>
+            </View>
           ) : null}
           {grouped ? null : renderMessageMeta(item, isMine, displayName)}
           {renderMessageText(item)}
@@ -1679,11 +1646,19 @@ export function Chat({
             </Text>
           ) : null}
         </Pressable>
+        {item.text ? (
+          <LinkPreviewList
+            messageId={item.id}
+            text={item.text}
+            embedsSuppressed={item.embedsSuppressed}
+            decryptFailed={item.unreadable}
+          />
+        ) : null}
         {item.gifSlug && api ? (
           <GifView
             api={api}
             slug={item.gifSlug}
-            visible={seen.has(item.id)}
+            visible={seen.has(item.id) || pendingSeenGifSlugs.current.has(item.gifSlug)}
             auto={autoGifs}
             still={still}
           />
@@ -1698,7 +1673,7 @@ export function Chat({
             still={still}
           />
         ))}
-        {isEmpty ? <Text style={styles.unreadable}>Empty message</Text> : null}
+        {isEmptyLine(item) ? <Text style={styles.unreadable}>Empty message</Text> : null}
         {hasReactions(item) ? (
           <View style={styles.reactions}>
             <View style={styles.reactionChips}>
@@ -1746,11 +1721,11 @@ export function Chat({
     [dm.id],
   );
   const handleAttachmentUploaded = useCallback(
-    async (fileId: string) => {
+    async ({ id }: Attachment) => {
       if (!conversation) throw new Error('Not connected');
       const replyId = replyTarget?.id;
       await conversation.send('', {
-        attachmentIds: [fileId],
+        attachmentIds: [id],
         ...(replyId ? { replyToId: replyId } : {}),
       });
       setReplyTarget(null);
@@ -1774,8 +1749,15 @@ export function Chat({
       ]}
     >
       <View style={[styles.bar, { borderBottomColor: theme.border }]}>
-        <Pressable accessibilityRole="button" onPress={onBack} hitSlop={12}>
-          <Text style={[styles.back, { color: theme.accent }]}>‹ Back</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          onPress={onBack}
+          hitSlop={12}
+          style={styles.backBtnRow}
+        >
+          <Icon name="chevron-left" size={20} color={theme.accent} />
+          <Text style={[styles.back, { color: theme.accent }]}>Back</Text>
         </Pressable>
         <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
           {dm.title}
@@ -1787,7 +1769,7 @@ export function Chat({
           hitSlop={10}
           style={styles.headerAction}
         >
-          <Text style={[styles.back, { color: theme.accent }]}>📌</Text>
+          <Icon name="pin" size={18} color={theme.accent} />
         </Pressable>
         {groupConversation?.isGroup && onOpenGroupInfo ? (
           <Pressable
@@ -1988,6 +1970,8 @@ const styles = StyleSheet.create({
   attachment: { color: colors.textMuted, fontSize: 15 },
   hint: { color: colors.accent, fontSize: 13, marginTop: 2 },
   gif: { borderRadius: 8, marginTop: 2 },
+  gifWrap: { alignSelf: 'flex-start', gap: 2 },
+  gifAttribution: { color: colors.textTertiary, fontSize: 10, fontWeight: '600' },
   reactions: { marginTop: 6, gap: 4 },
   reactionChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
   reactionChip: {
@@ -2026,13 +2010,20 @@ const styles = StyleSheet.create({
   send: { paddingHorizontal: 14, paddingVertical: 10 },
   sendText: { color: colors.accent, fontSize: 16, fontWeight: '700' },
   headerAction: { marginRight: 10 },
+  backBtnRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   replyQuote: {
     borderLeftWidth: 2,
     paddingLeft: 8,
     marginBottom: 4,
   },
   replyQuoteText: { fontSize: 12 },
-  pinnedBadge: { fontSize: 11, fontWeight: '600', marginBottom: 2 },
+  pinnedBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginBottom: 2,
+  },
+  pinnedBadge: { fontSize: 11, fontWeight: '600' },
   typingBar: {
     paddingHorizontal: 14,
     paddingVertical: 4,

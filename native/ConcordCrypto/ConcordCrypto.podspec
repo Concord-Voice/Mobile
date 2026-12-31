@@ -17,6 +17,7 @@ Pod::Spec.new do |s|
   s.subspec 'Core' do |core|
     core.source_files = 'Sources/ConcordCrypto.swift', 'Sources/ConcordKeyStore.swift',
                         'Sources/ConcordKeychain.swift', 'Sources/ConcordAttest.swift',
+                        'Sources/ConcordWebSocket.swift', 'Sources/ConcordLinkPreview.swift',
                         'Vendor/argon2/include/argon2.h', 'Vendor/argon2/src/**/*.{c,h}'
     core.public_header_files = 'Vendor/argon2/include/argon2.h'
     core.private_header_files = 'Vendor/argon2/src/**/*.h'
@@ -33,7 +34,8 @@ Pod::Spec.new do |s|
     rn.dependency 'ConcordCrypto/Core'
     rn.dependency 'React-Core'
     rn.frameworks = 'PhotosUI', 'QuickLook', 'UniformTypeIdentifiers'
-    rn.source_files = 'Sources/ConcordCryptoModule.{swift,m}', 'Sources/ConcordAttestModule.{swift,m}'
+    rn.source_files = 'Sources/ConcordCryptoModule.{swift,m}', 'Sources/ConcordAttestModule.{swift,m}',
+                      'Sources/ConcordWebSocketModule.{swift,m}'
   end
 
   s.test_spec 'Tests' do |test|

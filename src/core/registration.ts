@@ -64,14 +64,26 @@ function policyLink(value: unknown, fallback: string): string {
   }
 }
 
+/** Self-hosted servers can require a one-time invite to create an account. */
+export function serviceInviteRequired(payload: unknown): boolean {
+  const auth = (payload as { auth?: { serviceInviteRequired?: unknown } } | null)
+    ?.auth;
+  return auth?.serviceInviteRequired === true;
+}
+
 export function registrationPolicies(payload: unknown) {
   const auth = (
     payload as {
-      auth?: { termsUrl?: unknown; privacyPolicyUrl?: unknown };
+      auth?: {
+        termsUrl?: unknown;
+        privacyPolicyUrl?: unknown;
+        mfaRequiredAtSignup?: unknown;
+      };
     } | null
   )?.auth;
   return {
     terms: policyLink(auth?.termsUrl, concordPolicies.terms),
     privacy: policyLink(auth?.privacyPolicyUrl, concordPolicies.privacy),
+    mfaRequired: auth?.mfaRequiredAtSignup === true,
   };
 }

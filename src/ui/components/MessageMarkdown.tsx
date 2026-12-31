@@ -326,7 +326,27 @@ function tokenizeInline(
   return tokens;
 }
 
-function confirmOpenLink(url: string, hostname: string): void {
+export interface MessageLink {
+  readonly url: string;
+  readonly hostname: string;
+}
+
+/** Every link that `MessageMarkdown` would render for this text, in order. */
+export function extractMessageLinks(text: string): MessageLink[] {
+  if (!text.includes('https://') || !isRenderableMarkdown(utf8Encode(text))) {
+    return [];
+  }
+  return parseBlocks(text)
+    .filter(block => block.kind === 'text')
+    .flatMap(block => tokenizeInline(block.value, EMPTY_MENTION_CONTEXT))
+    .flatMap(token =>
+      token.kind === 'link'
+        ? [{ url: token.value, hostname: token.hostname }]
+        : [],
+    );
+}
+
+export function confirmOpenLink(url: string, hostname: string): void {
   Alert.alert('Open external link?', `${hostname}\n${url}`, [
     { text: 'Cancel', style: 'cancel' },
     {

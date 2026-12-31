@@ -157,10 +157,11 @@ public struct ConcordSessionKeychain {
         kSecReturnData: true,
       ] as CFDictionary, &result)
     if status == errSecItemNotFound { return nil }
-    guard status == errSecSuccess, let data = result as? Data,
-      let record = String(data: data, encoding: .utf8)
-    else { throw ConcordKeychain.error(status) }
-    return record
+    guard status == errSecSuccess, let data = result as? Data else {
+      throw ConcordKeychain.error(status)
+    }
+    // Damaged bytes reach the caller, whose parser then reports a damaged record.
+    return String(decoding: data, as: UTF8.self)
   }
 
   public func delete() throws {
