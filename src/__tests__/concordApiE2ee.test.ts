@@ -1,3 +1,4 @@
+import { commitRecoveryKey } from '../e2ee/recoveryKeyCeremony';
 import type { Attester } from '../ConcordAttest';
 import {
   ConcordApi,
@@ -348,27 +349,29 @@ describe('ConcordApi E2EE & recovery methods', () => {
     expect(calls[1].url).toBe(`${BASE}/auth/credential-upgrade`);
   });
 
-  it('putRecoveryKey returns ok and extracts code or error fallback', async () => {
-    const { api } = makeApi([
-      LOGIN_OK,
-      { status: 200, body: {} },
-      { status: 400, body: { code: 'BAD_BLOB' } },
-      { status: 422, body: { error: 'INVALID_SALT' } },
-      { status: 500, body: {} },
-    ]);
+  it.each([
+    [200, { message: 'Recovery key stored' }, 'created'],
+    [200, {}, 'failed'],
+    [200, 'unrelated response', 'failed'],
+    [204, {}, 'failed'],
+    [403, { password_required: true }, 'kept'],
+    [403, { mfa_required: true, methods: ['totp'] }, 'kept'],
+    [403, { code: 'CLIENT_VERSION_TOO_OLD' }, 'failed'],
+    [403, { delete_rate_limited: true, mfa_required: true }, 'failed'],
+    [403, { error: 'Password required' }, 'failed'],
+    [403, { password_required: 'true', mfa_required: 1 }, 'failed'],
+    [403, { password_required: false }, 'failed'],
+    [403, {}, 'failed'],
+    [400, { mfa_required: true }, 'failed'],
+    [429, { password_required: true }, 'failed'],
+    [500, { message: 'Recovery key stored' }, 'failed'],
+  ] as const)('classifies recovery-key status %i and body %j as %s', async (status, body, expected) => {
+    const { api } = makeApi([LOGIN_OK, { status, body }]);
     await signInApi(api);
-
-    const payload = {
-      recovery_wrapped_private_key: 'wpk', // pragma: allowlist secret
-      recovery_key_salt: 'spk',
+    const prepared = {
+      recoveryKey: 'fixture',
+      body: { recovery_wrapped_private_key: 'wpk', recovery_key_salt: 'spk' },
     };
-    expect(await api.putRecoveryKey(payload)).toEqual({ ok: true, status: 200, code: undefined });
-    expect(await api.putRecoveryKey(payload)).toEqual({ ok: false, status: 400, code: 'BAD_BLOB' });
-    expect(await api.putRecoveryKey(payload)).toEqual({
-      ok: false,
-      status: 422,
-      code: 'INVALID_SALT',
-    });
-    expect(await api.putRecoveryKey(payload)).toEqual({ ok: false, status: 500, code: undefined });
+    expect(await commitRecoveryKey(api, prepared)).toBe(expected);
   });
 });

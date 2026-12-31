@@ -91,6 +91,13 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   `X-Concord-Client-Platform`; `client_version`, `client_platform` on the socket), for the
   server's minimum-version check. A refusal (`CLIENT_VERSION_TOO_OLD`) asks the user to
   update. A failed version lookup is retried on the next request.
+- Recovery Key (`src/ui/EncryptionKeysScreen.tsx`, `src/e2ee/recoveryKeyCeremony.ts`):
+  keep your original key if the server confirms that one already exists. If
+  Mobile cannot confirm a save, retry with the same key before you leave the
+  screen. You can cancel before sending or after an unconfirmed result.
+  Canceling, signing out or an app lock clears the pending key from the screen.
+  The card keeps the result of your last save, or a warning that a sent key may be
+  saved, until the app restarts.
 - DM conversations (`src/state/conversation.ts`, `src/ui/Chat.tsx`): opening a
   conversation subscribes to the DM socket before requesting the newest page. It fetches
   and unwraps each key epoch it uses (`GET /e2ee/keys/:id?version=N`) and decrypts each

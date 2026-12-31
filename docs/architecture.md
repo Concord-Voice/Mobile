@@ -49,6 +49,8 @@ On Android, the app writes the encrypted identity outside backups. A hardware-ba
 
 The saved session contains the server address, machine identifier, refresh token, session identifier, user identifier, and optional hardware `bindingKeyId` (ADR-0050 P-256 DPoP key ID). On resume, the app opens the identity and uses the refresh token to renew the session. If biometric storage fails, the user can continue the current session and sign in again later. At logout, the app requests server revocation and local cleanup. It reports a failure to delete the saved sign-in. What the device knows about servers and accounts (`accountMemory.ts`) stays after logout. It holds server ids, public keys and digests of names, and no secret.
 
+The Recovery Key screen recognizes the server's `200` receipt (`Recovery key stored`) for an initial upload or identical retry. A first-store `403` with `password_required: true` or `mfa_required: true` indicates an existing key. Mobile discards the proposed key and tells the user to keep the original. A delete rate limit does not qualify. Other responses and network failures leave the upload unconfirmed. Retry sends the same wrapped data and salts.
+
 The JavaScript bundle is part of the trust boundary. It handles passwords and displayed text. It can also ask native code to wrap a conversation key for a supplied public key. See the [iOS Keychain code](../native/ConcordCrypto/Sources/ConcordKeychain.swift) and the [Android vault](../native/ConcordCrypto/android/src/main/java/com/concordvoice/crypto/ConcordVault.kt).
 
 ## Open a conversation

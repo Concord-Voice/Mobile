@@ -3,7 +3,7 @@
  * - Recovery Key ceremony (generate Base58 key, confirm saved, store via PUT /mfa/recovery-key)
  * - Trusted Device Recovery v2 responder (list requests, P-384 offer, fingerprint match, approve/reject)
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -26,23 +26,95 @@ import { useSession } from '../state/session';
 import { useSecurityStore } from '../stores/securityStore';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
 
+// What the last save did, by account. Holds no key material, so it outlives the
+// form: App Lock or leaving the screen must not lose the result.
+const lastSave = new Map<string, string>();
+
+const MAY_BE_SAVED = 'A recovery key you sent may be saved on your account. Keep your copy of every recovery key you sent.';
+const CLEARED_UNSENT = 'The app locked and cleared a recovery key that was not sent. Discard your copy of that key and generate a new one.';
+
 function RecoveryKeyCard() {
-  const theme = useTheme();
   const api = useSession(s => s.api);
   const identity = useSession(s => s.identity);
   const preferencesKeyHandle = useSession(s => s.preferencesKeyHandle);
+  const accountId = useSession(s => s.stage.kind === 'signed_in' ? s.stage.userId : null);
+  const [scope, setScope] = useState({
+    api, identity, preferencesKeyHandle, accountId, generation: 0,
+    unsent: false,
+    clearedUnsent: false,
+  });
+
+  // Remount before displaying a different session. A late response can only
+  // update its original form. Never use a key handle as a React key.
+  if (scope.api !== api || scope.identity !== identity ||
+      scope.preferencesKeyHandle !== preferencesKeyHandle || scope.accountId !== accountId) {
+    // App Lock clears the key handles, and unlock sets new ones: the notice survives both.
+    setScope({
+      api, identity, preferencesKeyHandle, accountId, generation: scope.generation + 1,
+      unsent: false,
+      clearedUnsent: scope.accountId === accountId && (scope.unsent || scope.clearedUnsent),
+    });
+    return null;
+  }
+
+  return (
+    <RecoveryKeyForm
+      key={scope.generation}
+      api={api}
+      identity={accountId ? identity : null}
+      preferencesKeyHandle={preferencesKeyHandle}
+      accountId={accountId}
+      clearedUnsent={scope.clearedUnsent}
+      onDraft={unsent => setScope(prev =>
+        prev.generation === scope.generation ? { ...prev, unsent, clearedUnsent: false } : prev)}
+      cancel={() => setScope(prev => ({
+        ...prev,
+        generation: prev.generation + 1,
+        unsent: false,
+        clearedUnsent: false,
+      }))}
+    />
+  );
+}
+
+type RecoveryKeyFormProps = Pick<ReturnType<typeof useSession.getState>, 'api' | 'identity' | 'preferencesKeyHandle'> & {
+  accountId: string | null;
+  clearedUnsent: boolean;
+  onDraft: (unsent: boolean) => void;
+  cancel: () => void;
+};
+
+function RecoveryKeyForm({ api, identity, preferencesKeyHandle, accountId, clearedUnsent, onDraft, cancel }: RecoveryKeyFormProps) {
+  const theme = useTheme();
   const [prepared, setPrepared] = useState<PreparedRecoveryKey | null>(null);
   const [confirmed, setConfirmed] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(() => [
+    clearedUnsent && CLEARED_UNSENT,
+    accountId && lastSave.get(accountId),
+  ].filter(Boolean).join(' ') || null);
   const [working, setWorking] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  // Disable the handler synchronously, including taps before React renders.
+  const busy = useRef(false);
+  useLayoutEffect(() => {
+    busy.current = working;
+    return () => { busy.current = true; };
+  });
 
   const generate = async () => {
-    if (!identity) return;
+    if (!identity || !api || !accountId || busy.current) return;
+    busy.current = true;
+    if (lastSave.get(accountId) !== MAY_BE_SAVED) lastSave.delete(accountId);
     setWorking(true);
     setStatus(null);
     setConfirmed(false);
     try {
       setPrepared(await prepareRecoveryKeyCeremony(identity, preferencesKeyHandle));
+      onDraft(true);
     } catch {
       setStatus('Could not generate a recovery key on this device.');
     } finally {
@@ -51,27 +123,26 @@ function RecoveryKeyCard() {
   };
 
   const save = async () => {
-    if (!api || !prepared || !confirmed) return;
+    if (!api || !accountId || !prepared || !confirmed || busy.current) return;
+    busy.current = true;
     setWorking(true);
     setStatus(null);
-    try {
-      const outcome = await commitRecoveryKey(api, prepared);
-      if (outcome === 'created') {
-        setStatus('Recovery key saved to your account.');
-        setPrepared(null);
-        setConfirmed(false);
-      } else if (outcome === 'kept') {
-        setStatus('An existing recovery key is already stored on your account.');
-        setPrepared(null);
-        setConfirmed(false);
-      } else {
-        setStatus('Could not save recovery key. Retry to send the same key.');
-      }
-    } catch {
-      setStatus('Network error. Retry to send the same recovery key.');
-    } finally {
-      setWorking(false);
+    onDraft(false);
+    lastSave.set(accountId, MAY_BE_SAVED);
+    const outcome = await commitRecoveryKey(api, prepared).catch(() => 'failed');
+    if (outcome === 'created' || outcome === 'kept') {
+      const result = outcome === 'created'
+        ? 'Recovery key saved to your account.'
+        : 'A recovery key is already stored on your account. Keep your original key, which can be one from an earlier attempt. The new key will not work.';
+      // A late result could be read as being about a newer key, so the warning stays.
+      if (mounted.current) lastSave.set(accountId, result);
+      setStatus(result);
+      setPrepared(null);
+      setConfirmed(false);
+    } else {
+      setStatus('Could not confirm that this recovery key was saved. Retry with the same key. Keep your copy until you get confirmation.');
     }
+    setWorking(false);
   };
 
   return (
@@ -105,10 +176,12 @@ function RecoveryKeyCard() {
           </View>
           <Pressable
             accessibilityRole="checkbox"
-            accessibilityState={{ checked: confirmed }}
+            accessibilityState={{ checked: confirmed, disabled: working }}
+            disabled={working}
             style={[
               styles.checkRow,
               { borderColor: confirmed ? theme.accent : theme.border },
+              working && styles.disabled,
             ]}
             onPress={() => setConfirmed(prev => !prev)}
           >
@@ -116,31 +189,54 @@ function RecoveryKeyCard() {
               {confirmed ? '☑ ' : '☐ '}I have saved this recovery key somewhere safe.
             </Text>
           </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            disabled={!confirmed || working}
-            style={[
-              styles.primaryBtn,
-              { backgroundColor: theme.accent },
-              (!confirmed || working) && styles.disabled,
-            ]}
-            onPress={() => {
-              save().catch(() => {});
-            }}
-          >
-            <Text style={[bodyFontStyle(14, true), { color: theme.onAccent }]}>
-              Save recovery key
-            </Text>
-          </Pressable>
+          <View style={styles.actionRow}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={working}
+              style={[
+                styles.secondaryBtn,
+                styles.flexOne,
+                { borderColor: theme.border },
+                working && styles.disabled,
+              ]}
+              onPress={() => {
+                if (busy.current) return;
+                // A Save tap queued behind this one must not send the canceled key.
+                busy.current = true;
+                cancel();
+              }}
+            >
+              <Text style={[bodyFontStyle(14, true), { color: theme.text }]}>
+                Cancel
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={!confirmed || working}
+              style={[
+                styles.primaryBtn,
+                styles.flexOne,
+                { backgroundColor: theme.accent },
+                (!confirmed || working) && styles.disabled,
+              ]}
+              onPress={() => {
+                save().catch(() => {});
+              }}
+            >
+              <Text style={[bodyFontStyle(14, true), { color: theme.onAccent }]}>
+                Save recovery key
+              </Text>
+            </Pressable>
+          </View>
         </>
       ) : (
         <Pressable
           accessibilityRole="button"
-          disabled={!identity || working}
+          disabled={!api || !identity || working}
           style={[
             styles.secondaryBtn,
             { borderColor: theme.accent },
-            (!identity || working) && styles.disabled,
+            (!api || !identity || working) && styles.disabled,
           ]}
           onPress={() => {
             generate().catch(() => {});
@@ -152,7 +248,11 @@ function RecoveryKeyCard() {
         </Pressable>
       )}
       {status ? (
-        <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
+        <Text
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+          style={[bodyFontStyle(13), { color: theme.textSecondary }]}
+        >
           {status}
         </Text>
       ) : null}
