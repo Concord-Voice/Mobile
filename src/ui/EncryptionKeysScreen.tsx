@@ -26,11 +26,11 @@ import { useSession } from '../state/session';
 import { useSecurityStore } from '../stores/securityStore';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
 
-// Accounts with an upload whose result never reached the screen. Holds no key
-// material, so it outlives the form: leaving the screen must not lose the warning.
-const unconfirmedUploads = new Set<string>();
+// What the last save did, by account. Holds no key material, so it outlives the
+// form: App Lock or leaving the screen must not lose the result.
+const lastSave = new Map<string, string>();
 
-const MAY_BE_SAVED = 'A recovery key you sent earlier may be saved on your account. Keep your copy of it.';
+const MAY_BE_SAVED = 'A recovery key you sent may be saved on your account. Keep your copy of every recovery key you sent.';
 const CLEARED_UNSENT = 'The app locked and cleared a recovery key that was not sent. Discard your copy of that key and generate a new one.';
 
 function RecoveryKeyCard() {
@@ -90,7 +90,7 @@ function RecoveryKeyForm({ api, identity, preferencesKeyHandle, accountId, clear
   const [confirmed, setConfirmed] = useState(false);
   const [status, setStatus] = useState<string | null>(() => [
     clearedUnsent && CLEARED_UNSENT,
-    accountId && unconfirmedUploads.has(accountId) && MAY_BE_SAVED,
+    accountId && lastSave.get(accountId),
   ].filter(Boolean).join(' ') || null);
   const [working, setWorking] = useState(false);
   const mounted = useRef(false);
@@ -106,8 +106,9 @@ function RecoveryKeyForm({ api, identity, preferencesKeyHandle, accountId, clear
   });
 
   const generate = async () => {
-    if (!identity || !api || busy.current) return;
+    if (!identity || !api || !accountId || busy.current) return;
     busy.current = true;
+    if (lastSave.get(accountId) !== MAY_BE_SAVED) lastSave.delete(accountId);
     setWorking(true);
     setStatus(null);
     setConfirmed(false);
@@ -127,14 +128,15 @@ function RecoveryKeyForm({ api, identity, preferencesKeyHandle, accountId, clear
     setWorking(true);
     setStatus(null);
     onDraft(false);
-    unconfirmedUploads.add(accountId);
+    lastSave.set(accountId, MAY_BE_SAVED);
     const outcome = await commitRecoveryKey(api, prepared).catch(() => 'failed');
     if (outcome === 'created' || outcome === 'kept') {
-      // A form that is gone could not show the result, so the warning stays.
-      if (mounted.current) unconfirmedUploads.delete(accountId);
-      setStatus(outcome === 'created'
+      const result = outcome === 'created'
         ? 'Recovery key saved to your account.'
-        : 'A recovery key is already stored on your account. Keep your original key, which can be one from an earlier attempt. The new key will not work.');
+        : 'A recovery key is already stored on your account. Keep your original key, which can be one from an earlier attempt. The new key will not work.';
+      // A late result could be read as being about a newer key, so the warning stays.
+      if (mounted.current) lastSave.set(accountId, result);
+      setStatus(result);
       setPrepared(null);
       setConfirmed(false);
     } else {

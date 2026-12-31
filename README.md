@@ -96,8 +96,8 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   Mobile cannot confirm a save, retry with the same key before you leave the
   screen. You can cancel before sending or after an unconfirmed result.
   Canceling, signing out or an app lock clears the pending key from the screen.
-  The card then says if a key that you sent may be saved, until a save is confirmed
-  or the app restarts.
+  The card keeps the result of your last save, or a warning that a sent key may be
+  saved, until the app restarts.
 - DM conversations (`src/state/conversation.ts`, `src/ui/Chat.tsx`): opening a
   conversation subscribes to the DM socket before requesting the newest page. It fetches
   and unwraps each key epoch it uses (`GET /e2ee/keys/:id?version=N`) and decrypts each

@@ -298,7 +298,7 @@ describe('E2EE UI screens', () => {
 
   it.each([
     ['never sent', false, 'Discard your copy of that key and generate a new one.'],
-    ['sent without an answer', true, 'may be saved on your account. Keep your copy of it.'],
+    ['sent without an answer', true, 'may be saved on your account. Keep your copy of every recovery key you sent.'],
   ])('says what happened to a key that was %s when the app locks', async (_name, sent, notice) => {
     useSession.setState({
       api: recoveryApi(jest.fn(() => new Promise(() => {}))) as never,
@@ -325,6 +325,31 @@ describe('E2EE UI screens', () => {
       });
     });
     expect(JSON.stringify(renderer.toJSON())).not.toContain(notice);
+    await act(async () => {
+      renderer.unmount();
+    });
+  });
+
+  it.each([
+    ['saved', { ok: true, status: 200, stepUpRequired: false }, 'Recovery key saved to your account.'],
+    ['refused', { ok: false, status: 403, stepUpRequired: true }, 'The new key will not work.'],
+  ])('still shows after an app lock that a key was %s', async (_name, response, result) => {
+    useSession.setState({ api: recoveryApi(jest.fn(async () => response)) as never });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      renderer = ReactTestRenderer.create(<EncryptionKeysScreen onBack={jest.fn()} />);
+    });
+    await generateAndConfirmRecoveryKey(renderer);
+    await act(async () => {
+      findButtonByText(renderer.root, 'Save recovery key').props.onPress();
+    });
+    await lockAndUnlock();
+    expect(JSON.stringify(renderer.toJSON())).toContain(result);
+    await act(async () => {
+      findButtonByText(renderer.root, 'Generate recovery key').props.onPress();
+    });
+    await lockAndUnlock();
+    expect(JSON.stringify(renderer.toJSON())).not.toContain(result);
     await act(async () => {
       renderer.unmount();
     });
