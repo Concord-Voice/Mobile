@@ -342,12 +342,10 @@ process.exit(65);
       assert.ok(stages.includes('Native runtime stage: ios-cleanup'));
       assert.equal(stages.includes('Native runtime stage: ios-reboot'), failure.startsWith('bootstatus'));
       const records = childLog.split('\n').filter(line => line.includes('iosObserveFailure'));
-      assert.equal(records.length, { boot: 1, bootstatus: 2, 'bootstatus-once': 1 }[failure] ?? 0);
-      if (records.length) {
-        assert.deepEqual(JSON.parse(records[0]).iosObserveFailure, {
-          step: failure.replace('-once', ''), timedOut: false, exitCode: 65, emptyOutput: false, attempt: 1,
-        });
-      }
+      assert.equal(records.length, { boot: 1, bootstatus: 2, 'bootstatus-once': 2 }[failure] ?? 1);
+      assert.deepEqual(JSON.parse(records[0]).iosObserveFailure, {
+        step: ['slow-boot', 'after-boot'].includes(failure) ? 'xcode-list' : failure.replace('-once', ''), timedOut: false, exitCode: 65, emptyOutput: false, attempt: 1,
+      });
       assert.equal(stages.includes('Native runtime stage: ios-native-tests'), false);
       assert.equal(stages.includes('Native runtime stage: ios-runtime-observe'), false);
       assert.equal(
