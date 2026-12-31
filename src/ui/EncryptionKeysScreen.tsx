@@ -26,18 +26,38 @@ import { useSession } from '../state/session';
 import { useSecurityStore } from '../stores/securityStore';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
 
+/** How far the shown key got. It holds no key, so it can outlive the form. */
+type RecoveryDraft = 'unsent' | 'sent' | null;
+
+const MAY_BE_SAVED = 'The last recovery key may be saved on your account. Keep your copy.';
+
+function clearedNotice(draft: RecoveryDraft): string | null {
+  if (draft === 'sent') return MAY_BE_SAVED;
+  return draft && 'The app locked and cleared the recovery key before it was saved. Discard your copy and generate a new key.';
+}
+
 function RecoveryKeyCard() {
   const api = useSession(s => s.api);
   const identity = useSession(s => s.identity);
   const preferencesKeyHandle = useSession(s => s.preferencesKeyHandle);
   const accountId = useSession(s => s.stage.kind === 'signed_in' ? s.stage.userId : null);
-  const [scope, setScope] = useState({ api, identity, preferencesKeyHandle, accountId, generation: 0 });
+  const [scope, setScope] = useState({
+    api, identity, preferencesKeyHandle, accountId, generation: 0,
+    draft: null as RecoveryDraft,
+    notice: null as string | null,
+  });
 
   // Remount before displaying a different session. A late response can only
   // update its original form. Never use a key handle as a React key.
   if (scope.api !== api || scope.identity !== identity ||
       scope.preferencesKeyHandle !== preferencesKeyHandle || scope.accountId !== accountId) {
-    setScope({ api, identity, preferencesKeyHandle, accountId, generation: scope.generation + 1 });
+    // App Lock clears the key handles, and unlock sets new ones: the notice survives both.
+    const sameSession = scope.api === api && scope.accountId === accountId;
+    setScope({
+      api, identity, preferencesKeyHandle, accountId, generation: scope.generation + 1,
+      draft: null,
+      notice: sameSession ? clearedNotice(scope.draft) ?? scope.notice : null,
+    });
     return null;
   }
 
@@ -47,20 +67,30 @@ function RecoveryKeyCard() {
       api={api}
       identity={accountId ? identity : null}
       preferencesKeyHandle={preferencesKeyHandle}
-      cancel={() => setScope(prev => ({ ...prev, generation: prev.generation + 1 }))}
+      notice={scope.notice}
+      onDraft={draft => setScope(prev =>
+        prev.generation === scope.generation ? { ...prev, draft, notice: null } : prev)}
+      cancel={() => setScope(prev => ({
+        ...prev,
+        generation: prev.generation + 1,
+        draft: null,
+        notice: prev.draft === 'sent' ? MAY_BE_SAVED : null,
+      }))}
     />
   );
 }
 
 type RecoveryKeyFormProps = Pick<ReturnType<typeof useSession.getState>, 'api' | 'identity' | 'preferencesKeyHandle'> & {
+  notice: string | null;
+  onDraft: (draft: RecoveryDraft) => void;
   cancel: () => void;
 };
 
-function RecoveryKeyForm({ api, identity, preferencesKeyHandle, cancel }: RecoveryKeyFormProps) {
+function RecoveryKeyForm({ api, identity, preferencesKeyHandle, notice, onDraft, cancel }: RecoveryKeyFormProps) {
   const theme = useTheme();
   const [prepared, setPrepared] = useState<PreparedRecoveryKey | null>(null);
   const [confirmed, setConfirmed] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(notice);
   const [working, setWorking] = useState(false);
   // Disable the handler synchronously, including taps before React renders.
   const busy = useRef(false);
@@ -77,6 +107,7 @@ function RecoveryKeyForm({ api, identity, preferencesKeyHandle, cancel }: Recove
     setConfirmed(false);
     try {
       setPrepared(await prepareRecoveryKeyCeremony(identity, preferencesKeyHandle));
+      onDraft('unsent');
     } catch {
       setStatus('Could not generate a recovery key on this device.');
     } finally {
@@ -89,12 +120,14 @@ function RecoveryKeyForm({ api, identity, preferencesKeyHandle, cancel }: Recove
     busy.current = true;
     setWorking(true);
     setStatus(null);
+    onDraft('sent');
     const outcome = await commitRecoveryKey(api, prepared).catch(() => 'failed');
     if (outcome === 'created' || outcome === 'kept') {
       setStatus(outcome === 'created'
         ? 'Recovery key saved to your account.'
-        : 'A recovery key is already stored on your account. Keep your original key. The new key will not work.');
+        : 'A recovery key is already stored on your account. Keep your original key, which can be one from an earlier attempt. The new key will not work.');
       setPrepared(null);
+      onDraft(null);
       setConfirmed(false);
     } else {
       setStatus('Could not confirm that this recovery key was saved. Retry with the same key. Keep your copy until you get confirmation.');
@@ -202,7 +235,11 @@ function RecoveryKeyForm({ api, identity, preferencesKeyHandle, cancel }: Recove
         </Pressable>
       )}
       {status ? (
-        <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
+        <Text
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+          style={[bodyFontStyle(13), { color: theme.textSecondary }]}
+        >
           {status}
         </Text>
       ) : null}
