@@ -130,6 +130,21 @@ test('ignores another PID and rejects duplicate or malformed native reports', ()
     ),
   );
 });
+test('a failed verdict from an earlier launch fails the run after a relaunch', () => {
+  const row = (processID, value) =>
+    JSON.stringify({ processID, eventMessage: prefix + JSON.stringify(value) });
+  const failed = { ...verdict(), passed: false };
+  assert.throws(
+    () => extractVerdict(row(41, failed) + '\n' + row(42, verdict()), expected, 42),
+    { message: 'runtime-cases-failed' },
+  );
+  const otherRun = { ...failed, nonce: 'another-run' };
+  assert.equal(extractVerdict(row(41, otherRun), expected, 42), null);
+  assert.deepEqual(
+    extractVerdict(row(41, verdict()) + '\n' + row(42, verdict()), expected, 42),
+    verdict(),
+  );
+});
 test('bounds real subprocesses and never propagates raw stderr', async () => {
   assert.equal(
     await runCommand(process.execPath, ['-e', 'process.stdout.write("ok")']),

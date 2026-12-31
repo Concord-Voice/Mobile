@@ -124,6 +124,7 @@ export function extractVerdict(log, expected, pid) {
   const found = [];
   for (const line of log.split('\n')) {
     let message = line;
+    let current = true;
     if (expected.platform === 'ios') {
       let row;
       try {
@@ -131,7 +132,7 @@ export function extractVerdict(log, expected, pid) {
       } catch {
         continue;
       }
-      if (row.processID !== pid) continue;
+      current = row.processID === pid;
       message = row.eventMessage;
     }
     if (typeof message !== 'string' || !message.startsWith(prefix)) continue;
@@ -143,7 +144,10 @@ export function extractVerdict(log, expected, pid) {
       refuse('malformed-runtime-verdict');
     }
     if (value.nonce !== expected.nonce) continue;
-    found.push(validateVerdict(value, expected));
+    // A relaunch changes the pid. A failed verdict from an earlier launch still fails
+    // the run, but only the current launch can pass it.
+    const valid = validateVerdict(value, expected);
+    if (current) found.push(valid);
   }
   if (found.length > 1) refuse('duplicate-runtime-verdict');
   return found[0] ?? null;
