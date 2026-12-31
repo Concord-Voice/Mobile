@@ -5,6 +5,7 @@ import {
   setSecurityPrefs,
   type SecurityPrefs,
 } from '../ConcordSecurity';
+import { useLinkPreviewStore } from './linkPreviewStore';
 
 export const INACTIVITY_TIMEOUT_OPTIONS = [0, 60, 300, 900, 1800] as const;
 export type InactivityTimeoutSec = (typeof INACTIVITY_TIMEOUT_OPTIONS)[number];
@@ -73,14 +74,18 @@ export const useSecurityStore = create<SecurityState>((set, get) => ({
     return task;
   },
 
-  setLocked: locked =>
+  setLocked: locked => {
+    if (locked) {
+      useLinkPreviewStore.getState().clearCache();
+    }
     set(s => ({
       locked,
       unlockError: locked ? null : s.unlockError,
       attachmentCacheGen: locked
         ? s.attachmentCacheGen + 1
         : s.attachmentCacheGen,
-    })),
+    }));
+  },
 
   setUnlockError: unlockError => set({ unlockError }),
 
@@ -94,7 +99,8 @@ export const useSecurityStore = create<SecurityState>((set, get) => ({
 
   setVerifiedDevices: verifiedDevices => set({ verifiedDevices }),
 
-  resetLockState: () =>
+  resetLockState: () => {
+    useLinkPreviewStore.getState().clearCache();
     set(s => ({
       locked: false,
       unlockError: null,
@@ -102,5 +108,6 @@ export const useSecurityStore = create<SecurityState>((set, get) => ({
       attachmentCacheGen: s.attachmentCacheGen + 1,
       ownSafetyNumber: null,
       verifiedDevices: [],
-    })),
+    }));
+  },
 }));

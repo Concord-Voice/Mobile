@@ -1,9 +1,10 @@
 /**
- * Prototype Profile / "You" tab: avatar, E2EE verified badge, status selector,
- * 4-theme switcher, message density toggle, account/security rows, and logout.
+ * Prototype Profile / "You" tab: banner, avatar, E2EE verified badge, status selector,
+ * settings navigation (including Appearance, Privacy & Safety, Encryption Keys), and logout.
  */
 import { useEffect, useState } from 'react';
 import {
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,20 +13,18 @@ import {
 } from 'react-native';
 import { useSession } from '../state/session';
 import { useProfileStore } from '../stores/profileStore';
-import {
-  MESSAGE_DENSITIES,
-  THEME_NAMES,
-  useUIStore,
-} from '../stores/uiStore';
+import { useUIStore } from '../stores/uiStore';
 import type { PresenceStatus } from '../types/auth';
+import { AppearanceScreen } from './AppearanceScreen';
 import { Avatar } from './components/Avatar';
+import { Icon } from './components/Icon';
+import { useIdentityImageSource } from './components/useIdentityImageSource';
 import { EncryptionKeysScreen } from './EncryptionKeysScreen';
 import { PrivacySafetyScreen } from './PrivacySafetyScreen';
 import {
   bodyFontStyle,
   displayFontStyle,
   radii,
-  THEMES,
   useTheme,
 } from './theme';
 
@@ -41,108 +40,34 @@ const STATUS_OPTIONS: ReadonlyArray<{
 
 const SETTINGS_ROWS = [
   'Account',
+  'Appearance',
   'Privacy & Safety',
   'Encryption Keys',
   'Notifications',
   'About Concord',
 ] as const;
 
-function AppearanceSection() {
-  const theme = useTheme();
-  const currentTheme = useUIStore(s => s.theme);
-  const setTheme = useUIStore(s => s.setTheme);
-  const density = useUIStore(s => s.density);
-  const setDensity = useUIStore(s => s.setDensity);
-
-  return (
-    <>
-      <Text
-        style={[
-          bodyFontStyle(12, true),
-          styles.sectionLabel,
-          { color: theme.textMuted },
-        ]}
-      >
-        THEME
-      </Text>
-      <View style={styles.pillRow}>
-        {THEME_NAMES.map(name => {
-          const t = THEMES[name];
-          const active = currentTheme === name;
-          return (
-            <Pressable
-              key={name}
-              accessibilityRole="button"
-              accessibilityLabel={`${t.label} theme`}
-              accessibilityState={{ selected: active }}
-              style={[
-                styles.themeChip,
-                {
-                  backgroundColor: t.bgSecondary,
-                  borderColor: active ? t.accent : theme.border,
-                },
-              ]}
-              onPress={() => setTheme(name)}
-            >
-              <View style={[styles.swatch, { backgroundColor: t.accent }]} />
-              <Text style={[bodyFontStyle(13, active), { color: t.text }]}>
-                {t.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      <Text
-        style={[
-          bodyFontStyle(12, true),
-          styles.sectionLabel,
-          { color: theme.textMuted },
-        ]}
-      >
-        MESSAGE DENSITY
-      </Text>
-      <View style={styles.pillRow}>
-        {MESSAGE_DENSITIES.map(d => {
-          const active = density === d;
-          const label = d === 'comfortable' ? 'Comfortable' : 'Compact';
-          return (
-            <Pressable
-              key={d}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active }}
-              style={[
-                styles.densityBtn,
-                {
-                  backgroundColor: active ? theme.bgActive : theme.bgSecondary,
-                  borderColor: active ? theme.accent : theme.border,
-                },
-              ]}
-              onPress={() => setDensity(d)}
-            >
-              <Text style={[bodyFontStyle(13.5, active), { color: theme.text }]}>
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-    </>
-  );
-}
-
 export function YouTab() {
   const theme = useTheme();
   const api = useSession(s => s.api);
   const signOut = useSession(s => s.signOut);
   const lockSessionKeys = useSession(s => s.lockSessionKeys);
-  const needsKeyUpgrade = useSession(s => s.needsKeyUpgrade);
   const profile = useProfileStore(s => s.profile);
   const setProfile = useProfileStore(s => s.setProfile);
   const presenceStatus = useUIStore(s => s.presenceStatus);
   const setPresenceStatus = useUIStore(s => s.setPresenceStatus);
+  const [showAppearance, setShowAppearance] = useState(false);
   const [showEncryptionKeys, setShowEncryptionKeys] = useState(false);
   const [showPrivacySafety, setShowPrivacySafety] = useState(false);
+  const [bannerFailedUri, setBannerFailedUri] = useState<string | null>(null);
+  const bannerSource = useIdentityImageSource(
+    profile?.headerImageUrl,
+    api?.apiOrigin,
+  );
+  const activeBanner =
+    bannerSource && bannerSource.uri !== bannerFailedUri
+      ? bannerSource
+      : undefined;
 
   useEffect(() => {
     let live = true;
@@ -159,6 +84,10 @@ export function YouTab() {
       live = false;
     };
   }, [api, setProfile]);
+
+  if (showAppearance) {
+    return <AppearanceScreen onBack={() => setShowAppearance(false)} />;
+  }
 
   if (showEncryptionKeys) {
     return <EncryptionKeysScreen onBack={() => setShowEncryptionKeys(false)} />;
@@ -180,7 +109,17 @@ export function YouTab() {
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
-      <View style={[styles.banner, { backgroundColor: theme.bgTertiary }]} />
+      <View style={[styles.banner, { backgroundColor: theme.bgTertiary }]}>
+        {activeBanner ? (
+          <Image
+            accessibilityLabel={`${displayName} profile banner`}
+            source={activeBanner}
+            resizeMode="cover"
+            onError={() => setBannerFailedUri(activeBanner.uri)}
+            style={styles.bannerImage}
+          />
+        ) : null}
+      </View>
       <View style={styles.profileBody}>
         <View style={styles.avatarRow}>
           <Avatar
@@ -188,6 +127,7 @@ export function YouTab() {
             size={76}
             colorScheme={profile?.colorScheme}
             imageUrl={profile?.avatarUrl}
+            serverBase={api?.apiOrigin}
             status={presenceStatus}
             borderColor={theme.bgPrimary}
           />
@@ -215,7 +155,13 @@ export function YouTab() {
           </View>
         </View>
 
-        <Text style={[bodyFontStyle(12, true), styles.sectionLabel, { color: theme.textMuted }]}>
+        <Text
+          style={[
+            bodyFontStyle(12, true),
+            styles.sectionLabel,
+            { color: theme.textMuted },
+          ]}
+        >
           STATUS
         </Text>
         <View style={styles.pillRow}>
@@ -244,8 +190,6 @@ export function YouTab() {
           })}
         </View>
 
-        <AppearanceSection />
-
         <View
           style={[
             styles.settingsGroup,
@@ -253,6 +197,7 @@ export function YouTab() {
           ]}
         >
           {SETTINGS_ROWS.map((label, idx) => {
+            const isAppearance = label === 'Appearance';
             const isKeys = label === 'Encryption Keys';
             const isPrivacy = label === 'Privacy & Safety';
             const rowStyle = [
@@ -266,13 +211,23 @@ export function YouTab() {
               <>
                 <Text style={[bodyFontStyle(15), { color: theme.text }]}>
                   {label}
-                  {isKeys && needsKeyUpgrade ? ' (Upgrade)' : ''}
                 </Text>
-                <Text style={[bodyFontStyle(16), { color: theme.textMuted }]}>
-                  ›
-                </Text>
+                <Icon name="chevron-right" size={18} color={theme.textMuted} />
               </>
             );
+            if (isAppearance) {
+              return (
+                <Pressable
+                  key={label}
+                  accessibilityRole="button"
+                  accessibilityLabel="Appearance"
+                  style={rowStyle}
+                  onPress={() => setShowAppearance(true)}
+                >
+                  {inner}
+                </Pressable>
+              );
+            }
             if (isKeys) {
               return (
                 <Pressable
@@ -323,7 +278,8 @@ export function YouTab() {
 
 const styles = StyleSheet.create({
   content: { paddingBottom: 28 },
-  banner: { height: 76 },
+  banner: { height: 112, overflow: 'hidden' },
+  bannerImage: { width: '100%', height: '100%' },
   profileBody: { paddingHorizontal: 16, gap: 6 },
   avatarRow: { marginTop: -38, marginBottom: 4 },
   e2eeCard: {
@@ -359,23 +315,6 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   dot: { width: 9, height: 9, borderRadius: 4.5 },
-  themeChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    borderWidth: 1.5,
-    borderRadius: radii.md,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-  },
-  swatch: { width: 12, height: 12, borderRadius: 6 },
-  densityBtn: {
-    flex: 1,
-    borderWidth: 1,
-    borderRadius: radii.md,
-    paddingVertical: 10,
-    alignItems: 'center',
-  },
   settingsGroup: {
     marginTop: 18,
     borderWidth: 1,

@@ -7,7 +7,12 @@ import {
   channelKeyCapsuleLabel,
   computeLegacyLoginProof,
   computeUpgradeProof,
-  createIdentityWithPreferences,
+  createIdentityKey,
+  unwrapIdentityWithSplitWrapKey,
+  reencryptBlob,
+  randomBase64,
+  loadAccountMemory,
+  saveAccountMemory,
   createSessionBindingKey,
   decryptAttachmentV4,
   decryptBlob,
@@ -31,7 +36,6 @@ import {
   prepareAttachmentUpload,
   publicKeySpki,
   resetAttachmentUpload,
-  rewrapIdentityWithPassword,
   rewrapIdentityWithSplitWrapKey,
   sha256Base64,
   signSessionRefreshProof,
@@ -134,7 +138,7 @@ describe('ConcordCrypto ADR-0050 and ADR-0051 parity wrappers', () => {
       expect(mod.unlockIdentityWithPreferences).toHaveBeenCalledTimes(2);
 
       mod.unlockIdentityWithPreferences.mockResolvedValueOnce({
-        privateKeyHandle: 'bad',
+        privateKeyHandle: 'bad', // pragma: allowlist secret
         preferencesKeyHandle: HANDLE_2,
         publicKeySpkiBase64: B64,
       });
@@ -143,66 +147,8 @@ describe('ConcordCrypto ADR-0050 and ADR-0051 parity wrappers', () => {
       ).rejects.toThrow('Invalid native key handle');
     });
 
-    it('createIdentityWithPreferences, rewrapIdentityWithPassword, and publicKeySpki validate outputs', async () => {
-      const mod = install({
-        createIdentityWithPreferences: jest.fn().mockResolvedValue({
-          privateKeyHandle: HANDLE,
-          preferencesKeyHandle: HANDLE_2,
-          publicKeySpkiBase64: B64,
-          wrappedPrivateKeyBase64: 'AAE=', // pragma: allowlist secret
-          keyDerivationSalt: 'AA==',
-          keyDerivationAlg: 'argon2id',
-        }),
-        rewrapIdentityWithPassword: jest.fn().mockResolvedValue({
-          publicKeySpkiBase64: B64,
-          wrappedPrivateKeyBase64: 'AAE=', // pragma: allowlist secret
-          keyDerivationSalt: 'AA==',
-          keyDerivationAlg: 'argon2id',
-          preferencesKeyHandle: HANDLE_2,
-        }),
-        publicKeySpki: jest.fn().mockResolvedValue(B64),
-      });
-
-      expect(await createIdentityWithPreferences('pw')).toEqual({
-        privateKeyHandle: HANDLE,
-        preferencesKeyHandle: HANDLE_2,
-        publicKeySpkiBase64: B64,
-        wrappedPrivateKeyBase64: 'AAE=',
-        keyDerivationSalt: 'AA==',
-        keyDerivationAlg: 'argon2id',
-      });
-      mod.createIdentityWithPreferences.mockResolvedValueOnce({
-        privateKeyHandle: HANDLE,
-        preferencesKeyHandle: HANDLE_2,
-        publicKeySpkiBase64: B64,
-        wrappedPrivateKeyBase64: 'AAE=', // pragma: allowlist secret
-        keyDerivationSalt: 'AA==',
-        keyDerivationAlg: 'pbkdf2',
-      });
-      await expect(createIdentityWithPreferences('pw')).rejects.toThrow(
-        'Invalid native crypto output',
-      );
-      await expect(createIdentityWithPreferences('\uDC00')).rejects.toThrow(
-        'Invalid Unicode scalar in password',
-      );
-
-      expect(await rewrapIdentityWithPassword(key, 'new-pw')).toEqual({
-        publicKeySpkiBase64: B64,
-        wrappedPrivateKeyBase64: 'AAE=',
-        keyDerivationSalt: 'AA==',
-        keyDerivationAlg: 'argon2id',
-        preferencesKeyHandle: HANDLE_2,
-      });
-      mod.rewrapIdentityWithPassword.mockResolvedValueOnce({
-        keyDerivationAlg: 'scrypt',
-      });
-      await expect(
-        rewrapIdentityWithPassword(key, 'new-pw'),
-      ).rejects.toThrow('Invalid native crypto output');
-      await expect(
-        rewrapIdentityWithPassword(key, 'bad\uD800'),
-      ).rejects.toThrow('Invalid Unicode scalar in password');
-
+    it('publicKeySpki validates its output', async () => {
+      const mod = install({ publicKeySpki: jest.fn().mockResolvedValue(B64) });
       expect(await publicKeySpki(key)).toBe(B64);
       mod.publicKeySpki.mockResolvedValueOnce('not-base64!');
       await expect(publicKeySpki(key)).rejects.toThrow(
@@ -571,6 +517,58 @@ describe('ConcordCrypto ADR-0050 and ADR-0051 parity wrappers', () => {
       ]);
     });
 
+    it('createIdentityKey, unwrapIdentityWithSplitWrapKey, and reencryptBlob validate outputs', async () => {
+      const identity = { privateKeyHandle: HANDLE, publicKeySpkiBase64: B64 };
+      const mod = install({
+        createIdentityKey: jest.fn().mockResolvedValue(identity),
+        unwrapIdentityWithSplitWrapKey: jest.fn().mockResolvedValue(identity),
+        reencryptBlob: jest.fn().mockResolvedValue(B64),
+      });
+      expect(await createIdentityKey()).toEqual(identity);
+      expect(await unwrapIdentityWithSplitWrapKey(B64, key2)).toEqual(identity);
+      expect(mod.unwrapIdentityWithSplitWrapKey).toHaveBeenCalledWith(B64, key2);
+      expect(await reencryptBlob(B64, key, key2)).toBe(B64);
+      expect(mod.reencryptBlob).toHaveBeenCalledWith(B64, key, key2);
+
+      for (const bad of [
+        { ...identity, privateKeyHandle: 'x' },
+        { ...identity, publicKeySpkiBase64: 'not-base64!' },
+      ]) {
+        mod.createIdentityKey.mockResolvedValueOnce(bad);
+        await expect(createIdentityKey()).rejects.toThrow('Invalid native');
+        mod.unwrapIdentityWithSplitWrapKey.mockResolvedValueOnce(bad);
+        await expect(unwrapIdentityWithSplitWrapKey(B64, key2)).rejects.toThrow(
+          'Invalid native',
+        );
+      }
+      mod.reencryptBlob.mockResolvedValueOnce(null);
+      await expect(reencryptBlob(B64, key, key2)).rejects.toThrow();
+    });
+
+    it('randomBase64 refuses an answer of another length', async () => {
+      const sixteen = `${'A'.repeat(22)}==`;
+      const mod = install({ randomBytes: jest.fn().mockResolvedValue(sixteen) });
+      expect(await randomBase64(16)).toBe(sixteen);
+      expect(mod.randomBytes).toHaveBeenCalledWith(16);
+      await expect(randomBase64(32)).rejects.toThrow(
+        'Invalid native crypto output',
+      );
+    });
+
+    it('loadAccountMemory tells an empty store from a wrong answer', async () => {
+      const mod = install({
+        loadAccountMemory: jest.fn().mockResolvedValueOnce(null),
+        saveAccountMemory: jest.fn().mockResolvedValue(null),
+      });
+      expect(await loadAccountMemory()).toBeNull();
+      mod.loadAccountMemory.mockResolvedValueOnce('{}');
+      expect(await loadAccountMemory()).toBe('{}');
+      mod.loadAccountMemory.mockResolvedValueOnce(7);
+      await expect(loadAccountMemory()).rejects.toThrow();
+      await saveAccountMemory('{}');
+      expect(mod.saveAccountMemory).toHaveBeenCalledWith('{}');
+    });
+
     it('deriveSplitCredential, computeLegacyLoginProof, openUpgradeChallenge, computeUpgradeProof, and rewrapIdentityWithSplitWrapKey', async () => {
       const mod = install({
         deriveSplitCredential: jest.fn().mockResolvedValue({
@@ -798,13 +796,13 @@ describe('ConcordCrypto ADR-0050 and ADR-0051 parity wrappers', () => {
           .fn()
           .mockResolvedValueOnce({
             wrappedPrivateKeyBase64: B64,
-            privateKeySaltBase64: 'AA==',
+            privateKeySaltBase64: 'AA==', // pragma: allowlist secret
             wrappedPreferencesKeyBase64: B64,
             preferencesKeySaltBase64: 'AA==',
           })
           .mockResolvedValueOnce({
             wrappedPrivateKeyBase64: B64,
-            privateKeySaltBase64: 'AA==',
+            privateKeySaltBase64: 'AA==', // pragma: allowlist secret
             wrappedPreferencesKeyBase64: null,
             preferencesKeySaltBase64: null,
           }),
@@ -826,13 +824,13 @@ describe('ConcordCrypto ADR-0050 and ADR-0051 parity wrappers', () => {
       expect(await generateRecoveryKey()).toBe('base58-key');
       expect(await wrapKeysWithRecoveryKey(key, key2, 'base58-key')).toEqual({
         wrappedPrivateKeyBase64: B64,
-        privateKeySaltBase64: 'AA==',
+        privateKeySaltBase64: 'AA==', // pragma: allowlist secret
         wrappedPreferencesKeyBase64: B64,
         preferencesKeySaltBase64: 'AA==',
       });
       expect(await wrapKeysWithRecoveryKey(key, null, 'base58-key')).toEqual({
         wrappedPrivateKeyBase64: B64,
-        privateKeySaltBase64: 'AA==',
+        privateKeySaltBase64: 'AA==', // pragma: allowlist secret
         wrappedPreferencesKeyBase64: null,
         preferencesKeySaltBase64: null,
       });

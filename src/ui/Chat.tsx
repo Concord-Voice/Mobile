@@ -26,6 +26,7 @@ import {
 import Video from 'react-native-video';
 import {
   attachmentImageSize,
+  copyToClipboard,
   deleteAttachment,
   nativeErrorCode,
   previewAttachment,
@@ -37,50 +38,228 @@ import type {
   Attachment,
   ConcordApi,
   DmSummary,
-  Gif,
 } from '../core/ConcordApi';
+import { getCachedGif, lookupGif } from '../services/gifLookupCache';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { recordUserActivity } from '../security/appLockController';
-import { Conversation, extension } from '../state/conversation';
+import { type ChatLine, Conversation, extension } from '../state/conversation';
 import { describeError, useSession } from '../state/session';
+import { useDraftMessageStore } from '../stores/draftMessageStore';
 import { useSecurityStore } from '../stores/securityStore';
-import type { DMConversation } from '../stores/dmStore';
-import { colors } from './theme';
+import { useUIStore } from '../stores/uiStore';
+import { type DMConversation, useDMStore } from '../stores/dmStore';
+import type { MentionResolveContext } from '../utils/mentions';
+import { describeDeleteRefusal } from '../utils/deleteRefusal';
+import { Avatar } from './components/Avatar';
+import { EmojiPickerSheet } from './components/EmojiPickerSheet';
+import { GifPickerSheet } from './components/GifPickerSheet';
+import { Icon } from './components/Icon';
+import { LinkPreviewList } from './components/LinkPreviewList';
+import { MessageActionSheet } from './components/MessageActionSheet';
+import { MessageMarkdown } from './components/MessageMarkdown';
+import { PinnedMessagesModal } from './components/PinnedMessagesModal';
+import {
+  UploadProgressBar,
+  useAttachmentUpload,
+} from './components/useAttachmentUpload';
+import { colors, useTheme } from './theme';
+import { ReactionSheet } from './ReactionSheet';
 
-// ponytail: GIF lookups are kept for the app run, because the proxy allows 30 a
-// minute per user. Persist them if GIF-heavy conversations still hit that limit.
-type Lookup = {
-  promise: Promise<Gif | null>;
-  gif?: Gif | null;
-  failedAt?: number;
-};
-const gifLookups = new WeakMap<ConcordApi, Map<string, Lookup>>();
-const GIF_RETRY_MS = 60_000;
+const GROUP_WINDOW_MS = 5 * 60 * 1000;
+const TYPING_THROTTLE_MS = 3_000;
+const EMPTY_LINES: ChatLine[] = [];
 
-function lookupGif(api: ConcordApi, slug: string): Lookup {
-  let lookups = gifLookups.get(api);
-  if (!lookups) {
-    lookups = new Map();
-    gifLookups.set(api, lookups);
+function formatModeBarLabel(
+  editTarget: ChatLine | null,
+  replyTarget: ChatLine | null,
+  me: string,
+  fallbackTitle: string,
+): string {
+  if (editTarget) return 'Editing message';
+  if (!replyTarget) return '';
+  const author = replyTarget.userId === me ? 'You' : replyTarget.sender || fallbackTitle;
+  return `Replying to ${author}`;
+}
+
+async function dispatchComposerSubmit(
+  conversation: Pick<Conversation, 'send'> & {
+    editMessage?: Conversation['editMessage'];
+  },
+  text: string,
+  activeEdit: ChatLine | null,
+  activeReply: ChatLine | null,
+): Promise<void> {
+  if (activeEdit) {
+    if (!conversation.editMessage) {
+      throw new Error('Editing is unavailable right now.');
+    }
+    await conversation.editMessage(activeEdit.id, text);
+    return;
   }
-  const known = lookups.get(slug);
-  // A failed lookup is tried again after a minute, not on every view of the message.
-  if (
-    known &&
-    (known.failedAt === undefined || Date.now() - known.failedAt < GIF_RETRY_MS)
-  )
-    return known;
-  const lookup: Lookup = { promise: api.gif(slug) };
-  lookup.promise.then(
-    gif => {
-      lookup.gif = gif;
-    },
-    () => {
-      lookup.failedAt = Date.now();
-    },
+  if (activeReply) {
+    await conversation.send(text, { replyToId: activeReply.id });
+    return;
+  }
+  await conversation.send(text);
+}
+
+function ChatStatusBanners({
+  error,
+  dropped,
+  loading,
+  empty,
+  theme,
+}: Readonly<{
+  error: string | null;
+  dropped: boolean;
+  loading: boolean;
+  empty: boolean;
+  theme: ReturnType<typeof useTheme>;
+}>) {
+  return (
+    <>
+      {error ? (
+        <Text style={[styles.error, { color: theme.danger }]}>{error}</Text>
+      ) : null}
+      {dropped ? (
+        <Text style={[styles.error, { color: theme.danger }]}>
+          Disconnected. Go back and reopen the conversation to reconnect.
+        </Text>
+      ) : null}
+      {loading ? (
+        <Text style={[styles.note, { color: theme.textMuted }]}>
+          Decrypting messages…
+        </Text>
+      ) : null}
+      {empty ? (
+        <Text style={[styles.note, { color: theme.textMuted }]}>
+          No messages yet. Say hello.
+        </Text>
+      ) : null}
+    </>
   );
-  lookups.set(slug, lookup);
-  return lookup;
+}
+
+function ChatComposerBar({
+  draft,
+  sending,
+  loading,
+  uploading,
+  isEditing,
+  bottomPad,
+  theme,
+  onAttach,
+  onOpenEmoji,
+  onOpenGif,
+  onChangeText,
+  onSubmit,
+}: Readonly<{
+  draft: string;
+  sending: boolean;
+  loading: boolean;
+  uploading: boolean;
+  isEditing: boolean;
+  bottomPad: number;
+  theme: ReturnType<typeof useTheme>;
+  onAttach: () => void;
+  onOpenEmoji: () => void;
+  onOpenGif: () => void;
+  onChangeText: (text: string) => void;
+  onSubmit: () => void;
+}>) {
+  return (
+    <View
+      style={[
+        styles.composer,
+        {
+          backgroundColor: theme.bgSecondary,
+          borderTopColor: theme.border,
+          paddingBottom: bottomPad,
+        },
+      ]}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Attach file"
+        disabled={sending || loading || uploading}
+        onPress={onAttach}
+        style={styles.toolBtn}
+      >
+        <Icon name="paperclip" size={19} color={theme.textSecondary} />
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Open emoji picker"
+        onPress={onOpenEmoji}
+        style={styles.toolBtn}
+      >
+        <Icon name="smile" size={19} color={theme.textSecondary} />
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Open GIF picker"
+        disabled={sending || loading}
+        onPress={onOpenGif}
+        style={styles.toolBtn}
+      >
+        <Icon name="image-play" size={19} color={theme.accent} />
+      </Pressable>
+      <TextInput
+        accessibilityLabel="Message"
+        style={[
+          styles.input,
+          { color: theme.text, backgroundColor: theme.bgPrimary },
+        ]}
+        value={draft}
+        onChangeText={onChangeText}
+        placeholder={isEditing ? 'Edit message' : 'Message'}
+        placeholderTextColor={theme.textMuted}
+        multiline
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={isEditing ? 'Save edit' : 'Send'}
+        disabled={sending || loading || !draft.trim()}
+        onPress={onSubmit}
+        style={styles.send}
+      >
+        <Text style={styles.sendText}>{isEditing ? 'Save' : 'Send'}</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+function formatTypingBanner(typers: readonly string[]): string {
+  if (typers.length === 0) return '';
+  if (typers.length === 1) return `${typers[0]} is typing…`;
+  if (typers.length === 2) return `${typers[0]} and ${typers[1]} are typing…`;
+  return `${typers[0]}, ${typers[1]}, and ${typers.length - 2} more are typing…`;
+}
+
+function formatMessageTime(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function shouldGroupWithPrevious(prev: ChatLine | undefined, curr: ChatLine): boolean {
+  if (prev?.userId !== curr.userId) return false;
+  if (!prev.createdAt || !curr.createdAt) return false;
+  const prevMs = Date.parse(prev.createdAt);
+  const currMs = Date.parse(curr.createdAt);
+  if (!Number.isFinite(prevMs) || !Number.isFinite(currMs)) return false;
+  return currMs - prevMs >= 0 && currMs - prevMs < GROUP_WINDOW_MS;
+}
+
+function isEmptyLine(line: ChatLine): boolean {
+  return !line.text && !line.gifSlug && !line.attachments?.length;
+}
+
+function hasReactions(line: ChatLine): boolean {
+  return Boolean(line.reactions?.length || line.reactionsNextCursor);
 }
 
 /** Fits a GIF, photo or video inside 240 x 320 points, keeping its shape. */
@@ -210,7 +389,7 @@ function gifPrompt(auto: boolean | null, still: boolean): string | null {
 }
 
 /** A GIF message, through Concord's proxy. */
-function GifView({
+export function GifView({
   api,
   slug,
   visible,
@@ -234,14 +413,17 @@ function GifView({
     [api, slug],
   );
   return (
-    <InlineImage
-      label="GIF"
-      prompt={gifPrompt(auto, still)}
-      active={visible && auto !== null}
-      open={open}
-      // A GIF seen before keeps its size while it reloads.
-      frame={gifLookups.get(api)?.get(slug)?.gif ?? undefined}
-    />
+    <View style={styles.gifWrap}>
+      <InlineImage
+        label="GIF"
+        prompt={gifPrompt(auto, still)}
+        active={visible && auto !== null}
+        open={open}
+        // A GIF seen before keeps its size while it reloads.
+        frame={getCachedGif(api, slug)}
+      />
+      <Text style={styles.gifAttribution}>Powered by KLIPY</Text>
+    </View>
   );
 }
 
@@ -276,7 +458,7 @@ const EXPANDED_CHARS = 64 * 1024;
 /** A narrow guess at characters per line, so a line that wraps counts as several. */
 const LINE_CHARS = 25;
 
-type OpenFile = (a: Attachment, limit: number) => Promise<string>;
+export type OpenFile = (a: Attachment, limit: number) => Promise<string>;
 
 const TRY_AGAIN = "Couldn't open. Tap to try again";
 const HOLD_HINT = 'Hold to share or save';
@@ -382,7 +564,7 @@ function openError(error: unknown): string {
  * a card that downloads only when tapped, then opens in the iOS previewer. A long press on any
  * of them is the only way to share or save it.
  */
-function AttachmentView({
+export function AttachmentView({
   attachment,
   openFile,
   visible,
@@ -453,6 +635,41 @@ function AttachmentView({
  * one asks first, as on desktop. One that cannot be fetched says why and retries on a tap, as
  * photos do; one the phone cannot play says so, naming its format. A hold shares or saves it.
  */
+function VideoShareFallback({
+  label,
+  fmt,
+  sharing,
+  message,
+  failure,
+  holdHint,
+  hold,
+  onPress,
+}: Readonly<{
+  label: string;
+  fmt: string;
+  sharing: boolean;
+  message: string;
+  failure: string | null;
+  holdHint?: string;
+  hold: ReturnType<typeof holdProps>;
+  onPress: () => void;
+}>) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Open or share ${fmt} video`}
+      disabled={sharing}
+      onPress={onPress}
+      {...hold}
+    >
+      <Text style={styles.attachment}>{label}</Text>
+      <Text style={styles.hint}>{sharing ? 'Preparing video…' : message}</Text>
+      {failure !== null ? <Text style={styles.hint}>{failure}</Text> : null}
+      {holdHint ? <Text style={styles.hint}>{holdHint}</Text> : null}
+    </Pressable>
+  );
+}
+
 function VideoView({
   attachment,
   openFile,
@@ -470,8 +687,11 @@ function VideoView({
   const [uri, setUri] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [unplayable, setUnplayable] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [shape, setShape] = useState<{ width: number; height: number }>();
-  const load = active && (!large || tapped);
+  const iosWebmFallback =
+    Platform.OS === 'ios' && isWebmMime(attachment.mimeType);
+  const load = active && !iosWebmFallback && (!large || tapped);
   useEffect(() => {
     setFailure(null);
     if (!load) return;
@@ -495,18 +715,60 @@ function VideoView({
       release?.();
     };
   }, [openFile, attachment, large, load, attempt]);
-  if (unplayable)
+  const handleOpenOrShare = () => {
+    if (sharing) return;
+    setSharing(true);
+    setFailure(null);
+    openFile(attachment, OPEN_LIMIT + OVERHEAD)
+      .then(async next => {
+        const release = holdFile(next);
+        try {
+          if (Platform.OS === 'ios') {
+            await Share.share({ url: next });
+          } else {
+            await shareAttachment(next);
+          }
+        } finally {
+          release();
+        }
+      })
+      .catch(error => {
+        setFailure(openError(error));
+      })
+      .finally(() => {
+        setSharing(false);
+      });
+  };
+
+  if (iosWebmFallback) {
+    const fmt = videoFormat(attachment.mimeType);
     return (
-      <Pressable {...hold}>
-        <Text style={styles.attachment}>{label}</Text>
-        <Text style={styles.hint}>
-          {`This phone can't play this video (${videoFormat(
-            attachment.mimeType,
-          )})`}
-        </Text>
-        <Text style={styles.hint}>{HOLD_HINT}</Text>
-      </Pressable>
+      <VideoShareFallback
+        label={label}
+        fmt={fmt}
+        sharing={sharing}
+        message={`${fmt} playback isn't supported inline on iOS. Tap to open or share.`}
+        failure={failure}
+        hold={hold}
+        onPress={handleOpenOrShare}
+      />
     );
+  }
+  if (unplayable) {
+    const fmt = videoFormat(attachment.mimeType);
+    return (
+      <VideoShareFallback
+        label={label}
+        fmt={fmt}
+        sharing={sharing}
+        message={`This phone can't play this video (${fmt}). Tap to open or share.`}
+        failure={failure}
+        holdHint={HOLD_HINT}
+        hold={hold}
+        onPress={handleOpenOrShare}
+      />
+    );
+  }
   if (large && !tapped)
     return (
       <Pressable
@@ -562,6 +824,13 @@ function VideoView({
       />
     </View>
   );
+}
+
+const WEBM_MIME_RE = /^(?:video|audio)\/webm(?:$|;)/i;
+
+/** True when a MIME type identifies a WebM container (unsupported inline by AVPlayer on iOS). */
+export function isWebmMime(mimeType: string): boolean {
+  return WEBM_MIME_RE.test(mimeType.trim());
 }
 
 /** "WEBM": a video's format by its file extension, else its MIME subtype. */
@@ -746,7 +1015,7 @@ function holdFile(uri: string): () => void {
   };
 }
 
-function openCached(
+export function openCached(
   api: ConcordApi,
   chat: string,
   conversation: Pick<Conversation, 'openAttachment'>,
@@ -802,7 +1071,7 @@ function openCached(
 }
 
 /** The phone's reduce-motion setting, live. */
-function useReduceMotion(): boolean {
+export function useReduceMotion(): boolean {
   const [still, setStill] = useState(false);
   useEffect(() => {
     let live = true;
@@ -836,9 +1105,7 @@ export function Chat({
   onBack: () => void;
   conversation?: DMConversation;
   onOpenGroupInfo?: () => void;
-  open?: (
-    ...args: ConstructorParameters<typeof Conversation>
-  ) => Pick<
+  open?: (...args: ConstructorParameters<typeof Conversation>) => Pick<
     Conversation,
     | 'lines'
     | 'dropped'
@@ -847,8 +1114,23 @@ export function Chat({
     | 'send'
     | 'close'
     | 'openAttachment'
-  >;
+  > & {
+    toggleReaction?: Conversation['toggleReaction'];
+    loadOlder?: Conversation['loadOlder'];
+    hasOlder?: boolean;
+    loadingOlder?: boolean;
+    sendTyping?: Conversation['sendTyping'];
+    activeTypers?: string[];
+    editMessage?: Conversation['editMessage'];
+    deleteMessage?: Conversation['deleteMessage'];
+    togglePin?: Conversation['togglePin'];
+    unpinMessage?: Conversation['unpinMessage'];
+    loadPins?: Conversation['loadPins'];
+  };
 }>) {
+  const theme = useTheme();
+  const messageDensity = useUIStore(s => s.density);
+  const isCompact = messageDensity === 'compact';
   const { api, identity, stage } = useSession();
   const insets = useSafeAreaInsets();
   // The keyboard already covers the bottom bar, so drop that inset while it is open.
@@ -878,8 +1160,43 @@ export function Chat({
   const [, refresh] = useReducer((n: number) => n + 1, 0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
+  const [reactionMessageId, setReactionMessageId] = useState<string | null>(
+    null,
+  );
+  const [replyTarget, setReplyTarget] = useState<ChatLine | null>(null);
+  const [editTarget, setEditTarget] = useState<ChatLine | null>(null);
+  const [actionTarget, setActionTarget] = useState<ChatLine | null>(null);
+  const [pinsOpen, setPinsOpen] = useState(false);
+  const [emojiPicker, setEmojiPicker] = useState<
+    { mode: 'compose' } | { mode: 'react'; messageId: string } | null
+  >(null);
+  const [gifPickerOpen, setGifPickerOpen] = useState(false);
+  const pendingSeenGifSlugs = useRef<Set<string>>(new Set());
+  const lastTypingSentRef = useRef(0);
+  const [draft, setDraft] = useState(() =>
+    useDraftMessageStore.getState().getDraft(dm.id),
+  );
+  const draftRef = useRef(draft);
   const [sending, setSending] = useState(false);
+
+  const updateDraft = useCallback(
+    (next: string) => {
+      draftRef.current = next;
+      setDraft(next);
+      if (next) {
+        useDraftMessageStore.getState().setDraft(dm.id, next);
+      } else {
+        useDraftMessageStore.getState().clearDraft(dm.id);
+      }
+    },
+    [dm.id],
+  );
+
+  useEffect(() => {
+    const initial = useDraftMessageStore.getState().getDraft(dm.id);
+    draftRef.current = initial;
+    setDraft(initial);
+  }, [dm.id]);
   const liveConversation = useRef<typeof conversation>(null);
   // null until the privacy setting arrives; a failed read counts as off.
   const [autoGifs, setAutoGifs] = useState<boolean | null>(null);
@@ -906,15 +1223,18 @@ export function Chat({
     [api, dm.id, conversation],
   );
 
-  const lines = conversation?.lines ?? [];
-  // Animated attachments follow the GIF setting too.
-  const hasGifs = lines.some(
-    l => l.gifSlug || l.attachments?.some(a => a.fileType === 'animated'),
-  );
-
+  const lines = conversation?.lines ?? EMPTY_LINES;
+  // Native modals sit above the app lock. Drop the selection and its pending
+  // reads on lock, just as when the message disappears.
+  const locked = useSecurityStore(s => s.locked);
+  const reactionMessage =
+    !reactionMessageId || locked
+      ? null
+      : (lines.find(
+          line => line.id === reactionMessageId && hasReactions(line),
+        ) ?? null);
   useEffect(() => {
-    // Read only for a conversation that has GIFs.
-    if (!api || !hasGifs) return;
+    if (!api || typeof api.loadGifsAutomatically !== 'function') return;
     let live = true;
     api.loadGifsAutomatically().then(
       on => {
@@ -927,7 +1247,7 @@ export function Chat({
     return () => {
       live = false;
     };
-  }, [api, hasGifs]);
+  }, [api]);
 
   useEffect(() => {
     if (!conversation) return;
@@ -936,6 +1256,13 @@ export function Chat({
     setLoading(true);
     setSending(false);
     setError(null);
+    setReplyTarget(null);
+    setEditTarget(null);
+    setActionTarget(null);
+    setPinsOpen(false);
+    setEmojiPicker(null);
+    setGifPickerOpen(false);
+    lastTypingSentRef.current = 0;
     conversation.onChange = () => {
       if (live) refresh();
     };
@@ -949,25 +1276,181 @@ export function Chat({
       });
     return () => {
       live = false;
+      if (lastTypingSentRef.current > 0) {
+        conversation.sendTyping?.(false);
+        lastTypingSentRef.current = 0;
+      }
       liveConversation.current = null;
       conversation.onChange = null;
       conversation.close();
     };
   }, [conversation]);
 
+  useEffect(() => {
+    if (reactionMessageId && !reactionMessage) setReactionMessageId(null);
+  }, [reactionMessage, reactionMessageId]);
+
+  useEffect(() => {
+    if (locked) {
+      setActionTarget(null);
+      setPinsOpen(false);
+      setEmojiPicker(null);
+      setGifPickerOpen(false);
+    }
+  }, [locked]);
+
+  const emitTyping = useCallback(
+    (active: boolean) => {
+      if (!conversation?.sendTyping) return;
+      if (active) {
+        const now = Date.now();
+        if (now - lastTypingSentRef.current < TYPING_THROTTLE_MS) return;
+        lastTypingSentRef.current = now;
+      } else {
+        lastTypingSentRef.current = 0;
+      }
+      conversation.sendTyping(active);
+    },
+    [conversation],
+  );
+
+  const toggleReaction = async (
+    messageId: string,
+    emoji: string,
+  ): Promise<void> => {
+    if (
+      !conversation?.toggleReaction ||
+      liveConversation.current !== conversation
+    )
+      return;
+    setError(null);
+    try {
+      await conversation.toggleReaction(messageId, emoji);
+    } catch (reason) {
+      if (liveConversation.current === conversation)
+        setError(describeError(reason));
+    }
+  };
+
+  const handleStartEdit = (line: ChatLine) => {
+    setReplyTarget(null);
+    setEditTarget(line);
+    updateDraft(line.text);
+  };
+
+  const handleCancelComposerMode = () => {
+    if (editTarget) {
+      setEditTarget(null);
+      updateDraft('');
+    }
+    setReplyTarget(null);
+  };
+
+  const handleTogglePin = (line: ChatLine) => {
+    if (!conversation?.togglePin) return;
+    setError(null);
+    conversation.togglePin(line.id).catch(err => {
+      if (liveConversation.current === conversation) {
+        setError(describeError(err));
+      }
+    });
+  };
+
+  const handleConfirmDelete = (line: ChatLine) => {
+    const deleteFn = conversation?.deleteMessage;
+    if (!conversation || !deleteFn) return;
+    Alert.alert('Delete message?', 'This cannot be undone.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => {
+          deleteFn
+            .call(conversation, line.id)
+            .then(res => {
+              if (!res.ok && liveConversation.current === conversation) {
+                setError(describeDeleteRefusal(res.refusal));
+              }
+            })
+            .catch(err => {
+              if (liveConversation.current === conversation) {
+                setError(describeError(err));
+              }
+            });
+        },
+      },
+    ]);
+  };
+
+  const handleBlockUser = (line: ChatLine) => {
+    if (!api || typeof api.blockUser !== 'function' || !line.userId) return;
+    const label = line.sender || 'this user';
+    Alert.alert(`Block ${label}?`, 'They will no longer be able to message you.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Block',
+        style: 'destructive',
+        onPress: () => {
+          api.blockUser(line.userId).catch(err => {
+            if (liveConversation.current === conversation) {
+              setError(describeError(err));
+            }
+          });
+        },
+      },
+    ]);
+  };
+
+  const handleSendGif = (slug: string) => {
+    if (
+      !conversation ||
+      liveConversation.current !== conversation ||
+      sending ||
+      loading
+    ) {
+      return;
+    }
+    const activeReplyId = replyTarget?.id;
+    pendingSeenGifSlugs.current.add(slug);
+    setSending(true);
+    setError(null);
+    setReplyTarget(null);
+    conversation
+      .send('', { gifSlug: slug, replyToId: activeReplyId })
+      .catch(e => {
+        pendingSeenGifSlugs.current.delete(slug);
+        if (liveConversation.current === conversation) {
+          setError(describeError(e));
+        }
+      })
+      .finally(() => {
+        if (liveConversation.current === conversation) setSending(false);
+      });
+  };
+
   const send = async () => {
     const text = draft.trim();
     if (!conversation || liveConversation.current !== conversation || !text)
       return;
+    emitTyping(false);
     setSending(true);
     setError(null);
+    const activeEdit = editTarget;
+    const activeReply = replyTarget;
     // Cleared now, so edits made while sending are kept; restored if the send fails.
-    setDraft('');
+    updateDraft('');
+    if (activeEdit) {
+      setEditTarget(null);
+    } else if (activeReply) {
+      setReplyTarget(null);
+    }
     try {
-      await conversation.send(text);
+      await dispatchComposerSubmit(conversation, text, activeEdit, activeReply);
     } catch (e) {
       if (liveConversation.current === conversation) {
-        setDraft(current => current || text);
+        if (activeEdit) setEditTarget(activeEdit);
+        else if (activeReply) setReplyTarget(activeReply);
+        updateDraft(draftRef.current || text);
         setError(describeError(e));
       }
     } finally {
@@ -975,18 +1458,319 @@ export function Chat({
     }
   };
 
+  const triggerLoadOlder = () => {
+    if (
+      !conversation?.loadOlder ||
+      !conversation.hasOlder ||
+      conversation.loadingOlder
+    ) {
+      return;
+    }
+    conversation.loadOlder().catch(e => {
+      if (liveConversation.current === conversation) {
+        setError(describeError(e));
+      }
+    });
+  };
+
+  const reversedLines = [...lines].reverse();
+
+  const renderListFooter = () => {
+    if (conversation?.loadingOlder) {
+      return (
+        <Text style={[styles.paginationText, { color: theme.textMuted }]}>
+          Loading older messages…
+        </Text>
+      );
+    }
+    if (conversation?.hasOlder) {
+      return (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Load older messages"
+          onPress={triggerLoadOlder}
+          style={styles.paginationBtn}
+        >
+          <Text style={[styles.paginationText, { color: theme.linkColor }]}>
+            Load older messages
+          </Text>
+        </Pressable>
+      );
+    }
+    return undefined;
+  };
+
+  const dmConversation = useDMStore(s =>
+    s.conversations.find(c => c.id === dm.id),
+  );
+  const mentionContext = useMemo<MentionResolveContext>(() => {
+    const members = new Map<string, string>();
+    const displayNames = new Map<string, string>();
+    for (const p of dmConversation?.participants ?? []) {
+      if (p.username) {
+        members.set(p.username.toLowerCase(), p.userId);
+      }
+      if (p.displayName) {
+        displayNames.set(p.displayName.toLowerCase(), p.userId);
+      }
+    }
+    return { members, displayNames, roles: new Map() };
+  }, [dmConversation?.participants]);
+
+  const renderMessageText = (item: ChatLine) => {
+    if (!item.text) return null;
+    if (item.unreadable) {
+      return (
+        <Text style={[styles.unreadable, { color: theme.textMuted }]}>
+          {item.text}
+        </Text>
+      );
+    }
+    return (
+      <MessageMarkdown
+        text={item.text}
+        embedsSuppressed={item.embedsSuppressed}
+        mentionContext={mentionContext}
+      />
+    );
+  };
+
+  const renderMessageMeta = (item: ChatLine, isMine: boolean, displayName: string) => {
+    const timestamp = formatMessageTime(item.createdAt);
+    return (
+      <View style={styles.metaRow}>
+        {isMine ? null : <Avatar name={displayName} size={22} />}
+        <Text style={[styles.sender, { color: theme.accent }]}>
+          {displayName}
+        </Text>
+        {timestamp ? (
+          <Text style={[styles.timestamp, { color: theme.textTertiary }]}>
+            {timestamp}
+          </Text>
+        ) : null}
+      </View>
+    );
+  };
+
+  const loadPins = useCallback(
+    () => (conversation?.loadPins ? conversation.loadPins() : Promise.resolve([])),
+    [conversation],
+  );
+
+  const handleUnpin = useCallback(
+    async (id: string) => {
+      if (conversation?.unpinMessage) {
+        await conversation.unpinMessage(id);
+      } else if (conversation?.togglePin) {
+        await conversation.togglePin(id);
+      }
+    },
+    [conversation],
+  );
+
+  const linesById = useMemo(() => {
+    const map = new Map<string, ChatLine>();
+    for (const l of lines) {
+      map.set(l.id, l);
+    }
+    return map;
+  }, [lines]);
+
+  const renderReplyPreview = (replyToId: string) => {
+    const target = linesById.get(replyToId);
+    let quote = 'Original message unavailable';
+    if (target) {
+      const author = target.userId === me ? 'You' : target.sender || dm.title;
+      quote = `${author}: ${target.text || '(Attachment or GIF)'}`;
+    }
+    return (
+      <View style={[styles.replyQuote, { borderLeftColor: theme.accent }]}>
+        <Text
+          numberOfLines={1}
+          style={[styles.replyQuoteText, { color: theme.textMuted }]}
+        >
+          {quote}
+        </Text>
+      </View>
+    );
+  };
+
+  const modeBarLabel = formatModeBarLabel(editTarget, replyTarget, me, dm.title);
+
+  const renderMessageItem = ({ item }: { item: ChatLine }) => {
+    // Because `reversedLines` is newest-first, find chronological predecessor safely.
+    const idx = reversedLines.indexOf(item);
+    const prev = idx >= 0 ? reversedLines[idx + 1] : undefined;
+    const grouped = shouldGroupWithPrevious(prev, item);
+    const isMine = item.userId === me;
+    const displayName = isMine ? 'You' : item.sender || dm.title;
+    return (
+      <View
+        style={[
+          styles.bubble,
+          isCompact ? styles.bubbleCompact : styles.bubbleComfortable,
+          grouped ? styles.bubbleGrouped : null,
+          { backgroundColor: isMine ? theme.bgActive : theme.bgSecondary },
+          isMine ? styles.mine : null,
+        ]}
+      >
+        <Pressable
+          onLongPress={() => setActionTarget(item)}
+          accessibilityActions={[
+            { name: 'reply', label: 'Reply' },
+            { name: 'actions', label: 'Message actions' },
+          ]}
+          onAccessibilityAction={e => {
+            if (e.nativeEvent.actionName === 'reply') {
+              setEditTarget(null);
+              setReplyTarget(item);
+            } else if (e.nativeEvent.actionName === 'actions') {
+              setActionTarget(item);
+            }
+          }}
+        >
+          {item.replyToId ? renderReplyPreview(item.replyToId) : null}
+          {item.pinnedAt ? (
+            <View style={styles.pinnedBadgeRow}>
+              <Icon name="pin" size={12} color={theme.accent} />
+              <Text style={[styles.pinnedBadge, { color: theme.accent }]}>
+                Pinned
+              </Text>
+            </View>
+          ) : null}
+          {grouped ? null : renderMessageMeta(item, isMine, displayName)}
+          {renderMessageText(item)}
+          {item.editedAt ? (
+            <Text style={[styles.editedTag, { color: theme.textTertiary }]}>
+              (edited)
+            </Text>
+          ) : null}
+        </Pressable>
+        {item.text ? (
+          <LinkPreviewList
+            messageId={item.id}
+            text={item.text}
+            embedsSuppressed={item.embedsSuppressed}
+            decryptFailed={item.unreadable}
+          />
+        ) : null}
+        {item.gifSlug && api ? (
+          <GifView
+            api={api}
+            slug={item.gifSlug}
+            visible={seen.has(item.id) || pendingSeenGifSlugs.current.has(item.gifSlug)}
+            auto={autoGifs}
+            still={still}
+          />
+        ) : null}
+        {item.attachments?.map(a => (
+          <AttachmentView
+            key={`${a.id}:${attachmentCacheGen}`}
+            attachment={a}
+            openFile={openFile}
+            visible={seen.has(item.id)}
+            auto={autoGifs}
+            still={still}
+          />
+        ))}
+        {isEmptyLine(item) ? <Text style={styles.unreadable}>Empty message</Text> : null}
+        {hasReactions(item) ? (
+          <View style={styles.reactions}>
+            <View style={styles.reactionChips}>
+              {item.reactions?.map(reaction => (
+                <Pressable
+                  key={reaction.emoji}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${reaction.custom_emoji?.name ?? reaction.emoji}, ${reaction.count} reactions${reaction.me ? ', you reacted' : ''}`}
+                  onPress={() => {
+                    toggleReaction(item.id, reaction.emoji).catch(() => {});
+                  }}
+                  style={[
+                    styles.reactionChip,
+                    reaction.me ? styles.reactionMine : null,
+                  ]}
+                >
+                  <Text style={styles.reactionText}>
+                    {reaction.custom_emoji?.name ? `:${reaction.custom_emoji.name}:` : reaction.emoji} {reaction.count}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="View reactions"
+              onPress={() => setReactionMessageId(item.id)}
+              style={styles.viewReactions}
+            >
+              <Text style={styles.viewReactionsText}>View reactions</Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+    );
+  };
+
+  const handleCopyMessage = useCallback((msg: ChatLine) => {
+    copyToClipboard(msg.text, { sensitive: true }).catch(() => {
+      setError("Couldn't copy message to clipboard.");
+    });
+  }, []);
+
+  const uploadScope = useMemo(
+    () => ({ kind: 'dm' as const, id: dm.id }),
+    [dm.id],
+  );
+  const handleAttachmentUploaded = useCallback(
+    async ({ id }: Attachment) => {
+      if (!conversation) throw new Error('Not connected');
+      const replyId = replyTarget?.id;
+      await conversation.send('', {
+        attachmentIds: [id],
+        ...(replyId ? { replyToId: replyId } : {}),
+      });
+      setReplyTarget(null);
+    },
+    [conversation, replyTarget],
+  );
+  const attachmentUpload = useAttachmentUpload({
+    api,
+    scope: uploadScope,
+    locked,
+    onUploaded: handleAttachmentUploaded,
+    onError: setError,
+  });
+
   return (
     <KeyboardAvoidingView
       behavior="padding"
-      style={[styles.screen, { paddingTop: insets.top + 8 }]}
+      style={[
+        styles.screen,
+        { backgroundColor: theme.bgPrimary, paddingTop: insets.top + 8 },
+      ]}
     >
-      <View style={styles.bar}>
-        <Pressable accessibilityRole="button" onPress={onBack} hitSlop={12}>
-          <Text style={styles.back}>‹ Back</Text>
+      <View style={[styles.bar, { borderBottomColor: theme.border }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          onPress={onBack}
+          hitSlop={12}
+          style={styles.backBtnRow}
+        >
+          <Icon name="chevron-left" size={20} color={theme.accent} />
+          <Text style={[styles.back, { color: theme.accent }]}>Back</Text>
         </Pressable>
-        <Text style={styles.title} numberOfLines={1}>
+        <Text style={[styles.title, { color: theme.text }]} numberOfLines={1}>
           {dm.title}
         </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Pinned messages"
+          onPress={() => setPinsOpen(true)}
+          hitSlop={10}
+          style={styles.headerAction}
+        >
+          <Icon name="pin" size={18} color={theme.accent} />
+        </Pressable>
         {groupConversation?.isGroup && onOpenGroupInfo ? (
           <Pressable
             accessibilityRole="button"
@@ -994,95 +1778,140 @@ export function Chat({
             onPress={onOpenGroupInfo}
             hitSlop={12}
           >
-            <Text style={styles.back}>Info</Text>
+            <Text style={[styles.back, { color: theme.accent }]}>Info</Text>
           </Pressable>
         ) : null}
       </View>
-      {error ? <Text style={styles.error}>{error}</Text> : null}
-      {conversation?.dropped ? (
-        <Text style={styles.error}>
-          Disconnected. Go back and reopen the conversation to reconnect.
-        </Text>
-      ) : null}
-      {loading && lines.length === 0 ? (
-        <Text style={styles.note}>Decrypting messages…</Text>
-      ) : null}
-      {!loading && lines.length === 0 && !error ? (
-        <Text style={styles.note}>No messages yet. Say hello.</Text>
-      ) : null}
+      <ChatStatusBanners
+        error={error}
+        dropped={Boolean(conversation?.dropped)}
+        loading={loading && lines.length === 0}
+        empty={!loading && lines.length === 0 && !error}
+        theme={theme}
+      />
       <FlatList
         style={styles.list}
         // Inverted, so the newest message sits above the composer.
         inverted
-        data={[...lines].reverse()}
+        data={reversedLines}
         keyExtractor={l => l.id}
         extraData={listState}
         onViewableItemsChanged={onViewable}
-        renderItem={({ item }) => (
-          <View
-            style={[styles.bubble, item.userId === me ? styles.mine : null]}
-          >
-            {item.userId === me ? null : (
-              <Text style={styles.sender}>{item.sender || dm.title}</Text>
-            )}
-            {item.text ? (
-              <Text style={item.unreadable ? styles.unreadable : styles.text}>
-                {item.text}
-              </Text>
-            ) : null}
-            {item.gifSlug && api ? (
-              <GifView
-                api={api}
-                slug={item.gifSlug}
-                visible={seen.has(item.id)}
-                auto={autoGifs}
-                still={still}
-              />
-            ) : null}
-            {item.attachments?.map(a => (
-              <AttachmentView
-                key={`${a.id}:${attachmentCacheGen}`}
-                attachment={a}
-                openFile={openFile}
-                visible={seen.has(item.id)}
-                auto={autoGifs}
-                still={still}
-              />
-            ))}
-            {item.text || item.gifSlug || item.attachments?.length ? null : (
-              <Text style={styles.unreadable}>Empty message</Text>
-            )}
-          </View>
-        )}
+        onEndReached={triggerLoadOlder}
+        onEndReachedThreshold={0.2}
+        ListFooterComponent={renderListFooter}
+        renderItem={renderMessageItem}
       />
-      <View
-        style={[
-          styles.composer,
-          { paddingBottom: (keyboardOpen ? 0 : insets.bottom) + 8 },
-        ]}
-      >
-        <TextInput
-          accessibilityLabel="Message"
-          style={styles.input}
-          value={draft}
-          onChangeText={text => {
-            recordUserActivity();
-            setDraft(text);
-          }}
-          placeholder="Message"
-          placeholderTextColor={colors.textMuted}
-          multiline
-        />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Send"
-          disabled={sending || loading || !draft.trim()}
-          onPress={send}
-          style={styles.send}
+      <ReactionSheet
+        visible={reactionMessageId !== null}
+        api={api}
+        message={reactionMessage}
+        onClose={() => setReactionMessageId(null)}
+      />
+      <MessageActionSheet
+        visible={actionTarget !== null && !locked}
+        message={actionTarget}
+        isMine={actionTarget?.userId === me}
+        onClose={() => setActionTarget(null)}
+        onReply={msg => {
+          setEditTarget(null);
+          setReplyTarget(msg);
+        }}
+        onReact={(msg, emoji) => {
+          toggleReaction(msg.id, emoji).catch(() => {});
+        }}
+        onOpenEmojiPicker={msg =>
+          setEmojiPicker({ mode: 'react', messageId: msg.id })
+        }
+        onTogglePin={handleTogglePin}
+        onEdit={handleStartEdit}
+        onDelete={handleConfirmDelete}
+        onBlockUser={handleBlockUser}
+        onCopy={handleCopyMessage}
+      />
+      <PinnedMessagesModal
+        visible={pinsOpen && !locked}
+        loadPins={loadPins}
+        onUnpin={handleUnpin}
+        onClose={() => setPinsOpen(false)}
+      />
+      <EmojiPickerSheet
+        visible={emojiPicker !== null && !locked}
+        title={emojiPicker?.mode === 'react' ? 'Add reaction' : 'Emoji'}
+        onSelect={emoji => {
+          if (emojiPicker?.mode === 'react') {
+            toggleReaction(emojiPicker.messageId, emoji).catch(() => {});
+          } else {
+            updateDraft(`${draftRef.current}${emoji}`);
+          }
+        }}
+        onClose={() => setEmojiPicker(null)}
+      />
+      <GifPickerSheet
+        visible={gifPickerOpen && !locked}
+        api={api}
+        onSelect={handleSendGif}
+        onClose={() => setGifPickerOpen(false)}
+      />
+      {conversation?.activeTypers?.length ? (
+        <View
+          style={[
+            styles.typingBar,
+            { backgroundColor: theme.bgSecondary, borderTopColor: theme.border },
+          ]}
         >
-          <Text style={styles.sendText}>Send</Text>
-        </Pressable>
-      </View>
+          <Text style={[styles.typingText, { color: theme.textMuted }]}>
+            {formatTypingBanner(conversation.activeTypers)}
+          </Text>
+        </View>
+      ) : null}
+      {editTarget || replyTarget ? (
+        <View
+          style={[
+            styles.modeBar,
+            { backgroundColor: theme.bgTertiary, borderTopColor: theme.border },
+          ]}
+        >
+          <Text
+            numberOfLines={1}
+            style={[styles.modeBarText, { color: theme.text }]}
+          >
+            {modeBarLabel}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancel reply or edit"
+            onPress={handleCancelComposerMode}
+            hitSlop={8}
+          >
+            <Text style={[styles.modeBarCancel, { color: theme.linkColor }]}>
+              Cancel
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+      <UploadProgressBar
+        progress={attachmentUpload.progress}
+        onCancel={attachmentUpload.cancel}
+      />
+      <ChatComposerBar
+        draft={draft}
+        sending={sending}
+        loading={loading}
+        uploading={attachmentUpload.uploading}
+        isEditing={editTarget !== null}
+        bottomPad={(keyboardOpen ? 0 : insets.bottom) + 8}
+        theme={theme}
+        onAttach={attachmentUpload.openPicker}
+        onOpenEmoji={() => setEmojiPicker({ mode: 'compose' })}
+        onOpenGif={() => setGifPickerOpen(true)}
+        onChangeText={text => {
+          recordUserActivity();
+          updateDraft(text);
+          emitTyping(text.length > 0);
+        }}
+        onSubmit={send}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -1111,13 +1940,55 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: colors.bgSecondary,
   },
+  bubbleCompact: {
+    marginTop: 4,
+    marginBottom: 1,
+    paddingVertical: 6,
+  },
+  bubbleComfortable: {
+    marginTop: 8,
+    marginBottom: 2,
+    paddingVertical: 9,
+  },
+  bubbleGrouped: {
+    marginTop: 2,
+  },
   mine: { alignSelf: 'flex-end', backgroundColor: colors.bgActive },
-  sender: { color: colors.accent, fontSize: 12, marginBottom: 2 },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 4,
+  },
+  sender: { color: colors.accent, fontSize: 12, fontWeight: '700' },
+  timestamp: { fontSize: 11 },
+  editedTag: { fontSize: 11, marginTop: 2 },
+  paginationBtn: { alignItems: 'center', paddingVertical: 10 },
+  paginationText: { fontSize: 13, textAlign: 'center', paddingVertical: 6 },
   text: { color: colors.text, fontSize: 16 },
   unreadable: { color: colors.textMuted, fontSize: 15, fontStyle: 'italic' },
   attachment: { color: colors.textMuted, fontSize: 15 },
   hint: { color: colors.accent, fontSize: 13, marginTop: 2 },
   gif: { borderRadius: 8, marginTop: 2 },
+  gifWrap: { alignSelf: 'flex-start', gap: 2 },
+  gifAttribution: { color: colors.textTertiary, fontSize: 10, fontWeight: '600' },
+  reactions: { marginTop: 6, gap: 4 },
+  reactionChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+  reactionChip: {
+    borderRadius: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    backgroundColor: colors.bgPrimary,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  reactionMine: {
+    borderColor: colors.accent,
+    backgroundColor: colors.bgActive,
+  },
+  reactionText: { color: colors.text, fontSize: 13 },
+  viewReactions: { alignSelf: 'flex-start', paddingVertical: 2 },
+  viewReactionsText: { color: colors.accent, fontSize: 13 },
   composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',
@@ -1138,4 +2009,38 @@ const styles = StyleSheet.create({
   },
   send: { paddingHorizontal: 14, paddingVertical: 10 },
   sendText: { color: colors.accent, fontSize: 16, fontWeight: '700' },
+  headerAction: { marginRight: 10 },
+  backBtnRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  replyQuote: {
+    borderLeftWidth: 2,
+    paddingLeft: 8,
+    marginBottom: 4,
+  },
+  replyQuoteText: { fontSize: 12 },
+  pinnedBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginBottom: 2,
+  },
+  pinnedBadge: { fontSize: 11, fontWeight: '600' },
+  typingBar: {
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  typingText: { fontSize: 12, fontStyle: 'italic' },
+  modeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  modeBarText: { flex: 1, fontSize: 13, fontWeight: '600' },
+  modeBarCancel: { fontSize: 13, fontWeight: '600', marginLeft: 12 },
+  toolBtn: { paddingHorizontal: 6, paddingVertical: 8 },
+  toolIcon: { fontSize: 20 },
+  gifBtnText: { fontSize: 12, fontWeight: '800' },
 });

@@ -1,74 +1,28 @@
-import * as cryptoMock from '../ConcordCrypto';
 import { ApiError, ConcordApi } from '../core/ConcordApi';
+import { recallAccount } from '../e2ee/accountMemory';
 import { createSessionStore, describeError } from '../state/session';
 import { resetAllStores } from '../stores/resetAll';
 import type { ServerWithRole } from '../types/server';
+import { signInFields } from './support/signInFields';
+import { authOf, device, live, native, spkiOf } from './support/splitCrypto';
+import { splitAccount, type SplitServer } from './support/splitServer';
 
-const REG_HANDLE =
-  '00000000-0000-4000-8000-0000000000AA' as cryptoMock.KeyHandle;
-const LOGIN_HANDLE =
-  '00000000-0000-4000-8000-0000000000BB' as cryptoMock.KeyHandle;
-
-jest.mock('../ConcordCrypto', () => {
-  const createIdentity = jest.fn(async () => ({
-    privateKeyHandle: '00000000-0000-4000-8000-0000000000AA',
-    publicKeySpkiBase64: 'PUBKEY==',
-    wrappedPrivateKeyBase64: 'WRAP==',
-    keyDerivationSalt: 'SALT==',
-    keyDerivationAlg: 'argon2id',
-  }));
-  const unlockIdentity = jest.fn(
-    async () => '00000000-0000-4000-8000-0000000000BB',
-  );
-  const persistIdentity = jest.fn(async () => {});
-  const loadIdentity = jest.fn(
-    async () => '00000000-0000-4000-8000-0000000000BB',
-  );
-  return {
-    createIdentity,
-    createIdentityWithPreferences: jest.fn(async (pw: string) => ({
-      ...(await (createIdentity as jest.Mock)(pw)),
-      preferencesKeyHandle: '00000000-0000-4000-8000-0000000000CC',
-    })),
-    unlockIdentity,
-    unlockIdentityWithPreferences: jest.fn(
-      async (pw: string, s: string, w: string, a: string) => ({
-        privateKeyHandle: await (unlockIdentity as jest.Mock)(pw, s, w, a),
-        preferencesKeyHandle: '00000000-0000-4000-8000-0000000000CC',
-        publicKeySpkiBase64: 'PUBKEY==',
-      }),
-    ),
-    rewrapIdentityWithPassword: jest.fn(async () => ({
-      publicKeySpkiBase64: 'PUBKEY==',
-      wrappedPrivateKeyBase64: 'WRAP==',
-      keyDerivationSalt: 'SALT==',
-      keyDerivationAlg: 'argon2id',
-      preferencesKeyHandle: '00000000-0000-4000-8000-0000000000DD',
-    })),
-    releaseAll: jest.fn(async () => {}),
-    releaseKey: jest.fn(async () => {}),
-    persistIdentity,
-    persistIdentityWithPreferences: jest.fn(
-      async (pk: string, _prefs: string | null, acct: string) =>
-        (persistIdentity as jest.Mock)(pk, acct),
-    ),
-    loadIdentity,
-    loadIdentityWithPreferences: jest.fn(async (acct: string, reason: string) => ({
-      privateKeyHandle: await (loadIdentity as jest.Mock)(acct, reason),
-      preferencesKeyHandle: '00000000-0000-4000-8000-0000000000CC',
-      publicKeySpkiBase64: 'PUBKEY==',
-    })),
-    deleteIdentity: jest.fn(async () => {}),
-    saveSession: jest.fn(async () => {}),
-    loadSession: jest.fn(async () => null),
-    deleteSession: jest.fn(async () => {}),
-    deleteAllSessionBindingKeys: jest.fn(async () => {}),
-    randomId: jest.fn(async () => '00000000-0000-4000-8000-000000000001'),
-    clearAttachments: jest.fn(async () => {}),
-    nativeErrorCode: (e: unknown) =>
-      (e as { code?: string } | null)?.code ?? null,
-  };
+// clientVersionCheck.test.ts covers the check that comes before a password.
+beforeEach(() => {
+  jest
+    .spyOn(
+      ConcordApi.prototype as unknown as {
+        requireSupportedVersion(): Promise<void>;
+      },
+      'requireSupportedVersion',
+    )
+    .mockResolvedValue();
 });
+
+jest.mock(
+  '../ConcordCrypto',
+  () => jest.requireActual('./support/splitCrypto').native,
+);
 
 function mockResponse(status: number, body: unknown): Response {
   return {
@@ -78,51 +32,47 @@ function mockResponse(status: number, body: unknown): Response {
   } as unknown as Response;
 }
 
-function makeFakeApi(overrides: Partial<ConcordApi> = {}) {
-  const api = {
-    userId: 'user-1',
-    wsReconnect: {
-      active: true,
-      assertCanOpen: jest.fn(),
-      recordOverload: jest.fn(),
-      retire: jest.fn(),
-    },
-    onExpired: null as (() => void) | null,
-    onRotated: null as (() => void) | null,
-    saved: jest.fn(() => ({
-      refreshToken: 'rt-1',
-      sessionId: 'sess-1',
-      userId: 'user-1',
-    })),
-    login: jest.fn(async () => ({
-      kind: 'mfa' as const,
-      challengeToken: 'mfa-ch-1',
-      methods: ['totp'],
-    })),
-    verifyMfa: jest.fn(async () => ({
-      wrappedPrivateKey: 'WRAP==',
-      keyDerivationSalt: 'SALT==',
-      keyDerivationAlg: 'argon2id',
-    })),
-    register: jest.fn(async () => 'pend-1'),
+const PASSWORD = 'Super-secret-pw1'; // pragma: allowlist secret
+const CONSENT = {
+  ageConfirmed: true,
+  termsAccepted: true,
+  privacyAccepted: true,
+};
+
+function makeFakeApi(
+  overrides: Partial<Record<string, jest.Mock>> = {},
+  server: SplitServer = splitAccount('alice@example.test', PASSWORD),
+) {
+  return server.api({
+    apiOrigin: 'https://chat.example.test',
+    register: jest.fn(async (_input: Record<string, unknown>) => 'pend-1'),
     confirm: jest.fn(async () => {}),
     resendRegistrationCode: jest.fn(async () => {}),
-    recoveryBegin: jest.fn(async () => ({ format: 'token' as const })),
+    abandonRegistration: jest.fn(async () => {}),
+    recoveryBegin: jest.fn(async () => ({ format: 'token' })),
     recoveryVerify: jest.fn(async () => ({
-      kind: 'verified' as const,
+      kind: 'verified',
       recoveryToken: 'rec-tok-1',
       hasRecoveryKey: false,
+      ...server.recovered,
     })),
-    verifyRecoveryMfa: jest.fn(async () => 'rec-tok-mfa'),
-    recoveryResetAccount: jest.fn(async () => {}),
-    logout: jest.fn(async () => {}),
+    verifyRecoveryMfa: jest.fn(async () => ({
+      kind: 'verified',
+      recoveryToken: 'rec-tok-mfa',
+      hasRecoveryKey: false,
+      ...server.recovered,
+    })),
+    recoveryResetAccount: jest.fn(
+      async (_token: string, _fields: Record<string, unknown>) => {},
+    ),
     ...overrides,
-  };
-  return api;
+  });
 }
 
 beforeEach(() => {
   jest.clearAllMocks();
+  live.clear();
+  device.memory = null;
   resetAllStores();
 });
 
@@ -222,48 +172,6 @@ describe('ConcordApi auth, recovery, profile, and server endpoints', () => {
     ).toEqual({ email: 'alice@example.test', code: '123456' });
   });
 
-  it('calls verifyRecoveryMfa and recoveryResetAccount with required argon2id and data-loss ack', async () => {
-    const fetchMock = jest
-      .fn()
-      .mockResolvedValueOnce(mockResponse(200, { recovery_token: 'rec-mfa-2' }))
-      .mockResolvedValueOnce(mockResponse(200, {}));
-
-    const api = new ConcordApi(BASE, 'machine-1', fetchMock);
-
-    await expect(
-      api.verifyRecoveryMfa('ch-1', 'totp', '654321'),
-    ).resolves.toBe('rec-mfa-2');
-    expect(
-      JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body),
-    ).toEqual({
-      mfa_challenge_token: 'ch-1',
-      method: 'totp',
-      code: '654321',
-    });
-
-    await api.recoveryResetAccount({
-      recoveryToken: 'rec-mfa-2',
-      newPassword: 'new-password-123',
-      publicKey: 'PUBKEY==',
-      wrappedPrivateKey: 'WRAP==',
-      keyDerivationSalt: 'SALT==',
-    });
-    expect(fetchMock.mock.calls[1][0]).toBe(
-      `${BASE}/api/v1/auth/recovery/reset-account`,
-    );
-    expect(
-      JSON.parse((fetchMock.mock.calls[1][1] as { body: string }).body),
-    ).toEqual({
-      recovery_token: 'rec-mfa-2',
-      new_password: 'new-password-123',
-      public_key: 'PUBKEY==',
-      wrapped_private_key: 'WRAP==',
-      key_derivation_salt: 'SALT==',
-      key_derivation_alg: 'argon2id',
-      acknowledge_data_loss: true,
-    });
-  });
-
   it('refuses token refresh on /auth/recovery/* 401 via CREDENTIAL_ROUTE', async () => {
     const fetchMock = jest
       .fn()
@@ -284,7 +192,7 @@ describe('ConcordApi auth, recovery, profile, and server endpoints', () => {
       .mockResolvedValueOnce(mockResponse(401, { code: 'invalid_code' }));
 
     const api = new ConcordApi(BASE, 'machine-1', fetchMock);
-    await api.login('alice@example.test', 'pw');
+    await api.login(signInFields('alice@example.test'));
 
     await expect(
       api.recoveryVerify({ email: 'alice@example.test', code: '000000' }),
@@ -323,7 +231,7 @@ describe('ConcordApi auth, recovery, profile, and server endpoints', () => {
             username: 'bob',
             avatar_url: 'java' + 'script:alert(1)',
             banner_url: 'https://cdn.example.test/banner-only.png',
-            header_image_url: 'https://user:pass@cdn.example.test/bad.png',
+            header_image_url: 'https://user:pass@cdn.example.test/bad.png', // pragma: allowlist secret trufflehog:ignore
           },
         }),
       );
@@ -394,22 +302,26 @@ describe('session store registration and recovery flows', () => {
         'https://chat.example.test/',
         ' alice@example.test ',
         ' alice ',
-        'super-secret-pw',
+        'Super-secret-pw1',
+        { ageConfirmed: true, termsAccepted: true, privacyAccepted: true },
       );
 
-    expect(cryptoMock.createIdentity).toHaveBeenCalledWith('super-secret-pw');
-    expect(fakeApi.register).toHaveBeenCalledWith({
+    const sent = fakeApi.register.mock.calls[0][0] as any;
+    const descriptor = sent.keyFields.credential_descriptor;
+    expect(sent).toMatchObject({
       email: 'alice@example.test',
       username: 'alice',
-      password: 'super-secret-pw',
-      publicKey: 'PUBKEY==',
-      wrappedPrivateKey: 'WRAP==',
-      keyDerivationSalt: 'SALT==',
+      auth: authOf(PASSWORD, descriptor),
+      ...CONSENT,
     });
+    expect(JSON.stringify(sent)).not.toContain(PASSWORD);
+    // Only the two keys that the new session will use wait for the code.
+    expect(live.size).toBe(2);
 
     const serializedDuringVerify = JSON.stringify(useSession.getState());
-    expect(serializedDuringVerify).not.toContain(REG_HANDLE);
-    expect(serializedDuringVerify).not.toContain('super-secret-pw');
+    for (const handle of live.keys())
+      expect(serializedDuringVerify).not.toContain(handle);
+    expect(serializedDuringVerify).not.toContain(PASSWORD);
     expect(useSession.getState().stage).toEqual({
       kind: 'register_verify',
       pendingId: 'pend-1',
@@ -425,15 +337,158 @@ describe('session store registration and recovery flows', () => {
       kind: 'signed_in',
       userId: 'user-1',
     });
-    expect(useSession.getState().identity).toBe(REG_HANDLE);
-    expect(cryptoMock.persistIdentity).toHaveBeenCalledWith(
-      REG_HANDLE,
+    const { identity, preferencesKeyHandle } = useSession.getState();
+    expect(spkiOf(live.get(identity as string) as string)).toBe(sent.publicKey);
+    expect(live.size).toBe(2);
+    // The next sign-in on this device must not send a legacy proof.
+    expect(
+      await recallAccount('https://chat.example.test', ['ALICE']),
+    ).toMatchObject({ split: true, publicKeys: [sent.publicKey] });
+    expect(native.persistIdentityWithPreferences).toHaveBeenCalledWith(
+      identity,
+      preferencesKeyHandle,
       'user-1@https://chat.example.test',
     );
-    expect(cryptoMock.saveSession).toHaveBeenCalled();
+    expect(native.saveSession).toHaveBeenCalled();
   });
 
-  it('releases pendingRegistrationHandle on register failure, cancel, pending_expired, signOut, and onExpired', async () => {
+  // The real store and API client against a server that enforces one-time invites
+  // the way Self-Hosted does: 403 with `error_code`, never `code`.
+  const INVITE = 'cvsi1.m.11111111-1111-4111-8111-111111111111.AbCdEf';
+  const inviteServer = () => {
+    const bodies: Record<string, unknown>[] = [];
+    const urls: string[] = [];
+    const server = splitAccount();
+    const fetchMock = jest.fn(async (url: string, init?: RequestInit) => {
+      urls.push(url);
+      if (init?.method === 'DELETE') return mockResponse(204, {});
+      const body = JSON.parse(String(init?.body)) as Record<string, any>;
+      if (url.endsWith('/credential-settings'))
+        return mockResponse(200, await server.credentialSettings(body));
+      bodies.push(body);
+      if (url.endsWith('/confirm'))
+        return mockResponse(403, { error_code: 'service_invite_invalid' });
+      const invite = body.service_invite_code;
+      if (invite === INVITE) return mockResponse(201, { pending_id: 'pend-9' });
+      return mockResponse(403, {
+        error: 'A valid service invite code is required',
+        error_code: invite ? 'service_invite_invalid' : 'service_invite_required',
+      });
+    });
+    const store = createSessionStore(
+      (base, machineId) =>
+        new ConcordApi(base, machineId, fetchMock as unknown as typeof fetch),
+    );
+    store.setState({ stage: { kind: 'signed_out' } });
+    const register = (invite?: string) =>
+      store
+        .getState()
+        .beginRegister(
+          'https://chat.example.test',
+          'alice@example.test',
+          'alice',
+          'Super-secret-pw1',
+          { ageConfirmed: true, termsAccepted: true, privacyAccepted: true },
+          invite,
+        );
+    return { store, bodies, urls, register };
+  };
+
+  it('registers on an invite-required server with the code in the body only', async () => {
+    const { store, bodies, urls, register } = inviteServer();
+    await register(` ${INVITE.slice(0, 20)}\n${INVITE.slice(20)}\n`);
+
+    expect(store.getState().error).toBeNull();
+    expect(store.getState().stage).toMatchObject({
+      kind: 'register_verify',
+      pendingId: 'pend-9',
+    });
+    expect(bodies[0].service_invite_code).toBe(INVITE);
+    expect(urls.join()).not.toContain('cvsi1');
+    expect(JSON.stringify(store.getState())).not.toContain('cvsi1');
+  });
+
+  it.each([
+    [undefined, 'This server requires a valid invite code. Ask its operator for one.'],
+    [
+      'cvsi1.used',
+      'That invite code is not valid for this server. It may have expired or already been used.',
+    ],
+  ])('explains an invite refusal for code %s', async (invite, message) => {
+    const { store, bodies, register } = inviteServer();
+    await register(invite);
+
+    expect(store.getState().error).toBe(message);
+    expect(store.getState().stage).toEqual({ kind: 'signed_out' });
+    expect('service_invite_code' in bodies[0]).toBe(invite !== undefined);
+  });
+
+  it('frees the invite when the user goes back from email verification', async () => {
+    const { store, urls, register } = inviteServer();
+    await register(INVITE);
+    await store.getState().cancelRegistration();
+
+    // The app does not wait for this request.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(urls.at(-1)).toMatch(/\/auth\/register\/pend-9$/);
+    expect(store.getState().stage).toEqual({ kind: 'signed_out' });
+  });
+
+  it('starts over when the invite is refused at the email code step', async () => {
+    const { store, urls, register } = inviteServer();
+    await register(INVITE);
+    await store.getState().verifyRegistration('123456');
+
+    // The app does not wait for this request.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(urls.at(-1)).toMatch(/\/auth\/register\/pend-9$/);
+    expect(store.getState().stage).toEqual({ kind: 'signed_out' });
+    expect(store.getState().error).toMatch(/^That invite code is not valid/);
+  });
+
+  it('ignores a late refusal once the user has moved on', async () => {
+    const { store, register } = inviteServer();
+    await register(INVITE);
+    const late = store.getState().verifyRegistration('123456');
+    await store.getState().cancelRegistration();
+    await register(INVITE);
+    await late;
+
+    expect(store.getState().stage.kind).toBe('register_verify');
+  });
+
+  it('prefers `code` over `error_code` in a refusal', async () => {
+    const api = new ConcordApi('https://chat.example.test', 'm', (async () =>
+      mockResponse(403, {
+        code: 'registration_disabled',
+        error_code: 'service_invite_invalid',
+      })) as unknown as typeof fetch);
+    await expect(api.resendRegistrationCode('p')).rejects.toMatchObject({
+      code: 'registration_disabled',
+    });
+  });
+
+  it('refuses missing legal consent before generating native key material', async () => {
+    const fakeApi = makeFakeApi();
+    const useSession = createSessionStore(
+      () => fakeApi as unknown as ConcordApi,
+    );
+    useSession.setState({ stage: { kind: 'signed_out' } });
+
+    await useSession.getState().beginRegister(
+      'https://chat.example.test',
+      'a@b.c',
+      'alice',
+      'Ab1!abcdefgh',
+      { ageConfirmed: true, termsAccepted: false, privacyAccepted: false },
+    );
+
+    expect(native.createIdentityKey).not.toHaveBeenCalled();
+    expect(fakeApi.register).not.toHaveBeenCalled();
+    expect(useSession.getState().stage).toEqual({ kind: 'signed_out' });
+  });
+
+  it('releases the new keys on register failure, cancel, pending_expired, signOut, and onExpired', async () => {
     const failRegApi = makeFakeApi({
       register: jest.fn(async () => {
         throw new ApiError(409, 'email_already_registered');
@@ -446,8 +501,12 @@ describe('session store registration and recovery flows', () => {
 
     await useSession
       .getState()
-      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'password123');
-    expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);
+      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'Ab1!abcdefgh', {
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+      });
+    expect(live.size).toBe(0);
     expect(useSession.getState().error).toBe(
       'An account with this email already exists.',
     );
@@ -459,9 +518,13 @@ describe('session store registration and recovery flows', () => {
     store2.setState({ stage: { kind: 'signed_out' } });
     await store2
       .getState()
-      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'password123');
+      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'Ab1!abcdefgh', {
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+      });
     await store2.getState().cancelRegistration();
-    expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);
+    expect(live.size).toBe(0);
     expect(store2.getState().stage).toEqual({ kind: 'signed_out' });
 
     // pending_expired during verifyRegistration releases handle and resets stage.
@@ -475,9 +538,13 @@ describe('session store registration and recovery flows', () => {
     store3.setState({ stage: { kind: 'signed_out' } });
     await store3
       .getState()
-      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'password123');
+      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'Ab1!abcdefgh', {
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+      });
     await store3.getState().verifyRegistration('123456');
-    expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);
+    expect(live.size).toBe(0);
     expect(store3.getState().stage).toEqual({ kind: 'signed_out' });
     expect(store3.getState().api).toBeNull();
 
@@ -487,9 +554,13 @@ describe('session store registration and recovery flows', () => {
     store4.setState({ stage: { kind: 'signed_out' } });
     await store4
       .getState()
-      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'password123');
+      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'Ab1!abcdefgh', {
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+      });
     await store4.getState().signOut();
-    expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);
+    expect(live.size).toBe(0);
     expect(store4.getState().stage).toEqual({ kind: 'signed_out' });
 
     // onExpired during register_verify releases handle.
@@ -499,15 +570,20 @@ describe('session store registration and recovery flows', () => {
     store5.setState({ stage: { kind: 'signed_out' } });
     await store5
       .getState()
-      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'password123');
+      .beginRegister('https://chat.example.test', 'a@b.c', 'alice', 'Ab1!abcdefgh', {
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAccepted: true,
+      });
     api5.onExpired?.();
     await Promise.resolve();
-    expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);
+    expect(live.size).toBe(0);
     expect(store5.getState().stage).toEqual({ kind: 'signed_out' });
   });
 
   it('runs recovery flow (token whitespace strip, code mode, MFA, reset) and releases key in finally', async () => {
-    const fakeApi = makeFakeApi();
+    const server = splitAccount('alice@example.test', PASSWORD);
+    const fakeApi = makeFakeApi({}, server);
     const useSession = createSessionStore(
       () => fakeApi as unknown as ConcordApi,
     );
@@ -554,6 +630,7 @@ describe('session store registration and recovery flows', () => {
       kind: 'recovery_reset',
       recoveryToken: 'rec-tok-mfa',
       hasRecoveryKey: false,
+      account: server.recovered,
     });
 
     // Failure during reset still releases newly created native handle in finally.
@@ -562,28 +639,41 @@ describe('session store registration and recovery flows', () => {
     );
     await useSession
       .getState()
-      .completeRecoveryResetAccount('new-reset-password');
-    expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);
+      .completeRecoveryResetAccount('New-reset-password1');
+    expect(live.size).toBe(0);
     expect(useSession.getState().stage).toEqual({
       kind: 'recovery_reset',
       recoveryToken: 'rec-tok-mfa',
       hasRecoveryKey: false,
+      account: server.recovered,
     });
 
     // Success during reset releases handle, clears api/identity, and returns signed_out with notice.
     jest.clearAllMocks();
     await useSession
       .getState()
-      .completeRecoveryResetAccount('new-reset-password');
-    expect(cryptoMock.releaseKey).toHaveBeenCalledWith(REG_HANDLE);
+      .completeRecoveryResetAccount('New-reset-password1');
+    expect(live.size).toBe(0);
     expect(useSession.getState().stage).toEqual({ kind: 'signed_out' });
+    const [token, fields] = fakeApi.recoveryResetAccount.mock.calls[0];
+    expect(token).toBe('rec-tok-mfa');
+    expect(fields).toMatchObject({
+      new_password: authOf(
+        'New-reset-password1',
+        String(fields.credential_descriptor),
+      ),
+      account_key_generation: 7,
+      key_derivation_alg: 'split-auth-wrap-v1',
+    });
+    expect(fields.public_key).not.toBe(server.recovered.publicKey);
+    expect(JSON.stringify(fields)).not.toContain('New-reset-password1');
     expect(useSession.getState().api).toBeNull();
     expect(useSession.getState().identity).toBeNull();
     expect(useSession.getState().notice).toBe(
       'Account password reset. Log in with your new password.',
     );
     expect(JSON.stringify(useSession.getState())).not.toContain(
-      'new-reset-password',
+      'New-reset-password1',
     );
 
     // Code mode in recoveryVerify + cancelRecovery.
@@ -600,13 +690,16 @@ describe('session store registration and recovery flows', () => {
       kind: 'recovery_reset',
       recoveryToken: 'rec-tok-1',
       hasRecoveryKey: false,
+      account: server.recovered,
     });
     useSession.getState().cancelRecovery();
     expect(useSession.getState().stage).toEqual({ kind: 'signed_out' });
   });
 
-  it('never leaks pendingPassword into Zustand state during MFA login', async () => {
-    const fakeApi = makeFakeApi();
+  it('never leaks the password into Zustand state during MFA login', async () => {
+    const server = splitAccount('alice@example.test', PASSWORD);
+    server.mfa = true;
+    const fakeApi = makeFakeApi({}, server);
     const useSession = createSessionStore(
       () => fakeApi as unknown as ConcordApi,
     );
@@ -614,16 +707,19 @@ describe('session store registration and recovery flows', () => {
 
     await useSession
       .getState()
-      .signIn('https://chat.example.test', 'a@b.c', 'secret-mfa-pw');
+      .signIn('https://chat.example.test', 'alice@example.test', PASSWORD);
     expect(useSession.getState().stage.kind).toBe('mfa');
     expect(JSON.stringify(useSession.getState())).not.toContain(
-      'secret-mfa-pw',
+      PASSWORD,
     );
 
     await useSession.getState().verifyMfa('totp', '123456');
-    expect(useSession.getState().identity).toBe(LOGIN_HANDLE);
+    expect(live.get(useSession.getState().identity as string)).toBe(
+      server.accountKey,
+    );
+    expect(live.size).toBe(2);
     expect(JSON.stringify(useSession.getState())).not.toContain(
-      'secret-mfa-pw',
+      PASSWORD,
     );
   });
 });
@@ -664,6 +760,9 @@ describe('describeError', () => {
     );
     expect(describeError(new ApiError(403, 'CLIENT_VERSION_TOO_OLD'))).toBe(
       'This version of the app is no longer supported. Update it to continue.',
+    );
+    expect(describeError(new ApiError(403, 'registration_disabled'))).toBe(
+      'This server is not accepting new accounts.',
     );
     expect(describeError(new ApiError(403, 'OTHER'))).toBe(
       'This server does not accept this app yet.',

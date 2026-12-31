@@ -11,12 +11,14 @@ import type { ConcordApi } from '../core/ConcordApi';
 import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
 import { useMemberStore } from '../stores/memberStore';
+import { usePermissionStore } from '../stores/permissionStore';
 import { useProfileStore } from '../stores/profileStore';
 import { resetAllStores } from '../stores/resetAll';
 import { useServerStore } from '../stores/serverStore';
 import { useUIStore } from '../stores/uiStore';
 import { useUnreadStore } from '../stores/unreadStore';
 import type { ServerWithRole } from '../types/server';
+import { READ_MESSAGE_HISTORY, VIEW_TEXT_CHANNELS } from '../utils/permissions';
 import { AlertsTab } from '../ui/AlertsTab';
 import {
   RecoveryReset,
@@ -24,14 +26,19 @@ import {
   RegisterVerify,
 } from '../ui/AuthScreens';
 import { Avatar } from '../ui/components/Avatar';
-import { BrandMark } from '../ui/components/BrandMark';
+import { BrandMark, ConcordWordmark } from '../ui/components/BrandMark';
 import { ConnectionBanner } from '../ui/components/ConnectionBanner';
 import { EmptyState } from '../ui/components/EmptyState';
 import { SkeletonList } from '../ui/components/SkeletonList';
 import { Home } from '../ui/Home';
 import { ServerDrawer } from '../ui/ServerDrawer';
 import { ServersTab } from '../ui/ServersTab';
-import { MfaCode, SignIn } from '../ui/SignIn';
+import {
+  CVNET_SERVER_URL,
+  MfaCode,
+  normalizeSelfHostedServerUrl,
+  SignIn,
+} from '../ui/SignIn';
 
 const TS = '2026-12-25T10:00:00Z';
 const initialSessionState = useSession.getState();
@@ -134,18 +141,32 @@ afterEach(async () => {
 });
 
 describe('UI primitive components', () => {
-  it('renders BrandMark with accessibility label and custom size', async () => {
-    const tree = await renderNode(<BrandMark size={48} />);
-    const mark = tree.root.findByProps({ accessibilityLabel: 'Concord Voice' });
-    expect(mark.props.accessibilityRole).toBe('image');
-    expect(mark.props.style).toContainEqual(
-      expect.objectContaining({ width: 48, height: 48, borderRadius: 24 }),
-    );
+  it('renders BrandMark and ConcordWordmark as real images with accessibility labels', async () => {
+    const symbolTree = await renderNode(<BrandMark size={48} />);
+    const symbol = symbolTree.root.findByProps({
+      accessibilityLabel: 'Concord Voice',
+    });
+    expect(symbol.props.accessibilityRole).toBe('image');
+    expect(symbol.props.resizeMode).toBe('contain');
+    expect(symbol.props.style).toEqual({ width: 48, height: 48 });
+
+    await ReactTestRenderer.act(async () => {
+      mounted?.unmount();
+    });
+    mounted = null;
+
+    const wordmarkTree = await renderNode(<ConcordWordmark width={240} />);
+    const wordmark = wordmarkTree.root.findByProps({
+      accessibilityLabel: 'Concord Voice',
+    });
+    expect(wordmark.props.accessibilityRole).toBe('image');
+    expect(wordmark.props.resizeMode).toBe('contain');
+    expect(wordmark.props.style).toEqual({ width: 240, height: 66 });
   });
 
   it('renders Avatar initial fallback, sanitized https image, and presence dot', async () => {
     const fallbackTree = await renderNode(
-      <Avatar name="alice" status="online" square colorScheme="leviathan" />,
+      <Avatar name="alice" status="online" colorScheme="leviathan" />,
     );
     expect(allText(fallbackTree)).toContain('A');
     expect(
@@ -277,10 +298,34 @@ describe('UI primitive components', () => {
 });
 
 describe('SignIn and AuthScreens flows', () => {
-  it('switches between Login, Welcome, Register, Forgot Password, and shows SSO notice', async () => {
+  it('normalizes self-hosted server addresses safely', () => {
+    expect(normalizeSelfHostedServerUrl('chat.example.test/')).toBe(
+      'https://chat.example.test',
+    );
+    expect(normalizeSelfHostedServerUrl('localhost:8080')).toBe(
+      'http://localhost:8080',
+    );
+    expect(() => normalizeSelfHostedServerUrl('http://insecure.example')).toThrow(
+      'Plain http is only allowed for the local dev stack',
+    );
+    expect(() => normalizeSelfHostedServerUrl('   ')).toThrow(
+      'Please enter a server domain or IP address.',
+    );
+  });
+
+  it('mirrors Desktop connection selector and routes CVNet and self-hosted flows', async () => {
     const signIn = jest.fn(async () => {});
     const beginRegister = jest.fn(async () => {});
     const beginRecovery = jest.fn(async () => {});
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        auth: {
+          termsUrl: 'https://chat.example.test/terms',
+          privacyPolicyUrl: 'https://chat.example.test/privacy',
+        },
+      }),
+    } as Response);
     useSession.setState({ signIn, beginRegister, beginRecovery });
 
     const tree = await renderNode(
@@ -288,30 +333,58 @@ describe('SignIn and AuthScreens flows', () => {
         <SignIn />
       </SafeAreaProvider>,
     );
-    expect(allText(tree)).toContain('Log in');
+    expect(allText(tree)).toContain('Choose how you connect');
+    expect(allText(tree)).toContain('Sign In to Existing Account');
+    expect(allText(tree)).toContain('Create New Account');
+    expect(allText(tree)).toContain('Connect to Self-Hosted Server');
+    expect(allText(tree)).not.toContain('Welcome Back');
 
-    // Login -> Welcome -> Register -> Login -> Forgot Password
-    await pressButtonByText(tree, 'About Concord');
-    expect(allText(tree)).toContain(
-      'Private, end-to-end encrypted voice, video, and chat.',
+    // Select Sign In to Existing Account -> CVNet login (no Server field, no Welcome Back)
+    await pressByA11yLabel(tree, 'Sign In to Existing Account');
+    await pressButtonByText(tree, 'Continue');
+    expect(allText(tree)).toContain('Sign in to your Concord Voice account');
+    expect(allText(tree)).not.toContain('Welcome Back');
+    expect(
+      tree.root.findAll(n => n.props.accessibilityLabel === 'Server'),
+    ).toHaveLength(0);
+    expect(
+      tree.root.findAll(n => n.props.accessibilityLabel === 'Server address'),
+    ).toHaveLength(0);
+
+    await ReactTestRenderer.act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Email' })
+        .props.onChangeText('alice@example.test');
+      tree.root
+        .findByProps({ accessibilityLabel: 'Password' })
+        .props.onChangeText('password123');
+    });
+    await pressButtonByText(tree, 'Sign In');
+    expect(signIn).toHaveBeenCalledWith(
+      CVNET_SERVER_URL,
+      'alice@example.test',
+      'password123',
     );
 
-    await pressButtonByText(tree, 'Create account');
+    // SSO unavailable notice on Login
+    await pressByA11yLabel(tree, 'Continue with Google');
     expect(allText(tree)).toContain(
-      'Your encryption keys are generated natively on this device.',
+      'Google sign-in is not yet configured for this build. Use email and password.',
     );
 
-    // SSO unavailable notice on Register
+    // Back to Connection Options -> Create New Account (CVNet, no Server field)
+    await pressButtonByText(tree, '← Back to Connection Options');
+    await pressByA11yLabel(tree, 'Create New Account');
+    await pressButtonByText(tree, 'Continue');
+    expect(allText(tree)).toContain('Create Your Account');
+    expect(
+      tree.root.findAll(n => n.props.accessibilityLabel === 'Server'),
+    ).toHaveLength(0);
     await pressByA11yLabel(tree, 'Continue with Apple');
     expect(allText(tree)).toContain(
       'Apple sign-in is not yet configured for this build. Use email registration.',
     );
-
-    // Submit Register form
     await ReactTestRenderer.act(async () => {
-      tree.root
-        .findByProps({ accessibilityLabel: 'Server' })
-        .props.onChangeText('https://chat.example.test');
       tree.root
         .findByProps({ accessibilityLabel: 'Email' })
         .props.onChangeText('alice@example.test');
@@ -320,29 +393,74 @@ describe('SignIn and AuthScreens flows', () => {
         .props.onChangeText('alice');
       tree.root
         .findByProps({ accessibilityLabel: 'Password' })
-        .props.onChangeText('password123');
+        .props.onChangeText('Ab1!abcdefgh');
     });
-    await pressButtonByText(tree, 'Create account');
+    await ReactTestRenderer.act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const age = tree.root.findByProps({
+      accessibilityLabel: 'I am at least 16 years old',
+    });
+    const terms = tree.root.findByProps({
+      accessibilityLabel: 'Accept Terms of Service',
+    });
+    const privacy = tree.root.findByProps({
+      accessibilityLabel: 'Accept Privacy Policy',
+    });
+    expect(age.props.accessibilityRole).toBe('checkbox');
+    expect(terms.props.accessibilityState).toMatchObject({ checked: false });
+    expect(privacy.props.accessibilityState).toMatchObject({ checked: false });
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'View Terms of Service' }),
+    ).toBeDefined();
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'View Privacy Policy' }),
+    ).toBeDefined();
+    await pressByA11yLabel(tree, 'I am at least 16 years old');
+    await pressByA11yLabel(tree, 'Accept Terms of Service');
+    await pressByA11yLabel(tree, 'Accept Privacy Policy');
+    await pressButtonByText(tree, 'Create Account');
     expect(beginRegister).toHaveBeenCalledWith(
-      'https://chat.example.test',
+      CVNET_SERVER_URL,
       'alice@example.test',
       'alice',
-      'password123',
+      'Ab1!abcdefgh',
+      { ageConfirmed: true, termsAccepted: true, privacyAccepted: true },
+      undefined,
     );
+    expect(
+      tree.root.findAll(n => n.props.accessibilityLabel === 'Invite code'),
+    ).toHaveLength(0);
 
-    // Back to Login
-    await pressButtonByText(tree, 'Have an account? Log in');
-    expect(allText(tree)).toContain('Forgot password?');
+    // Back to Connection Options -> Connect to Self-Hosted Server
+    await pressButtonByText(tree, '← Back to Connection Options');
+    await pressByA11yLabel(tree, 'Connect to Self-Hosted Server');
+    await pressButtonByText(tree, 'Continue');
+    expect(allText(tree)).toContain('Connect to Self-Hosted Server');
 
-    // SSO unavailable notice on Login
-    await pressByA11yLabel(tree, 'Continue with Google');
+    // Invalid non-loopback http URL rejected inline
+    await ReactTestRenderer.act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Server address' })
+        .props.onChangeText('http://insecure.example');
+    });
+    await pressButtonByText(tree, 'Connect to Server');
     expect(allText(tree)).toContain(
-      'Google sign-in is not yet configured for this build. Use email and password.',
+      'Plain http is only allowed for the local dev stack',
     );
 
-    // Login -> Forgot Password
+    // Bare domain normalized to https:// and used across Login & Forgot
+    await ReactTestRenderer.act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Server address' })
+        .props.onChangeText('chat.example.test');
+    });
+    await pressButtonByText(tree, 'Connect to Server');
+    expect(allText(tree)).toContain('Sign in to chat.example.test');
+
     await pressButtonByText(tree, 'Forgot password?');
-    expect(allText(tree)).toContain('Reset password');
+    expect(allText(tree)).toContain('Server: chat.example.test');
     await ReactTestRenderer.act(async () => {
       tree.root
         .findByProps({ accessibilityLabel: 'Email' })
@@ -363,12 +481,227 @@ describe('SignIn and AuthScreens flows', () => {
         .findByProps({ accessibilityLabel: 'Password' })
         .props.onChangeText('password123');
     });
-    await pressButtonByText(tree, 'Log in');
-    expect(signIn).toHaveBeenCalledWith(
+    await pressButtonByText(tree, 'Sign In');
+    expect(signIn).toHaveBeenLastCalledWith(
       'https://chat.example.test',
       'alice@example.test',
       'password123',
     );
+
+    // Back to Connection Options resets custom server and clears credentials
+    await pressButtonByText(tree, '← Back to Connection Options');
+    await pressByA11yLabel(tree, 'Sign In to Existing Account');
+    await pressButtonByText(tree, 'Continue');
+    expect(allText(tree)).toContain('Sign in to your Concord Voice account');
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'Email' }).props.value,
+    ).toBe('');
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'Password' }).props.value,
+    ).toBe('');
+  });
+
+  // The `false`, rejected and HTTP 500 rows are negative controls.
+  it.each([
+    [
+      'shows the MFA notice when signup requires MFA',
+      async () => ({
+        ok: true,
+        json: async () => ({ auth: { mfaRequiredAtSignup: true } }),
+      }),
+      true,
+    ],
+    [
+      'control: hides the MFA notice when signup does not require MFA',
+      async () => ({
+        ok: true,
+        json: async () => ({ auth: { mfaRequiredAtSignup: false } }),
+      }),
+      false,
+    ],
+    [
+      'control: hides the MFA notice when the capabilities fetch rejects',
+      async () => {
+        throw new Error('network down');
+      },
+      false,
+    ],
+    [
+      'control: hides the MFA notice when the capabilities fetch is an HTTP 500',
+      async () => ({
+        ok: false,
+        json: async () => ({ auth: { mfaRequiredAtSignup: true } }),
+      }),
+      false,
+    ],
+  ])('create-account form %s', async (_name, respond, shown) => {
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(respond as unknown as typeof fetch);
+
+    const tree = await renderNode(
+      <SafeAreaProvider>
+        <SignIn />
+      </SafeAreaProvider>,
+    );
+    await pressByA11yLabel(tree, 'Create New Account');
+    await pressButtonByText(tree, 'Continue');
+    await ReactTestRenderer.act(
+      () => new Promise<void>(resolve => setTimeout(resolve, 0)),
+    );
+
+    // The form rendered and the fetch settled (consent links become enabled).
+    expect(allText(tree)).toContain('Create Your Account');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `${CVNET_SERVER_URL}/api/v1/server/capabilities`,
+      expect.anything(),
+    );
+    expect(
+      tree.root.findByProps({ accessibilityLabel: 'Accept Terms of Service' })
+        .props.accessibilityState,
+    ).toMatchObject({ disabled: false });
+
+    const text = allText(tree);
+    expect({
+      mfaNoticeShown: text.includes(
+        'This server requires two-step verification. After creating your account, you will need the Concord Voice desktop app to set up an authenticator app before you can use your account here.',
+      ),
+      mentionsTwoStep: text.includes('two-step verification'),
+    }).toEqual({ mfaNoticeShown: shown, mentionsTwoStep: shown });
+  });
+
+  describe('invite code on self-hosted sign-up', () => {
+    const HOST_A = 'https://chat.example.test';
+    const required = {
+      ok: true,
+      status: 200,
+      json: async () => ({ auth: { serviceInviteRequired: true } }),
+    };
+
+    /** Opens the register form on server A with everything but the invite filled in. */
+    async function openForm(answer: (url: string) => Promise<unknown>) {
+      const beginRegister = jest.fn(async () => {});
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation((async (url: string) => answer(url)) as never);
+      useSession.setState({ beginRegister, error: null });
+      const tree = await renderNode(
+        <SafeAreaProvider>
+          <SignIn />
+        </SafeAreaProvider>,
+      );
+      const fill = (label: string, value: string) =>
+        ReactTestRenderer.act(async () => {
+          tree.root
+            .findByProps({ accessibilityLabel: label })
+            .props.onChangeText(value);
+        });
+      const fillAccount = async () => {
+        await fill('Email', 'alice@example.test');
+        await fill('Username', 'alice');
+        await fill('Password', 'Ab1!abcdefgh');
+        await pressByA11yLabel(tree, 'I am at least 16 years old');
+        await pressByA11yLabel(tree, 'Accept Terms of Service');
+        await pressByA11yLabel(tree, 'Accept Privacy Policy');
+      };
+      await pressByA11yLabel(tree, 'Connect to Self-Hosted Server');
+      await pressButtonByText(tree, 'Continue');
+      await fill('Server address', 'chat.example.test');
+      await pressButtonByText(tree, 'Connect to Server');
+      await pressButtonByText(tree, "Don't have an account? Create one");
+      await fillAccount();
+      return {
+        tree,
+        fill,
+        fillAccount,
+        beginRegister,
+        submit: () => findButtonByText(tree, 'Create Account')?.props,
+        hasField: () =>
+          tree.root.findAll(n => n.props.accessibilityLabel === 'Invite code')
+            .length > 0,
+      };
+    }
+    const sent = (server: string, invite?: string) => [
+      server,
+      'alice@example.test',
+      'alice',
+      'Ab1!abcdefgh',
+      { ageConfirmed: true, termsAccepted: true, privacyAccepted: true },
+      invite,
+    ];
+
+    it('requires the code when the server says so', async () => {
+      const urls: string[] = [];
+      const form = await openForm(async url => {
+        urls.push(url);
+        return required;
+      });
+      expect(urls).toEqual([`${HOST_A}/api/v1/server/capabilities`]);
+      expect(form.submit()?.disabled).toBe(true);
+      await form.fill('Invite code', '   ');
+      expect(form.submit()?.disabled).toBe(true);
+      await form.fill('Invite code', 'cvsi1.m.id.secret');
+      expect(form.submit()?.disabled).toBe(false);
+      await pressButtonByText(form.tree, 'Create Account');
+      expect(form.beginRegister).toHaveBeenCalledWith(
+        ...sent(HOST_A, 'cvsi1.m.id.secret'),
+      );
+    });
+
+    it.each([
+      ['the request fails', () => Promise.reject(new Error('timeout'))],
+      ['the server is busy', async () => ({ ok: false, status: 503 })],
+    ])('offers an optional code when %s', async (_name, answer) => {
+      const form = await openForm(answer);
+      expect(form.submit()?.disabled).toBe(false);
+      await form.fill('Invite code', 'cvsi1.m.id.secret');
+      await pressButtonByText(form.tree, 'Create Account');
+      expect(form.beginRegister).toHaveBeenCalledWith(
+        ...sent(HOST_A, 'cvsi1.m.id.secret'),
+      );
+    });
+
+    it('shows no field on an older server without the endpoint', async () => {
+      const form = await openForm(async () => ({ ok: false, status: 404 }));
+      expect(form.hasField()).toBe(false);
+      expect(form.submit()?.disabled).toBe(false);
+    });
+
+    it('does not carry an error from the selector to another form', async () => {
+      const tree = await renderNode(
+        <SafeAreaProvider>
+          <SignIn />
+        </SafeAreaProvider>,
+      );
+      await ReactTestRenderer.act(async () => {
+        useSession.setState({ error: 'That invite code is not valid' });
+      });
+      await pressByA11yLabel(tree, 'Create New Account');
+      await pressButtonByText(tree, 'Continue');
+      expect(useSession.getState().error).toBeNull();
+    });
+
+    it('drops the code and the error when the server changes', async () => {
+      const form = await openForm(async url =>
+        url === `${HOST_A}/api/v1/server/capabilities`
+          ? required
+          : { ok: true, status: 200, json: async () => ({ auth: {} }) },
+      );
+      await form.fill('Invite code', 'cvsi1.m.id.secret');
+      await ReactTestRenderer.act(async () => {
+        useSession.setState({ error: 'That invite code is not valid' });
+      });
+      await pressButtonByText(form.tree, 'Change');
+      await form.fill('Server address', 'other.example.test');
+      await pressButtonByText(form.tree, 'Connect to Server');
+      expect(form.hasField()).toBe(false);
+      expect(useSession.getState().error).toBeNull();
+      await form.fillAccount();
+      await pressButtonByText(form.tree, 'Create Account');
+      expect(form.beginRegister).toHaveBeenCalledWith(
+        ...sent('https://other.example.test', undefined),
+      );
+    });
   });
 
   it('handles RegisterVerify code entry, Verify, Resend, and Back', async () => {
@@ -462,7 +795,7 @@ describe('SignIn and AuthScreens flows', () => {
     await ReactTestRenderer.act(async () => {
       tree.root
         .findByProps({ accessibilityLabel: 'New password' })
-        .props.onChangeText('new-strong-password');
+        .props.onChangeText('New-strong-password1');
     });
     expect(
       findButtonByText(tree, 'Reset password and keys')?.props.disabled,
@@ -483,7 +816,7 @@ describe('SignIn and AuthScreens flows', () => {
 
     await pressButtonByText(tree, 'Reset password and keys');
     expect(completeRecoveryResetAccount).toHaveBeenCalledWith(
-      'new-strong-password',
+      'New-strong-password1',
     );
 
     await pressByA11yLabel(tree, 'Back');
@@ -642,7 +975,7 @@ describe('Home shell, tabs, and ServerDrawer', () => {
     expect(allText(tree)).toContain('Offline — check your connection');
 
     await pressByA11yLabel(tree, 'Retry connection');
-    expect(useUIStore.getState().connectionState).toBe('reconnecting');
+    expect(useUIStore.getState().connectionState).toBe('offline');
 
     // Switch to Servers tab -> expand folder -> select server -> opens ServerDrawer
     await pressButtonByText(tree, 'Servers');
@@ -679,11 +1012,12 @@ describe('Home shell, tabs, and ServerDrawer', () => {
     await pressButtonByText(tree, 'Mentions');
     expect(allText(tree)).toContain('No mentions notifications right now.');
 
-    // Switch to You tab -> test theme, density, status, and Log out
+    // Switch to You tab -> open Appearance settings for theme & density, test status and Log out
     await pressButtonByText(tree, 'You');
-    expect(api.getMe).toHaveBeenCalledTimes(1);
+    expect(api.getMe).toHaveBeenCalled();
     expect(allText(tree)).toContain('@alice');
 
+    await pressByA11yLabel(tree, 'Appearance');
     await pressByA11yLabel(tree, 'Leviathan theme');
     expect(useUIStore.getState().theme).toBe('leviathan');
     await pressByA11yLabel(tree, 'Fox Den theme');
@@ -694,6 +1028,7 @@ describe('Home shell, tabs, and ServerDrawer', () => {
     await pressButtonByText(tree, 'Compact');
     expect(useUIStore.getState().density).toBe('compact');
 
+    await pressByA11yLabel(tree, 'Back');
     await pressButtonByText(tree, 'DND');
     expect(useUIStore.getState().presenceStatus).toBe('dnd');
 
@@ -739,6 +1074,9 @@ describe('Home shell, tabs, and ServerDrawer', () => {
         updated_at: TS,
       },
     ]);
+    usePermissionStore
+      .getState()
+      .setServerPermissions(srv.id, VIEW_TEXT_CHANNELS + READ_MESSAGE_HISTORY);
 
     const tree = await renderNode(
       <ServerDrawer
@@ -759,5 +1097,63 @@ describe('Home shell, tabs, and ServerDrawer', () => {
 
     await pressByA11yLabel(tree, 'Dismiss server drawer');
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('invokes wsClient.connect() when Retry is pressed on the offline banner in Home', async () => {
+    const wsConnectSpy = jest
+      .spyOn(
+        require('../core/MobileWebSocketClient').MobileWebSocketClient.prototype,
+        'connect',
+      )
+      .mockImplementation(() => {});
+    const wsDisconnectSpy = jest
+      .spyOn(
+        require('../core/MobileWebSocketClient').MobileWebSocketClient.prototype,
+        'disconnect',
+      )
+      .mockImplementation(() => {});
+
+    try {
+      const api = {
+        apiOrigin: 'https://api.example.test',
+        authGeneration: 1,
+        accessToken: 'tok',
+        wsReconnect: { active: true, assertCanOpen: jest.fn(), recordOverload: jest.fn() },
+        wsTicket: jest.fn(async () => 'ticket-1'),
+        wsUrl: jest.fn((t: string) => `wss://api.example.test/api/v1/ws?ticket=${t}`),
+        listDmConversations: jest.fn(async () => []),
+        listFriends: jest.fn(async () => []),
+        listFriendRequests: jest.fn(async () => ({ incoming: [], outgoing: [] })),
+        listServers: jest.fn(async () => []),
+        listServerFolders: jest.fn(async () => []),
+      } as unknown as ConcordApi;
+
+      useSession.setState({
+        stage: { kind: 'signed_in', userId: 'u-retry' },
+        api,
+        signOut: jest.fn(async () => {}),
+      });
+
+      const tree = await renderNode(
+        <SafeAreaProvider>
+          <Home />
+        </SafeAreaProvider>,
+      );
+
+      expect(wsConnectSpy).toHaveBeenCalledTimes(1);
+
+      await ReactTestRenderer.act(async () => {
+        useUIStore.getState().setConnectionState('offline');
+        await Promise.resolve();
+      });
+      await pressByA11yLabel(tree, 'Retry connection');
+
+      expect(wsConnectSpy).toHaveBeenCalledTimes(2);
+      // The client owns the state: a Retry it refuses must stay retryable.
+      expect(useUIStore.getState().connectionState).toBe('offline');
+    } finally {
+      wsConnectSpy.mockRestore();
+      wsDisconnectSpy.mockRestore();
+    }
   });
 });

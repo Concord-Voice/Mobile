@@ -4,6 +4,12 @@
  */
 
 import { attachments, type Attachment } from './ConcordApi';
+import type { CustomEmojiReaction } from '../types/chat';
+import {
+  DMMessageDeleteSchema,
+  MessageReactionAddedSchema,
+  MessageReactionRemovedSchema,
+} from '../protocol/wsEvents';
 import {
   parseBudgetError,
   parseWsRetryAfterMs,
@@ -20,7 +26,33 @@ export type DmMessage = {
   /** Display name, else username; absent on frames that omit both. */
   sender?: string;
   createdAt?: string;
+  replyToId?: string;
   attachments?: Attachment[];
+};
+
+export type DmTypingEvent = {
+  conversationId: string;
+  userId: string;
+  username?: string;
+  isTyping: boolean;
+};
+
+/** Count-only reaction state carried by negotiated DM events. */
+export type DmReactionSummary = {
+  emoji: string;
+  count: number;
+  me: boolean;
+  customEmoji?: CustomEmojiReaction;
+};
+
+/** A reaction event accepted at the subscribed-DM socket boundary. */
+export type DmReactionEvent = {
+  conversationId: string;
+  messageId: string;
+  emoji: string;
+  userId: string;
+  action: 'added' | 'removed';
+  reaction?: DmReactionSummary | null;
 };
 
 const optionalText = (v: unknown) =>
@@ -32,7 +64,9 @@ function isCapacityNonce(value: unknown): value is string {
   }
   try {
     // Each URI escape represents one UTF-8 byte.
-    return encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, 'x').length <= 128;
+    return (
+      encodeURIComponent(value).replace(/%[0-9A-F]{2}/g, 'x').length <= 128
+    );
   } catch {
     return false;
   }
@@ -115,8 +149,74 @@ function dmMessage(frame: Frame): DmMessage | undefined {
     keyVersion: d.key_version as number,
     sender: optionalText(d.display_name) ?? optionalText(d.username),
     createdAt: optionalText(d.created_at),
+    replyToId: optionalText(d.reply_to_id),
     attachments: attachments(d.attachments),
   };
+}
+
+function dmTyping(frame: Frame): DmTypingEvent | undefined {
+  if (frame.type !== 'dm_typing') return undefined;
+  const d = frame.data;
+  if (
+    typeof d.conversation_id !== 'string' ||
+    !d.conversation_id ||
+    typeof d.user_id !== 'string' ||
+    !d.user_id ||
+    typeof d.is_typing !== 'boolean'
+  ) {
+    return undefined;
+  }
+  return {
+    conversationId: d.conversation_id,
+    userId: d.user_id,
+    username: optionalText(d.display_name) ?? optionalText(d.username),
+    isTyping: d.is_typing,
+  };
+}
+
+function dmReaction(frame: Frame): DmReactionEvent | undefined {
+  if (
+    frame.type !== 'message_reaction_added' &&
+    frame.type !== 'message_reaction_removed'
+  )
+    return undefined;
+  const schema =
+    frame.type === 'message_reaction_added'
+      ? MessageReactionAddedSchema
+      : MessageReactionRemovedSchema;
+  const parsed = schema.safeParse(frame);
+  if (!parsed.success) return undefined;
+  const { data } = parsed.data;
+  const conversationId = data.conversation_id ?? data.channel_id;
+  if (!conversationId) return undefined;
+  const summary = data.reaction_summary;
+  return {
+    conversationId,
+    messageId: data.message_id,
+    emoji: data.emoji,
+    userId: data.user_id,
+    action: parsed.data.type === 'message_reaction_added' ? 'added' : 'removed',
+    // Omitted means unknown, null explicitly collapses the symbol.
+    reaction: summary
+      ? {
+          emoji: summary.emoji,
+          count: summary.count,
+          me: summary.me,
+          customEmoji: summary.custom_emoji,
+        }
+      : summary,
+  };
+}
+
+function dmMessageDeleted(
+  frame: Frame,
+): { conversationId: string; messageId: string } | undefined {
+  if (frame.type !== 'dm_message_delete') return undefined;
+  const parsed = DMMessageDeleteSchema.safeParse(frame);
+  if (!parsed.success) return undefined;
+  const { conversation_id, channel_id, id } = parsed.data.data;
+  if (channel_id && channel_id !== conversation_id) return undefined;
+  return { conversationId: conversation_id, messageId: id };
 }
 
 export class DmSocket {
@@ -128,6 +228,14 @@ export class DmSocket {
   private readonly abort = () => this.close();
   /** Every valid incoming DM, for a live conversation view. */
   onMessage: ((message: DmMessage) => void) | null = null;
+  /** Valid reaction state for the currently subscribed direct-message stream. */
+  onReaction: ((event: DmReactionEvent) => void) | null = null;
+  /** A direct-message deletion, for removing local state before history settles. */
+  onMessageDeleted:
+    ((event: { conversationId: string; messageId: string }) => void) | null =
+    null;
+  /** Valid typing indicator frame for the subscribed DM. */
+  onTyping: ((event: DmTypingEvent) => void) | null = null;
   /** Called when the server or network drops the socket (not on close()). */
   get onDropped(): (() => void) | null {
     return this.dropListener;
@@ -163,8 +271,7 @@ export class DmSocket {
         );
         return;
       }
-      const message = dmMessage(frame);
-      if (message) this.onMessage?.(message);
+      this.dispatch(frame);
       if (!this.usable()) return;
       for (const waiter of this.waiters) {
         const value = waiter.accept(frame);
@@ -185,6 +292,17 @@ export class DmSocket {
       this.notifyDrop();
     };
     options.signal?.addEventListener('abort', this.abort);
+  }
+
+  private dispatch(frame: Frame): void {
+    const message = dmMessage(frame);
+    if (message) this.onMessage?.(message);
+    const reaction = dmReaction(frame);
+    if (reaction) this.onReaction?.(reaction);
+    const deleted = dmMessageDeleted(frame);
+    if (deleted) this.onMessageDeleted?.(deleted);
+    const typing = dmTyping(frame);
+    if (typing) this.onTyping?.(typing);
   }
 
   private notifyDrop(): void {
@@ -265,7 +383,11 @@ export class DmSocket {
 
   private rejectCapacitySend(data: Frame['data']): void {
     const capacityError = new MessageStorageCapacityError();
-    if (!('nonce' in data || 'conversation_id' in data || 'channel_id' in data)) {
+    if (!(
+      'nonce' in data ||
+      'conversation_id' in data ||
+      'channel_id' in data
+    )) {
       this.failAll(capacityError);
       return;
     }
@@ -342,25 +464,49 @@ export class DmSocket {
     );
   }
 
-  /** Sends ciphertext and resolves with the server-assigned message id. */
+  /** Sends a typing indicator frame; silently no-ops if the socket is closed. */
+  sendTyping(conversationId: string, isTyping: boolean): void {
+    if (!this.usable()) return;
+    try {
+      this.sendFrame('dm_typing', {
+        conversation_id: conversationId,
+        is_typing: isTyping,
+      });
+    } catch {
+      // Typing indicators are best-effort.
+    }
+  }
+
+  /**
+   * Sends ciphertext and resolves with the server-assigned message id and the attachments it
+   * stored: the ack is all the sender gets, as the server does not normally echo a DM back.
+   */
   async send(
     conversationId: string,
     ciphertext: string,
     keyVersion: number,
     nonce: string,
-  ): Promise<string> {
-    this.sendFrame('dm_message', {
+    options?: { replyToId?: string; attachmentIds?: string[] },
+  ): Promise<{ id: string; attachments: Attachment[] }> {
+    const data: Record<string, unknown> = {
       conversation_id: conversationId,
       content: ciphertext,
       key_version: keyVersion,
       nonce,
-    });
+    };
+    if (options?.replyToId) {
+      data.reply_to_id = options.replyToId;
+    }
+    if (options?.attachmentIds?.length) {
+      data.attachment_ids = options.attachmentIds;
+    }
+    this.sendFrame('dm_message', data);
     return this.wait(
       f =>
         f.type === 'dm_message_ack' &&
         f.data.nonce === nonce &&
         typeof f.data.id === 'string'
-          ? f.data.id
+          ? { id: f.data.id, attachments: attachments(f.data.attachments) }
           : undefined,
       'dm_message_ack',
       { conversationId, nonce },
@@ -381,6 +527,10 @@ export class DmSocket {
     this.dropped = false;
     if (this.closed) return;
     this.closed = true;
+    this.onMessage = null;
+    this.onReaction = null;
+    this.onMessageDeleted = null;
+    this.onTyping = null;
     this.cleanup();
     this.failAll(new Error('Socket closed'));
     this.socket.close();

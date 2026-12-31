@@ -44,14 +44,17 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
 
 ### Layout
 
-- `App.tsx`: the app shell: sign-in, registration, recovery, MFA, and Home (`Messages`, `Servers` with collapsible folders and `ServerDrawer`, `Alerts`, and `You` tabs). Screens follow the internal design prototype's dark themes.
+- `App.tsx`: the app shell: sign-in, registration, recovery, MFA, and Home (`Messages`; `Servers` with invite join, collapsible folders, `ServerDrawer` with member roles/presence, and live E2EE `ChannelChatScreen`; `Alerts`; `You`; and in-memory `GlobalSearchModal`). Screens follow the internal design prototype's dark themes.
 - `native/ConcordCrypto/`: the native message-crypto module for both platforms. Its iOS pod uses CryptoKit
   AES-256-GCM, Security.framework RSA-OAEP-4096, vendored reference Argon2id, and a
   biometry-bound Keychain. Keys stay native, and JS holds only opaque handles. JS can
   still ask for a channel key to be wrapped to any public key it passes, so the JS
   bundle is inside the trust boundary. It also downloads and decrypts attachments
   (desktop's chunked v2/v3 envelopes and legacy single-shot blobs), file to file, one
-  8 MiB chunk in memory at a time. `Tests/attachment-vectors.json` holds desktop's own
+  8 MiB chunk in memory at a time, and exposes native `pickAttachment` (`PHPickerViewController` /
+  `UIDocumentPickerViewController` on iOS; `ACTION_OPEN_DOCUMENT` on Android) for chunked v3
+  uploads plus `copyToClipboard` (`localOnly` + 60s expiry on iOS; `EXTRA_IS_SENSITIVE` on
+  Android 13+). `Tests/attachment-vectors.json` holds desktop's own
   outcomes for those formats (`scripts/generate-attachment-vectors.mjs`), and the iOS and
   Android tests both check against it.
 - `src/ConcordCrypto.ts`: the typed JS bridge to that module.
@@ -80,6 +83,9 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   refresh with one shared rotation and a single retry on 401, logout), the DM WebSocket,
   and `createSocket`, which opens every socket with the app's fixed origin
   `app://concord-mobile`. Servers must list that origin in `ALLOWED_ORIGINS`.
+  On iOS it uses the native `URLSessionWebSocketTask` transport in
+  `native/ConcordCrypto/Sources/ConcordWebSocket.swift`, which supports TLS 1.3;
+  Android uses React Native's WebSocket.
   Every request and the socket URL also carry the app's version (the bundle's marketing
   version as major.minor.patch) and platform (`X-Concord-Client-Version`,
   `X-Concord-Client-Platform`; `client_version`, `client_platform` on the socket), for the
@@ -124,13 +130,14 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   inline through `react-native-video`, paused until played: up to 64 MiB they preload
   once on screen, and a larger one, up to 256 MiB, asks first ("Large video, {size}. Tap
   to play"). A failed download says why and tries again on a tap; a video the phone
-  cannot play says so and names its format. The player has no AirPlay, buffers only
-  seconds on Android, and keeps its file from cache eviction while on screen. Android
-  leaves out media3's streaming formats, because the app plays only local files; media3
-  adds the auto-granted `ACCESS_NETWORK_STATE` permission. A long press of half a second
-  on any attachment up to 256 MiB except a GIF message (on a loaded video, on its name
-  above the player), or the screen-reader action "Share or save", is the only way a file
-  leaves the app, besides the iOS previewer's own share button. On iOS it downloads the
+  cannot play (or a `.webm` video on iOS) names its format and offers tap-to-open/share.
+  The player has no AirPlay, buffers only seconds on Android, and keeps its file from
+  cache eviction while on screen. Android leaves out media3's streaming formats, because
+  the app plays only local files; media3 adds the auto-granted `ACCESS_NETWORK_STATE`
+  permission. A long press of half a second on any attachment up to 256 MiB except a GIF
+  message (on a loaded video, on its name above the player), or the screen-reader action
+  "Share or save", is the main way a file leaves the app, besides the iOS previewer's own
+  share button and the tap-to-open/share fallback on unplayable or iOS `.webm` videos. On iOS it downloads the
   file if needed, then opens the share sheet, typed by the file's extension. On Android
   it first offers "Share…" and "Save to phone…" (the system save picker, which needs no
   storage permission), then downloads; dismissing the menu downloads nothing. One hold
@@ -146,8 +153,13 @@ The React Native client for iOS (#206) and Android (#205). The app lives at the 
   up to 256 MiB of opened files, counted from the decrypted files rather than the
   server's sizes, and deletes the oldest past that, except files that a video on screen,
   or a running share or save, holds. A file is reused only in the chat that opened it.
-  Not yet: older pages, starting a new DM, starting a key rotation, edits, reactions and
-  automatic reconnect.
+  On compatible servers, the Messages tab follows conversation pages in server
+  order. Open a conversation to read a deferred preview. Tap an existing reaction
+  to add or remove yours. Choose **View reactions**, then an emoji to see who
+  reacted without changing your own reaction. Older servers keep the previous DM
+  experience. Replies, edit/delete/pin message actions, pinned messages, typing
+  indicators, a general emoji picker, a proxied KLIPY GIF picker, encrypted attachment
+  uploads, and sensitive native clipboard copy ("Copy text") are built.
 - Persisted sessions (`src/state/session.ts`): after sign-in, the unlocked identity key
   is stored behind Face ID / Touch ID, and the session record (server, machine id,
   refresh token, session id, user id) in a device-only Keychain item readable after
@@ -200,10 +212,10 @@ has runtime evidence only for the exact OS recorded in its own artifact. Android
 minSdk is 26; the automated runtime guest is API 36, and other API levels are not
 covered by that run.
 
-Release builds are unsigned on purpose until a release key exists. New accounts
-and key upgrades use Argon2id exclusively; legacy PBKDF2 (600,000 iterations)
-accounts can unlock and upgrade to Argon2id under **You › Encryption Keys**
-(biometric persistence is deferred until upgraded).
+Release builds are unsigned on purpose until a release key exists. The password
+never leaves the phone: the app derives one value that signs in and another that
+opens the account key ([design](docs/superpowers/specs/2026-12-30-split-credential-mobile-design.md)).
+An account from before this change moves to it at its next sign-in with a password.
 
 ### Native validation
 
@@ -329,8 +341,9 @@ no entry there, so the check does not depend on local pre-commit hooks.
 
 ### Not built yet
 
-- Voice, video, and live alerts (Servers tab and `ServerDrawer` navigation are built; channel chat and calling remain to be wired).
+- Voice, video, push notifications, and server mention alerts (Servers tab, invite join, RBAC-gated `ServerDrawer`, live E2EE text `ChannelChatScreen`, encrypted attachment uploads and inline rendering, sensitive clipboard copy, iOS `.webm` tap-to-open/share fallback, and in-memory `GlobalSearchModal` are built, and `AlertsTab` shows pending friend requests and unread DMs; calling and push notifications remain to be wired).
 - WebAuthn (passkey) MFA.
+- MFA setup. When a server requires MFA at sign-up, the app warns before registration and sends the person to the desktop app to set it up.
 - Store-release CI.
 
 Scanner workflows are shared with the server repositories. The IOC-gated app

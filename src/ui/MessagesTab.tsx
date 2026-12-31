@@ -10,6 +10,11 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import {
+  type DmPagePrompt,
+  DmRefreshCancelled,
+  DmScopeChanged,
+} from '../core/ConcordApi';
 import { recordUserActivity } from '../security/appLockController';
 import { dmPreviewCache } from '../services/dmPreviewCache';
 import {
@@ -20,9 +25,17 @@ import {
 import { hydrateFriends } from '../services/friendService';
 import { describeError, useSession } from '../state/session';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
-import { useFriendStore } from '../stores/friendStore';
+import { type Friend, useFriendStore } from '../stores/friendStore';
+import {
+  type CurrentUserProfile,
+  useProfileStore,
+} from '../stores/profileStore';
 import { useSecurityStore } from '../stores/securityStore';
 import type { PresenceStatus } from '../types/auth';
+import {
+  describeMessagePreview,
+  truncateSenderName,
+} from '../utils/messagePreview';
 import { Avatar } from './components/Avatar';
 import { EmptyState } from './components/EmptyState';
 import { SkeletonList } from './components/SkeletonList';
@@ -54,28 +67,97 @@ export function resolveConversationTitle(
   return peers.map(p => p.displayName ?? p.username).join(', ');
 }
 
-function previewText(conv: DMConversation): string {
+export function resolveConversationAvatar(
+  conv: DMConversation,
+  selfId: string | null,
+  selfProfile: CurrentUserProfile | null,
+  friends: readonly Friend[],
+): { imageUrl?: string; colorScheme?: string } {
+  if (conv.isGroup) {
+    return { imageUrl: conv.iconUrl };
+  }
+  if (conv.isPersonal) {
+    return {
+      imageUrl: selfProfile?.avatarUrl,
+      colorScheme: selfProfile?.colorScheme,
+    };
+  }
+  const peer = conv.participants.find(p => p.userId !== selfId);
+  if (!peer) {
+    return {
+      imageUrl: selfProfile?.avatarUrl,
+      colorScheme: selfProfile?.colorScheme,
+    };
+  }
+  const friend = friends.find(f => f.userId === peer.userId);
+  return {
+    imageUrl: peer.avatarUrl ?? friend?.avatarUrl,
+    colorScheme: peer.colorScheme ?? friend?.colorScheme,
+  };
+}
+
+function formatReadyPreview(
+  conv: DMConversation,
+  selfId: string | null,
+  plaintext: string,
+): string {
   const lm = conv.lastMessage;
+  if (!lm) {
+    return '';
+  }
+  const described = describeMessagePreview({
+    content: plaintext,
+    gifSlug: lm.gifSlug,
+    attachmentType: lm.attachmentType,
+    attachmentMime: lm.attachmentMime,
+    callEventPayload: lm.callEventPayload,
+    currentUserId: selfId ?? undefined,
+  });
+  if (described.kind === 'call') {
+    return described.text ?? 'Voice call';
+  }
+  if (described.kind === 'text') {
+    const body = described.text ?? '';
+    return described.suffix ? `${body} · ${described.suffix}` : body;
+  }
+  if (described.kind === 'gif' || described.kind === 'attachment') {
+    const phrase = described.phrase ?? 'an attachment';
+    if (selfId && lm.userId === selfId) {
+      return `You sent ${phrase}`;
+    }
+    if (conv.isGroup && lm.username) {
+      return `${truncateSenderName(lm.username)} sent ${phrase}`;
+    }
+    return `Sent ${phrase}`;
+  }
+  return 'Encrypted message';
+}
+
+function previewText(conv: DMConversation, selfId: string | null): string {
+  const lm = conv.lastMessage;
+  if (conv.lastMessageDeferred) {
+    return 'Open to view latest message';
+  }
   if (!lm) {
     return conv.isPersonal ? 'Your private notes' : 'No messages yet';
   }
-  if (lm.plaintextPreview) {
-    return lm.plaintextPreview;
+  if (lm.callEventPayload) {
+    return formatReadyPreview(conv, selfId, '');
+  }
+  if (lm.plaintextPreview !== undefined) {
+    return formatReadyPreview(conv, selfId, lm.plaintextPreview);
   }
   const entry = dmPreviewCache.get(conv.id, lm);
   if (entry?.state === 'ready') {
-    return entry.plaintext;
+    return formatReadyPreview(conv, selfId, entry.plaintext);
   }
   if (entry?.state === 'pending') {
     return 'Decrypting…';
   }
-  if (lm.attachmentType) {
-    return `Attachment (${lm.attachmentType})`;
-  }
   if (lm.content.startsWith('m1:')) {
     return 'Encrypted message';
   }
-  return 'Message preview unavailable';
+  return 'Encrypted message';
 }
 
 function ConversationListPane({
@@ -83,6 +165,8 @@ function ConversationListPane({
   loading,
   hasFilter,
   selfId,
+  selfProfile,
+  friends,
   serverBase,
   previewTick,
   getPeerStatus,
@@ -93,6 +177,8 @@ function ConversationListPane({
   loading: boolean;
   hasFilter: boolean;
   selfId: string | null;
+  selfProfile: CurrentUserProfile | null;
+  friends: readonly Friend[];
   serverBase?: string;
   previewTick: number;
   getPeerStatus: (conv: DMConversation) => PresenceStatus | undefined;
@@ -119,6 +205,12 @@ function ConversationListPane({
       keyExtractor={c => c.id}
       renderItem={({ item }) => {
         const title = resolveConversationTitle(item, selfId);
+        const avatar = resolveConversationAvatar(
+          item,
+          selfId,
+          selfProfile,
+          friends,
+        );
         return (
           <View style={[styles.row, { borderBottomColor: theme.border }]}>
             <Pressable
@@ -128,7 +220,8 @@ function ConversationListPane({
             >
               <Avatar
                 name={title}
-                imageUrl={item.iconUrl}
+                imageUrl={avatar.imageUrl}
+                colorScheme={avatar.colorScheme}
                 serverBase={serverBase}
                 status={getPeerStatus(item)}
                 size={42}
@@ -147,7 +240,7 @@ function ConversationListPane({
                   style={[bodyFontStyle(12), { color: theme.textMuted }]}
                   numberOfLines={1}
                 >
-                  {previewText(item)}
+                  {previewText(item, selfId)}
                 </Text>
               </View>
               {item.unreadCount > 0 ? (
@@ -182,6 +275,70 @@ function ConversationListPane({
   );
 }
 
+function ConversationRefreshPrompt({
+  prompt,
+}: Readonly<{ prompt: DmPagePrompt }>) {
+  const theme = useTheme();
+  return (
+    <View>
+      <Text
+        accessibilityLiveRegion="polite"
+        style={[bodyFontStyle(13), styles.note, { color: theme.text }]}
+      >
+        More conversations are available. Continue to finish loading your list.
+      </Text>
+      <View style={styles.actions}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => prompt.answer(true)}
+          style={[styles.refreshBtn, { backgroundColor: theme.accent }]}
+        >
+          <Text style={[bodyFontStyle(14, true), { color: theme.onBrand }]}>
+            Continue loading
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => prompt.answer(false)}
+          style={[styles.refreshBtn, { backgroundColor: theme.bgTertiary }]}
+        >
+          <Text style={[bodyFontStyle(14, true), { color: theme.text }]}>
+            Cancel
+          </Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function ConversationRefreshStatus({
+  prompt,
+  refreshError,
+  onRetry,
+}: Readonly<{
+  prompt: DmPagePrompt | null;
+  refreshError: string | null;
+  onRetry: () => void;
+}>) {
+  const theme = useTheme();
+  if (prompt) return <ConversationRefreshPrompt prompt={prompt} />;
+  if (!refreshError) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onRetry}
+      style={[styles.refreshBtn, styles.note]}
+    >
+      <Text style={[bodyFontStyle(13), { color: theme.text }]}>
+        {refreshError}
+      </Text>
+      <Text style={[bodyFontStyle(14, true), { color: theme.accent }]}>
+        Retry loading
+      </Text>
+    </Pressable>
+  );
+}
+
 export function MessagesTab({
   onOpenConversation,
 }: Readonly<MessagesTabProps>) {
@@ -192,10 +349,14 @@ export function MessagesTab({
   const friends = useFriendStore(s => s.friends);
   const presenceByUserId = useFriendStore(s => s.presenceByUserId);
   const incomingCount = useFriendStore(s => s.incomingRequests.length);
+  const selfProfile = useProfileStore(s => s.profile);
   const locked = useSecurityStore(s => s.locked);
   const [segment, setSegment] = useState<Segment>('Messages');
   const [filter, setFilter] = useState('');
   const [loading, setLoading] = useState(false);
+  const [prompt, setPrompt] = useState<DmPagePrompt | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [notesBusy, setNotesBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [newDmOpen, setNewDmOpen] = useState(false);
@@ -205,6 +366,7 @@ export function MessagesTab({
   const lastInvalidationRef = useRef(dmPreviewCache.getInvalidationVersion());
   const mountedRef = useRef(true);
 
+  const showList = conversations.length > 0 || (!prompt && !refreshError);
   const selfId = stage.kind === 'signed_in' ? stage.userId : null;
 
   useEffect(() => {
@@ -232,16 +394,26 @@ export function MessagesTab({
     if (typeof api.listFriends === 'function') {
       hydrateFriends(api).catch(() => {});
     }
-    if (typeof api.listDmConversations !== 'function') {
+  }, [api]);
+
+  useEffect(() => {
+    setPrompt(null);
+    if (!api || typeof api.listDmConversations !== 'function') {
       return;
     }
     let live = true;
+    const detach = api.setDmPagePrompt?.(setPrompt);
     setLoading(true);
+    setRefreshError(null);
     setError(null);
     hydrateConversations(api)
       .catch(err => {
-        if (live) {
-          setError(describeError(err));
+        if (live && !(err instanceof DmScopeChanged)) {
+          setRefreshError(
+            err instanceof DmRefreshCancelled
+              ? 'Conversation refresh cancelled.'
+              : describeError(err),
+          );
         }
       })
       .finally(() => {
@@ -251,8 +423,9 @@ export function MessagesTab({
       });
     return () => {
       live = false;
+      detach?.();
     };
-  }, [api]);
+  }, [api, refreshTick]);
 
   useEffect(() => {
     if (locked) {
@@ -437,17 +610,26 @@ export function MessagesTab({
               {error}
             </Text>
           ) : null}
-          <ConversationListPane
-            previewTick={previewTick}
-            conversations={visible}
-            loading={loading}
-            hasFilter={q.length > 0}
-            selfId={selfId}
-            serverBase={api?.apiOrigin}
-            getPeerStatus={peerStatus}
-            onOpen={openConv}
-            onHide={handleHide}
+          <ConversationRefreshStatus
+            prompt={prompt}
+            refreshError={refreshError}
+            onRetry={() => setRefreshTick(tick => tick + 1)}
           />
+          {showList ? (
+            <ConversationListPane
+              previewTick={previewTick}
+              conversations={visible}
+              loading={loading}
+              hasFilter={q.length > 0}
+              selfId={selfId}
+              selfProfile={selfProfile}
+              friends={friends}
+              serverBase={api?.apiOrigin}
+              getPeerStatus={peerStatus}
+              onOpen={openConv}
+              onHide={handleHide}
+            />
+          ) : null}
         </View>
       )}
 
@@ -484,6 +666,14 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     paddingHorizontal: spacing.lg,
     paddingBottom: spacing.sm,
+  },
+  refreshBtn: {
+    flexShrink: 1,
+    minHeight: 48,
+    justifyContent: 'center',
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
   },
   actionBtn: {
     borderRadius: radii.md,

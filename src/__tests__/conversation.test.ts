@@ -1,7 +1,13 @@
-import { ConcordApi, type Attachment } from '../core/ConcordApi';
+import {
+  ApiError,
+  ConcordApi,
+  type Attachment,
+  type DmEncrypted,
+} from '../core/ConcordApi';
 import {
   DmSocket,
   type DmMessage,
+  type DmReactionEvent,
   type DmSocketOpenOptions,
   type SocketLike,
 } from '../core/DmSocket';
@@ -38,7 +44,12 @@ const crypto = jest.requireMock('../ConcordCrypto') as Record<
 
 const ME = 'me';
 const PEER = 'peer';
-const row = (id: string, content: string, keyVersion = 1, userId = PEER) => ({
+const row = (
+  id: string,
+  content: string,
+  keyVersion = 1,
+  userId = PEER,
+): DmEncrypted => ({
   id,
   userId,
   sender: 'Peer',
@@ -75,6 +86,11 @@ function setup(history = [row('m1', '1:hi'), row('m2', '2:rotated', 2)]) {
   const gate = reconnectGate();
   const api = {
     wsReconnect: gate,
+    getCollectionCapabilities: jest.fn(async () => ({
+      collectionPagesV1: true,
+    })),
+    toggleMessageReaction: jest.fn(),
+    getMessageReactionPage: jest.fn(),
     dmHistory: jest.fn(async () => history),
     dmKey: jest.fn(async (_id: string, version?: number) => ({
       wrappedKey: `w${version ?? 2}`,
@@ -90,9 +106,11 @@ function setup(history = [row('m1', '1:hi'), row('m2', '2:rotated', 2)]) {
   };
   const socket = {
     onMessage: null as ((m: DmMessage) => void) | null,
+    onReaction: null as DmSocket['onReaction'],
+    onMessageDeleted: null as DmSocket['onMessageDeleted'],
     onDropped: null as (() => void) | null,
     subscribe: jest.fn(async () => {}),
-    send: jest.fn(async () => 'sent-1'),
+    send: jest.fn(async () => ({ id: 'sent-1', attachments: [] as Attachment[] })),
     close: jest.fn(),
   };
   const openSocket = jest.fn(
@@ -151,6 +169,572 @@ test('decrypts history under each message epoch and follows live', async () => {
   // One key fetch per epoch, however many messages use it.
   expect(api.dmKey).toHaveBeenCalledTimes(2);
   expect(changes).toHaveBeenCalled();
+});
+
+test('applies same-conversation reaction summaries without adopting another actor as me', async () => {
+  const { conv, socket } = setup([
+    {
+      ...row('m1', '1:hi'),
+      reactions: [{ emoji: '👍', count: 2, me: true }],
+      reactionsNextCursor: null,
+    },
+  ]);
+  await conv.start();
+
+  socket.onReaction?.({
+    conversationId: 'c1',
+    messageId: 'm1',
+    emoji: '👍',
+    userId: PEER,
+    action: 'added',
+    reaction: { emoji: '👍', count: 3, me: false },
+  });
+  socket.onReaction?.({
+    conversationId: 'other',
+    messageId: 'm1',
+    emoji: '👍',
+    userId: ME,
+    action: 'removed',
+    reaction: { emoji: '👍', count: 2, me: false },
+  });
+
+  expect(conv.lines[0].reactions).toEqual([
+    expect.objectContaining({ emoji: '👍', count: 3, me: true }),
+  ]);
+});
+
+test('serializes repeated reaction taps and adopts the viewer-specific mutation summary', async () => {
+  const { api, conv } = setup([
+    { ...row('m1', '1:hi'), reactions: [{ emoji: '👍', count: 1, me: false }] },
+  ]);
+  const toggle = api.toggleMessageReaction.mockResolvedValue({
+    action: 'added',
+    reaction: { emoji: '👍', count: 2, me: true },
+  });
+  await conv.start();
+
+  await Promise.all([
+    conv.toggleReaction('m1', '👍'),
+    conv.toggleReaction('m1', '👍'),
+  ]);
+
+  expect(toggle).toHaveBeenCalledTimes(1);
+  expect(toggle).toHaveBeenCalledWith('m1', '👍');
+  expect(conv.lines[0].reactions).toEqual([
+    expect.objectContaining({ emoji: '👍', count: 2, me: true }),
+  ]);
+});
+
+const reactionEvent = (
+  patch: Partial<DmReactionEvent> = {},
+): DmReactionEvent => ({
+  conversationId: 'c1',
+  messageId: 'm1',
+  emoji: '👍',
+  userId: PEER,
+  action: 'added',
+  reaction: { emoji: '👍', count: 3, me: true },
+  ...patch,
+});
+
+const page = {
+  reactions: [{ emoji: '👍', count: 4, me: false }],
+  nextCursor: 'next-page',
+};
+
+test('off-page peer counts stay behind the cursor until our selection is known', async () => {
+  const { api, conv, socket, changes } = setup();
+  const visible = { emoji: '🐶', count: 2, me: true };
+  api.dmHistory.mockImplementationOnce(async () => {
+    socket.onReaction?.(reactionEvent());
+    return [
+      {
+        ...row('m1', '1:hi'),
+        reactions: [visible],
+        reactionsNextCursor: page.nextCursor,
+      },
+    ];
+  });
+  await conv.start();
+  changes.mockClear();
+  socket.onReaction?.(reactionEvent());
+  expect(changes).not.toHaveBeenCalled();
+  expect(api.getMessageReactionPage).not.toHaveBeenCalled();
+  expect(conv.lines[0]).toMatchObject({
+    reactions: [visible],
+    reactionsNextCursor: page.nextCursor,
+  });
+
+  socket.onReaction?.(reactionEvent({ userId: ME }));
+  socket.onReaction?.(
+    reactionEvent({ reaction: { emoji: '👍', count: 4, me: false } }),
+  );
+  expect(conv.lines[0].reactions).toEqual([
+    visible,
+    { emoji: '👍', count: 4, me: true },
+  ]);
+  socket.onReaction?.(reactionEvent({ action: 'removed', reaction: null }));
+  expect(conv.lines[0].reactions).toEqual([visible]);
+  expect(conv.lines[0].reactionsNextCursor).toBe(page.nextCursor);
+});
+
+test.each(['added', 'removed'] as const)(
+  'preserves a pending self %s on a visible chip when a newer peer count arrives',
+  async action => {
+    const me = action === 'added';
+    const stale = { emoji: '👍', count: 2, me: !me };
+    const { api, conv, socket } = setup([
+      { ...row('m1', '1:hi'), reactions: [stale] },
+    ]);
+    api.getMessageReactionPage.mockResolvedValue({
+      reactions: [stale],
+      nextCursor: null,
+    });
+    await conv.start();
+    socket.onReaction?.(
+      reactionEvent({ userId: ME, action, reaction: undefined }),
+    );
+    socket.onReaction?.(
+      reactionEvent({ reaction: { emoji: '👍', count: 5, me: !me } }),
+    );
+    await flush();
+    expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+    expect(conv.lines[0].reactions).toEqual([{ emoji: '👍', count: 5, me }]);
+  },
+);
+
+test('a peer count after reconciliation keeps the refreshed viewer state', async () => {
+  const { api, conv, socket } = setup();
+  api.getMessageReactionPage.mockResolvedValue(page);
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ userId: ME, reaction: undefined }));
+  await flush();
+  socket.onReaction?.(reactionEvent());
+  expect(conv.lines[0].reactions).toEqual([
+    { emoji: '👍', count: 3, me: false },
+  ]);
+});
+
+test('an off-page peer count does not discard a pending viewer-specific summary', async () => {
+  const { api, conv, socket } = setup([
+    {
+      ...row('m1', '1:hi'),
+      reactions: [],
+      reactionsNextCursor: page.nextCursor,
+    },
+  ]);
+  const selected = { emoji: '👍', count: 3, me: true };
+  api.getMessageReactionPage.mockResolvedValue({
+    reactions: [selected],
+    nextCursor: null,
+  });
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(
+    reactionEvent({ reaction: { emoji: '👍', count: 5, me: false } }),
+  );
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0]).toMatchObject({
+    reactions: [{ ...selected, count: 5 }],
+    reactionsNextCursor: null,
+  });
+});
+
+test('legacy capability hides both stored and incoming reactions and refuses writes', async () => {
+  const { api, conv, socket } = setup([
+    {
+      ...row('m1', '1:hi'),
+      reactions: page.reactions,
+      reactionsNextCursor: page.nextCursor,
+    },
+  ]);
+  api.getCollectionCapabilities.mockResolvedValue({ collectionPagesV1: false });
+  await conv.start();
+  expect(conv.lines[0].reactions).toBeUndefined();
+  expect(conv.lines[0].reactionsNextCursor).toBeUndefined();
+  expect(socket.onReaction).toBeNull();
+  await expect(conv.toggleReaction('m1', '👍')).rejects.toThrow();
+  expect(api.toggleMessageReaction).not.toHaveBeenCalled();
+});
+
+test('events before history preserve custom metadata, counts and the viewer selection', async () => {
+  const { api, socket, conv } = setup();
+  const customEmoji = { id: 'wave', name: 'wave', is_animated: true };
+  api.dmHistory.mockImplementationOnce(async () => {
+    socket.onReaction?.(
+      reactionEvent({
+        reaction: { emoji: '👍', count: 5, me: false, customEmoji },
+      }),
+    );
+    socket.onReaction?.(reactionEvent({ messageId: 'm2', userId: ME }));
+    return [
+      {
+        ...row('m1', '1:hi'),
+        reactions: [{ emoji: '👍', count: 2, me: true }],
+        reactionsNextCursor: 'next',
+      },
+      row('m2', '1:hello'),
+    ];
+  });
+  await conv.start();
+  expect(conv.lines[0]).toMatchObject({
+    reactions: [{ emoji: '👍', count: 5, me: true, custom_emoji: customEmoji }],
+    reactionsNextCursor: 'next',
+  });
+  expect(conv.lines[1].reactions).toEqual([
+    { emoji: '👍', count: 3, me: true },
+  ]);
+  socket.onReaction?.(
+    reactionEvent({
+      messageId: 'm2',
+      userId: ME,
+      action: 'removed',
+      reaction: { emoji: '👍', count: 2, me: true },
+    }),
+  );
+  expect(conv.lines[1].reactions).toEqual([
+    { emoji: '👍', count: 2, me: false },
+  ]);
+});
+
+test.each(['added', 'removed'] as const)(
+  'keeps the viewer’s %s state when a peer updates the count before history',
+  async action => {
+    const { api, conv, socket } = setup();
+    const selected = action === 'added';
+    api.dmHistory.mockImplementationOnce(async () => {
+      socket.onReaction?.(reactionEvent({ userId: ME, action }));
+      socket.onReaction?.(
+        reactionEvent({ reaction: { emoji: '👍', count: 5, me: !selected } }),
+      );
+      return [
+        {
+          ...row('m1', '1:hi'),
+          reactions: [{ emoji: '👍', count: 2, me: !selected }],
+        },
+      ];
+    });
+    await conv.start();
+    expect(conv.lines[0].reactions).toEqual([
+      { emoji: '👍', count: 5, me: selected },
+    ]);
+  },
+);
+
+test('a cleared aggregate cannot restore a pending selection when a peer adds it again', async () => {
+  const { api, conv, socket } = setup();
+  api.dmHistory.mockImplementationOnce(async () => {
+    socket.onReaction?.(reactionEvent({ userId: ME }));
+    socket.onReaction?.(reactionEvent({ action: 'removed', reaction: null }));
+    socket.onReaction?.(reactionEvent());
+    return [row('m1', '1:hi')];
+  });
+  await conv.start();
+  expect(conv.lines[0].reactions).toEqual([
+    { emoji: '👍', count: 3, me: false },
+  ]);
+});
+
+test('deduplicates echoes and collapses only the matching symbol on zero or explicit null', async () => {
+  const { socket, conv, changes } = setup();
+  await conv.start();
+  socket.onReaction?.(reactionEvent());
+  socket.onReaction?.(reactionEvent());
+  expect(conv.lines[0].reactions).toEqual([
+    { emoji: '👍', count: 3, me: false },
+  ]);
+  socket.onReaction?.(
+    reactionEvent({
+      emoji: '🐶',
+      reaction: { emoji: '🐶', count: 1, me: false },
+    }),
+  );
+  socket.onReaction?.(reactionEvent({ action: 'removed', reaction: null }));
+  expect(conv.lines[0].reactions).toEqual([
+    { emoji: '🐶', count: 1, me: false },
+  ]);
+  changes.mockClear();
+  socket.onReaction?.(reactionEvent({ action: 'removed', reaction: null }));
+  expect(changes).not.toHaveBeenCalled();
+  socket.onReaction?.(
+    reactionEvent({
+      emoji: '🐶',
+      action: 'removed',
+      reaction: { emoji: '🐶', count: 0, me: false },
+    }),
+  );
+  expect(conv.lines[0].reactions).toEqual([]);
+});
+
+test('a deletion removes pending updates before history and prevents late rows or reactions', async () => {
+  const { api, socket, conv, changes } = setup();
+  const deleted = { conversationId: 'c1', messageId: 'm1' };
+  api.dmHistory.mockImplementationOnce(async () => {
+    socket.onReaction?.(reactionEvent());
+    socket.onReaction?.(reactionEvent({ messageId: 'm2' }));
+    socket.onMessageDeleted?.({
+      ...deleted,
+      conversationId: 'other',
+      messageId: 'm2',
+    });
+    socket.onMessageDeleted?.(deleted);
+    return [row('m1', '1:hi'), row('m2', '1:ok')];
+  });
+  await conv.start();
+  expect(conv.lines.map(line => line.id)).toEqual(['m2']);
+  expect(conv.lines[0].reactions).toHaveLength(1);
+  changes.mockClear();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onMessage?.({
+    conversationId: 'c1',
+    id: 'm1',
+    userId: PEER,
+    content: '1:hi',
+    keyVersion: 1,
+  });
+  await flush();
+  expect(changes).not.toHaveBeenCalled();
+  expect(api.getMessageReactionPage).not.toHaveBeenCalled();
+  await expect(conv.toggleReaction('m1', '👍')).rejects.toThrow();
+  socket.onMessageDeleted?.({ ...deleted, messageId: 'm2' });
+  expect(conv.lines).toHaveLength(0);
+  expect(changes).toHaveBeenCalledTimes(1);
+});
+
+test('coalesces missing socket summaries and restores authoritative viewer state and cursor', async () => {
+  const { api, conv, socket } = setup();
+  api.getMessageReactionPage.mockResolvedValue(page);
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  await flush();
+  expect(conv.lines[0]).toMatchObject({
+    reactions: page.reactions,
+    reactionsNextCursor: page.nextCursor,
+  });
+  expect(conv.lines[1].reactions).toBeUndefined();
+});
+
+test('a newer absolute event preserves its own symbol while another missing summary reconciles', async () => {
+  const { api, conv, socket } = setup();
+  api.getMessageReactionPage.mockResolvedValue({
+    ...page,
+    reactions: [...page.reactions, { emoji: '🐶', count: 1, me: false }],
+  });
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(
+    reactionEvent({
+      emoji: '🐶',
+      userId: ME,
+      reaction: { emoji: '🐶', count: 5, me: false },
+    }),
+  );
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0]).toMatchObject({
+    reactions: [...page.reactions, { emoji: '🐶', count: 5, me: true }],
+    reactionsNextCursor: page.nextCursor,
+  });
+});
+
+test('a newer removal of an unseen symbol prevents the outstanding page from resurrecting it', async () => {
+  const { api, conv, socket } = setup();
+  api.getMessageReactionPage.mockResolvedValue({
+    ...page,
+    reactions: [...page.reactions, { emoji: '🐶', count: 1, me: false }],
+  });
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(
+    reactionEvent({ emoji: '🐶', action: 'removed', reaction: null }),
+  );
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0].reactions).toEqual(page.reactions);
+});
+
+test('coalesces a burst of misses during a read into one follow-up without publishing the stale page', async () => {
+  const { api, conv, socket, changes } = setup();
+  let finish!: (p: typeof page) => void;
+  api.getMessageReactionPage
+    .mockReturnValueOnce(
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce(page);
+  await conv.start();
+  changes.mockClear();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(reactionEvent({ reaction: undefined, emoji: '🐶' }));
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  finish({ reactions: [], nextCursor: 'stale' });
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(2);
+  expect(changes).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0]).toMatchObject({
+    reactions: page.reactions,
+    reactionsNextCursor: page.nextCursor,
+  });
+});
+
+test('a failed first read still permits a queued summary refresh', async () => {
+  const { api, conv, socket } = setup();
+  api.getMessageReactionPage
+    .mockRejectedValueOnce(new Error('read failed'))
+    .mockResolvedValueOnce(page);
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(2);
+  expect(conv.lines[0].reactions).toEqual(page.reactions);
+});
+
+test('defers early missing summaries until the corresponding history row appears', async () => {
+  const { api, conv, socket } = setup();
+  api.getMessageReactionPage.mockResolvedValue(page);
+  api.dmHistory.mockImplementationOnce(async () => {
+    socket.onReaction?.(reactionEvent({ reaction: undefined }));
+    socket.onReaction?.(reactionEvent({ reaction: undefined, emoji: '🐶' }));
+    socket.onReaction?.(
+      reactionEvent({ messageId: 'not-on-page', reaction: undefined }),
+    );
+    expect(api.getMessageReactionPage).not.toHaveBeenCalled();
+    return [row('m1', '1:hi')];
+  });
+  await conv.start();
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0].reactions).toEqual(page.reactions);
+});
+
+test.each([
+  ['new event', false],
+  ['close', false],
+  ['delete', false],
+  ['new event', true],
+  ['close', true],
+  ['delete', true],
+  ['session retirement', true],
+])(
+  'a pending reconciliation cannot outlive %s (queued follow-up %s)',
+  async (reason, queued) => {
+    const { api, conv, socket, gate } = setup();
+    await conv.start();
+    let finish!: (p: typeof page) => void;
+    api.getMessageReactionPage.mockReturnValue(
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+    );
+    socket.onReaction?.(reactionEvent({ reaction: undefined }));
+    if (queued) socket.onReaction?.(reactionEvent({ reaction: undefined }));
+    if (reason === 'session retirement') gate.retire();
+    if (reason === 'new event') socket.onReaction?.(reactionEvent());
+    if (reason === 'close') conv.close();
+    if (reason === 'delete')
+      socket.onMessageDeleted?.({ conversationId: 'c1', messageId: 'm1' });
+    const previous = conv.lines;
+    finish(page);
+    await flush();
+    expect(conv.lines).toBe(previous);
+    expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+    if (reason === 'new event')
+      expect(conv.lines[0].reactions?.[0].count).toBe(3);
+  },
+);
+
+test('an ambiguous write reconciles once, keeps the original error and permits a later intentional tap', async () => {
+  const { api, conv } = setup();
+  await conv.start();
+  const failure = new Error('connection interrupted');
+  api.toggleMessageReaction
+    .mockRejectedValueOnce(failure)
+    .mockResolvedValueOnce({ action: 'removed' });
+  api.getMessageReactionPage
+    .mockResolvedValueOnce(page)
+    .mockRejectedValueOnce(new Error('read failed'));
+  await expect(conv.toggleReaction('m1', '👍')).rejects.toBe(failure);
+  expect(api.toggleMessageReaction).toHaveBeenCalledTimes(1);
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0].reactions).toEqual(page.reactions);
+  await expect(conv.toggleReaction('m1', '👍')).rejects.toThrow('read failed');
+  expect(api.toggleMessageReaction).toHaveBeenCalledTimes(2);
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(2);
+});
+
+test('a refused write leaves existing reactions available without a retry or read', async () => {
+  const { api, conv } = setup();
+  await conv.start();
+  const refused = new ApiError(409, 'collection_limit');
+  api.toggleMessageReaction.mockRejectedValueOnce(refused);
+  await expect(conv.toggleReaction('m1', '👍')).rejects.toBe(refused);
+  expect(api.toggleMessageReaction).toHaveBeenCalledTimes(1);
+  expect(api.getMessageReactionPage).not.toHaveBeenCalled();
+});
+
+test('a newer event while toggling triggers a single viewer-specific read instead of stale counts', async () => {
+  const { api, conv, socket } = setup();
+  await conv.start();
+  api.toggleMessageReaction.mockResolvedValue({
+    action: 'added',
+    reaction: { emoji: '👍', count: 1, me: true },
+  });
+  api.getMessageReactionPage.mockResolvedValue(page);
+  const tap = conv.toggleReaction('m1', '👍');
+  socket.onReaction?.(reactionEvent());
+  await tap;
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0].reactions).toEqual(page.reactions);
+});
+
+test('deletion before a mutation reply keeps the row gone', async () => {
+  const { api, conv, socket } = setup();
+  await conv.start();
+  api.toggleMessageReaction.mockResolvedValue({
+    action: 'added',
+    reaction: { emoji: '👍', count: 1, me: true },
+  });
+  const tap = conv.toggleReaction('m1', '👍');
+  socket.onMessageDeleted?.({ conversationId: 'c1', messageId: 'm1' });
+  await tap;
+  expect(conv.lines.map(line => line.id)).toEqual(['m2']);
+  expect(api.getMessageReactionPage).not.toHaveBeenCalled();
+});
+
+test('closing during discovery does not install reactions or subscribe', async () => {
+  const { conv, api, socket } = setup();
+  api.getCollectionCapabilities.mockImplementationOnce(async () => {
+    conv.close();
+    return { collectionPagesV1: true };
+  });
+  await conv.start();
+  expect(socket.onReaction).toBeNull();
+  expect(socket.subscribe).not.toHaveBeenCalled();
+  expect(api.dmHistory).not.toHaveBeenCalled();
+});
+
+test('a live line arriving after an incomplete event triggers one scoped summary read', async () => {
+  const { conv, api, socket } = setup([]);
+  api.getMessageReactionPage.mockResolvedValue(page);
+  await conv.start();
+  socket.onReaction?.(reactionEvent({ reaction: undefined }));
+  socket.onReaction?.(reactionEvent({ messageId: 'm2', reaction: undefined }));
+  socket.onMessage?.({
+    conversationId: 'c1',
+    id: 'm1',
+    userId: PEER,
+    content: '1:hi',
+    keyVersion: 1,
+  });
+  await flush();
+  expect(api.getMessageReactionPage).toHaveBeenCalledTimes(1);
+  expect(conv.lines[0].reactions).toEqual(page.reactions);
 });
 
 test('marks what it cannot decrypt and unwraps GIF envelopes', async () => {
@@ -298,6 +882,52 @@ test('sends under the current epoch and shows the stored message once', async ()
   ]);
   // Our own echo is not a read receipt; start() sent the only one.
   expect(api.markDmRead).toHaveBeenCalledTimes(1);
+});
+
+test('shows the attachments the server acknowledged on our own message', async () => {
+  const { conv, openSocket } = setup([]);
+  // A real DmSocket over a fake wire: the server sends the sender only this ack, no echo.
+  const reply = (type: string, data: Record<string, unknown>) =>
+    setImmediate(() => wire.onmessage?.({ data: JSON.stringify({ type, data }) }));
+  const wire: SocketLike = {
+    send: raw => {
+      const { type, data } = JSON.parse(raw);
+      if (type === 'subscribe_dm')
+        reply('dm_subscribed', { conversation_id: data.conversation_id });
+      if (type === 'dm_message')
+        reply('dm_message_ack', {
+          id: 'sent-1',
+          nonce: data.nonce,
+          conversation_id: data.conversation_id,
+          attachments: [
+            { id: 'f1', file_type: 'photo', mime_type: 'image/png', file_size: 9 },
+            { id: 'malformed' },
+          ],
+        });
+    },
+    close: jest.fn(),
+    onopen: null,
+    onmessage: null,
+    onerror: null,
+    onclose: null,
+  };
+  openSocket.mockImplementationOnce(
+    async () => Reflect.construct(DmSocket, [wire, 5000, {}]) as DmSocket,
+  );
+  await conv.start();
+  await conv.send('', { attachmentIds: ['f1'] });
+  expect(conv.lines).toEqual([
+    {
+      id: 'sent-1',
+      userId: ME,
+      sender: 'You',
+      text: '',
+      attachments: [
+        { id: 'f1', fileType: 'photo', fileSize: 9, mimeType: 'image/png' },
+      ],
+    },
+  ]);
+  conv.close();
 });
 
 test('moves to a newer epoch a peer uses and retries the lookup after a failure', async () => {
@@ -779,8 +1409,7 @@ test('an actual native 1013 close in DmSocket blocks a different DM on the same 
     onmessage: null as ((event: { data: unknown }) => void) | null,
     onerror: null as (() => void) | null,
     onclose: null as
-      | ((event: { code?: unknown; reason?: unknown }) => void)
-      | null,
+      ((event: { code?: unknown; reason?: unknown }) => void) | null,
   };
   const openSocket = jest.fn(
     (url: string, options?: unknown) =>
@@ -871,6 +1500,13 @@ test('native 1013 uses the real API-owned gate across DMs until an exact manual 
   try {
     const fetchImpl = jest.fn(async (url: string, _init: RequestInit) => {
       let body: Record<string, unknown>;
+      if (url.endsWith('/server/capabilities')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ features: { collectionPagesV1: false } }),
+        } as Response;
+      }
       if (url.endsWith('/auth/ws-ticket')) body = { ticket: 'ticket' };
       else if (url.endsWith('/messages')) body = { messages: [] };
       else if (url.endsWith('/read')) body = {};

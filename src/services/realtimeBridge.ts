@@ -13,15 +13,18 @@ import type { WebSocketEvent } from '../protocol/wsEvents';
 import { useChatStore } from '../stores/chatStore';
 import { useDMStore } from '../stores/dmStore';
 import { type Friend, useFriendStore } from '../stores/friendStore';
+import { useMemberStore } from '../stores/memberStore';
 import { sanitizeProfileImageUrl } from '../stores/profileStore';
 import { type ShellConnectionState, useUIStore } from '../stores/uiStore';
 import type { PresenceStatus } from '../types/auth';
 import type { ServerTag } from '../types/server';
+import { unwrapGifEnvelope } from '../utils/gifEnvelope';
 import { dmPreviewCache } from './dmPreviewCache';
 import {
   handleKeyRevocationRotation,
   hydrateConversations,
   markConversationRemoved,
+  scheduleConversationHydration,
   refreshConversation,
 } from './dmService';
 import { hydrateFriends } from './friendService';
@@ -173,11 +176,13 @@ function handleFriendCodeClaimed(
 
 function handlePresenceSnapshot(event: EventOf<'presence_snapshot'>): void {
   const store = useFriendStore.getState();
+  const memberStore = useMemberStore.getState();
   const statuses = new Map<string, PresenceStatus>();
   if (event.data.users) {
     for (const user of event.data.users) {
       statuses.set(user.user_id, user.status);
     }
+    memberStore.applyPresenceSnapshot(statuses, true);
     store.applyPresenceSnapshot(statuses, true);
     return;
   }
@@ -185,8 +190,86 @@ function handlePresenceSnapshot(event: EventOf<'presence_snapshot'>): void {
     for (const id of event.data.online_user_ids) {
       statuses.set(id, 'online');
     }
+    memberStore.applyPresenceSnapshot(statuses, true);
     store.applyPresenceSnapshot(statuses, true);
   }
+}
+
+async function handleChannelMessage(
+  event: EventOf<'message'>,
+  isActive: () => boolean,
+): Promise<void> {
+  const d = event.data;
+  const version = d.key_version && d.key_version >= 1 ? d.key_version : 1;
+  let content = 'Unable to decrypt message';
+  let gifSlug = d.gif_slug;
+  let decryptFailed = true;
+  try {
+    const plaintext = await e2eeService.decryptForChannelWithVersion(
+      d.channel_id,
+      d.content,
+      version,
+    );
+    const unwrapped = unwrapGifEnvelope(plaintext);
+    // An attachment sent without text carries a blank body.
+    content = unwrapped.text.trim() ? unwrapped.text : '';
+    gifSlug = unwrapped.gifSlug ?? gifSlug;
+    decryptFailed = false;
+  } catch {
+    // Keep safe decryptFailed placeholder.
+  }
+  if (!isActive()) return;
+  useChatStore.getState().addMessage(d.channel_id, {
+    id: d.id,
+    channel_id: d.channel_id,
+    user_id: d.user_id,
+    username: d.display_name ?? d.username,
+    content,
+    key_version: version,
+    created_at: d.created_at,
+    updated_at: d.updated_at,
+    ...(d.reply_to_id ? { reply_to_id: d.reply_to_id } : {}),
+    ...(gifSlug ? { gif_slug: gifSlug } : {}),
+    ...(d.attachments?.length ? { attachments: d.attachments } : {}),
+    ...(d.embeds_suppressed ? { embeds_suppressed: true } : {}),
+    ...(decryptFailed ? { decryptFailed: true } : {}),
+  });
+}
+
+async function handleChannelMessageUpdate(
+  event: EventOf<'message_update'>,
+  isActive: () => boolean,
+): Promise<void> {
+  const d = event.data;
+  const updates: Parameters<
+    ReturnType<typeof useChatStore.getState>['updateMessage']
+  >[2] = {
+    ...(d.edited_at ? { edited_at: d.edited_at } : {}),
+    ...(d.updated_at ? { updated_at: d.updated_at } : {}),
+    ...(d.embeds_suppressed ? { embeds_suppressed: true } : {}),
+  };
+  if (d.content !== undefined) {
+    const version = d.key_version && d.key_version >= 1 ? d.key_version : 1;
+    try {
+      const plaintext = await e2eeService.decryptForChannelWithVersion(
+        d.channel_id,
+        d.content,
+        version,
+      );
+      const unwrapped = unwrapGifEnvelope(plaintext);
+      updates.content = unwrapped.text;
+      updates.key_version = version;
+      updates.decryptFailed = false;
+      if (unwrapped.gifSlug) {
+        updates.gif_slug = unwrapped.gifSlug;
+      }
+    } catch {
+      updates.content = 'Unable to decrypt message';
+      updates.decryptFailed = true;
+    }
+  }
+  if (!isActive()) return;
+  useChatStore.getState().updateMessage(d.channel_id, d.id, updates);
 }
 
 function handleProfileUpdated(
@@ -268,10 +351,15 @@ function handleParticipantRemoved(
   });
 }
 
-function handleDmMessage(
-  event: EventOf<'dm_message'>,
-  api: ConcordApi,
-): void {
+function clearConversationHistory(conversationId: string): void {
+  useChatStore.getState().clearMessages(conversationId);
+  useDMStore.getState().updateConversation(conversationId, {
+    lastMessage: null,
+    lastMessageDeferred: false,
+  });
+}
+
+function handleDmMessage(event: EventOf<'dm_message'>, api: ConcordApi): void {
   const d = event.data;
   const store = useDMStore.getState();
   if (d.content !== undefined && d.created_at) {
@@ -290,12 +378,21 @@ function handleDmMessage(
     });
   }
   const selfId = safeSelfUserId(api);
-  if (d.user_id !== selfId && store.activeConversationId !== d.conversation_id) {
+  if (
+    d.user_id !== selfId &&
+    store.activeConversationId !== d.conversation_id
+  ) {
     store.incrementUnread(d.conversation_id);
+  }
+  if (store.preserveServerOrder) {
+    scheduleConversationHydration(api).catch(() => {});
   }
 }
 
-function handleDmUnreadNotify(event: EventOf<'dm_unread_notify'>): void {
+function handleDmUnreadNotify(
+  event: EventOf<'dm_unread_notify'>,
+  api: ConcordApi,
+): void {
   const d = event.data;
   const store = useDMStore.getState();
   const lm = d.last_message;
@@ -312,6 +409,9 @@ function handleDmUnreadNotify(event: EventOf<'dm_unread_notify'>): void {
   }
   if (store.activeConversationId !== d.conversation_id) {
     store.incrementUnread(d.conversation_id);
+  }
+  if (store.preserveServerOrder) {
+    scheduleConversationHydration(api).catch(() => {});
   }
 }
 
@@ -365,6 +465,9 @@ export function attachRealtimeBridge(
         return;
       }
       sawDisconnect = false;
+      if (typeof api.invalidateCollectionCapabilities === 'function') {
+        api.invalidateCollectionCapabilities();
+      }
       if (!isActive()) {
         return;
       }
@@ -408,11 +511,27 @@ export function attachRealtimeBridge(
       useFriendStore
         .getState()
         .setFriendPresence(event.data.user_id, event.data.status);
+      useMemberStore
+        .getState()
+        .setMemberPresence(event.data.user_id, event.data.status);
+    }),
+    ws.on('message', event => {
+      handleChannelMessage(event, isActive).catch(() => {});
+    }),
+    ws.on('message_update', event => {
+      handleChannelMessageUpdate(event, isActive).catch(() => {});
+    }),
+    ws.on('message_delete', event => {
+      useChatStore.getState().deleteMessage(event.data.channel_id, event.data.id);
     }),
     ws.on('profile_updated', event => handleProfileUpdated(event, origin)),
     ws.on('dm_conversation_created', event => {
+      const store = useDMStore.getState();
       const parsed = parseDmConversation(event.data.conversation, origin);
-      useDMStore.getState().upsertConversation(parsed);
+      store.upsertConversation(parsed);
+      if (store.preserveServerOrder) {
+        scheduleConversationHydration(api).catch(() => {});
+      }
     }),
     ws.on('dm_participant_added', event =>
       handleParticipantAdded(event, api, isActive),
@@ -456,16 +575,14 @@ export function attachRealtimeBridge(
     ws.on('dm_conversation_cleared', event => {
       const convId = event.data.conversation_id;
       dmPreviewCache.forget(convId);
-      useChatStore.getState().clearMessages(convId);
-      useDMStore.getState().updateConversation(convId, { lastMessage: null });
+      clearConversationHistory(convId);
     }),
     ws.on('dm_purged', event => {
       const d = event.data;
       const convId = d.conversation_id;
       dmPreviewCache.forget(convId);
       if ('range' in d && d.range === 'all') {
-        useChatStore.getState().clearMessages(convId);
-        useDMStore.getState().updateConversation(convId, { lastMessage: null });
+        clearConversationHistory(convId);
         return;
       }
       if ('reason' in d && d.reason === 'expiry') {
@@ -473,12 +590,10 @@ export function attachRealtimeBridge(
         if (Number.isFinite(cutoff)) {
           const existing = useChatStore.getState().messagesByScope.get(convId);
           if (existing) {
-            useChatStore
-              .getState()
-              .setMessages(
-                convId,
-                existing.filter(m => Date.parse(m.created_at) >= cutoff),
-              );
+            useChatStore.getState().setMessages(
+              convId,
+              existing.filter(m => Date.parse(m.created_at) >= cutoff),
+            );
           }
         }
       } else {
@@ -504,7 +619,7 @@ export function attachRealtimeBridge(
         refreshConversation(api, convId).catch(() => {});
       }
     }),
-    ws.on('dm_unread_notify', handleDmUnreadNotify),
+    ws.on('dm_unread_notify', event => handleDmUnreadNotify(event, api)),
     ws.on('key_needed', () => {
       // Fail closed until a RecipientKeyGate authenticates pending recipients.
       if (!e2eeService.hasRecipientKeyGate()) {

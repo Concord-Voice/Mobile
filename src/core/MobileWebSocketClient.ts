@@ -145,8 +145,10 @@ export class MobileWebSocketClient {
   private renewal: RenewalState | null = null;
 
   private explicitDisconnect = false;
+  private wantedConnection = false;
   private terminalHalted = false;
   private ready = false;
+  private sentInitialSubs = false;
   private attemptId = 0;
 
   private readonly channels = new Set<string>();
@@ -220,6 +222,8 @@ export class MobileWebSocketClient {
   }
 
   connect(accessToken?: string): void {
+    this.wantedConnection = true;
+    this.explicitDisconnect = false;
     if (this.terminalHalted) {
       return;
     }
@@ -227,7 +231,6 @@ export class MobileWebSocketClient {
     if (!nextToken) {
       return;
     }
-    this.explicitDisconnect = false;
     this.token = nextToken;
 
     if (this.overloadTimer) {
@@ -281,6 +284,15 @@ export class MobileWebSocketClient {
     }
 
     this.token = accessToken;
+    if (
+      this.wantedConnection &&
+      this.state === 'disconnected' &&
+      !this.overloadTimer &&
+      this.api.wsReconnect.active
+    ) {
+      this.connect(accessToken);
+      return;
+    }
     if (this.overloadTimer || this.state !== 'connected' || !this.ws) {
       return;
     }
@@ -307,6 +319,7 @@ export class MobileWebSocketClient {
 
   disconnect(): void {
     this.explicitDisconnect = true;
+    this.wantedConnection = false;
     this.attemptId += 1;
     this.clearReconnectTimer();
     this.clearOverloadTimer();
@@ -317,6 +330,7 @@ export class MobileWebSocketClient {
     this.failAllWaiters(new Error('Socket disconnected'));
     this.connectionInfo = null;
     this.ready = false;
+    this.sentInitialSubs = false;
     this.ticketCache = null;
     this.socketToken = null;
     this.socketGeneration = null;
@@ -327,7 +341,11 @@ export class MobileWebSocketClient {
 
   subscribeChannel(channelId: string): void {
     this.channels.add(channelId);
-    if (this.ready) {
+    if (
+      this.ws &&
+      this.state === 'connected' &&
+      (this.ready || this.sentInitialSubs)
+    ) {
       this.sendRaw('subscribe', { channel_id: channelId });
     }
   }
@@ -341,7 +359,11 @@ export class MobileWebSocketClient {
 
   subscribeServer(serverId: string): void {
     this.servers.add(serverId);
-    if (this.ready) {
+    if (
+      this.ws &&
+      this.state === 'connected' &&
+      (this.ready || this.sentInitialSubs)
+    ) {
       this.sendRaw('subscribe_server', { server_id: serverId });
     }
   }
@@ -355,7 +377,11 @@ export class MobileWebSocketClient {
 
   subscribeDM(conversationId: string): void {
     this.dms.add(conversationId);
-    if (this.ready) {
+    if (
+      this.ws &&
+      this.state === 'connected' &&
+      (this.ready || this.sentInitialSubs)
+    ) {
       this.sendRaw('subscribe_dm', { conversation_id: conversationId });
     }
   }
@@ -367,6 +393,16 @@ export class MobileWebSocketClient {
     }
   }
 
+  sendChannelTyping(channelId: string, isTyping: boolean): void {
+    if (this.ws && this.state === 'connected') {
+      try {
+        this.sendRaw('typing', { channel_id: channelId, is_typing: isTyping });
+      } catch {
+        // Typing indicators are best-effort.
+      }
+    }
+  }
+
   sendMessage(
     channelId: string,
     ciphertext: string,
@@ -374,6 +410,13 @@ export class MobileWebSocketClient {
     nonce: string,
     extras?: Record<string, unknown>,
   ): Promise<string> {
+    if (
+      this.ws &&
+      this.state === 'connected' &&
+      !this.channels.has(channelId)
+    ) {
+      this.subscribeChannel(channelId);
+    }
     return this.sendWithAck(
       'channel_send',
       'message',
@@ -565,6 +608,7 @@ export class MobileWebSocketClient {
     this.socketToken = accessToken;
     this.socketGeneration = generation;
     this.ready = false;
+    this.sentInitialSubs = false;
 
     socket.onopen = () => {
       if (this.ws !== socket || myAttempt !== this.attemptId) {
@@ -658,11 +702,23 @@ export class MobileWebSocketClient {
           clientId: event.data.client_id,
           userId: event.data.user_id,
         };
+        if (!this.sentInitialSubs) {
+          this.sentInitialSubs = true;
+          this.resubscribeAll();
+          try {
+            this.sendRaw('connection_ready_probe', {});
+          } catch {
+            // Ready timer fallback will mark ready if the probe cannot be sent.
+          }
+        }
         break;
       case 'connection_ready':
         this.clearReadyTimer();
         this.ready = true;
-        this.resubscribeAll();
+        if (!this.sentInitialSubs) {
+          this.sentInitialSubs = true;
+          this.resubscribeAll();
+        }
         break;
       case 'heartbeat_ack':
         break;
@@ -708,6 +764,14 @@ export class MobileWebSocketClient {
   private handleErrorFrame(data: Record<string, unknown>): void {
     const budget = parseBudgetError(data);
     if (!budget) {
+      const msg = typeof data.message === 'string' ? data.message : undefined;
+      if (msg === 'Not subscribed to this channel' && typeof data.nonce !== 'string') {
+        const idx = this.waiters.findIndex(w => w.kind === 'channel_send');
+        if (idx !== -1) {
+          const [waiter] = this.waiters.splice(idx, 1);
+          waiter.reject(new Error(msg));
+        }
+      }
       return;
     }
     if (budget.code === 'message_storage_capacity') {
@@ -957,7 +1021,11 @@ export class MobileWebSocketClient {
     this.readyTimer = setTimeout(() => {
       this.readyTimer = null;
       if (!this.ready && this.ws && this.state === 'connected') {
-        this.resubscribeAll();
+        this.ready = true;
+        if (!this.sentInitialSubs) {
+          this.sentInitialSubs = true;
+          this.resubscribeAll();
+        }
       }
     }, this.readyTimeoutMs);
   }

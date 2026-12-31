@@ -4,11 +4,14 @@
 import { dmPreviewCache } from '../services/dmPreviewCache';
 import { resetDmServiceState } from '../services/dmService';
 import { resetFriendServiceState } from '../services/friendService';
+import { clearIdentityImageSourceCache } from '../ui/components/useIdentityImageSource';
+import { clearImageBackdropCache } from '../ui/components/useImageBackdrop';
 import { useChannelStore } from './channelStore';
 import { useChatStore } from './chatStore';
 import { useDMStore } from './dmStore';
 import { useDraftMessageStore } from './draftMessageStore';
 import { useFriendStore } from './friendStore';
+import { useLinkPreviewStore } from './linkPreviewStore';
 import { useMemberStore } from './memberStore';
 import { usePermissionStore } from './permissionStore';
 import { useProfileStore } from './profileStore';
@@ -22,6 +25,8 @@ export function resetAllStores(): void {
   resetDmServiceState();
   resetFriendServiceState();
   dmPreviewCache.clear();
+  clearIdentityImageSourceCache();
+  clearImageBackdropCache();
   useChatStore.getState().reset();
   useDMStore.getState().reset();
   useFriendStore.getState().reset();
@@ -33,6 +38,7 @@ export function resetAllStores(): void {
   useDraftMessageStore.getState().reset();
   useDraftMessageStore.persist.clearStorage();
   useSavedGifsStore.getState().reset();
+  useLinkPreviewStore.getState().reset();
   useProfileStore.getState().reset();
   useSecurityStore.getState().resetLockState();
   useUIStore.getState().resetSessionState();

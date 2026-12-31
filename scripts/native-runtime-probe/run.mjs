@@ -21,6 +21,8 @@ export const cases = {
     'wrongPasswordRefusal',
     'wrongKindRefusal',
     'releasedHandleRefusal',
+    'splitCredential',
+    'accountMemory',
     'cleanup',
   ],
   android: [
@@ -34,6 +36,8 @@ export const cases = {
     'wrongPasswordRefusal',
     'wrongKindRefusal',
     'releasedHandleRefusal',
+    'splitCredential',
+    'accountMemory',
     'cleanup',
   ],
 };

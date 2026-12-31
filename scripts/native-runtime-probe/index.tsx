@@ -9,14 +9,24 @@ import {
 } from 'react-native';
 import {
   createIdentity,
+  createIdentityKey,
+  decryptBlob,
   decryptMessage,
+  deriveSplitCredential,
+  encryptBlob,
   encryptMessage,
   generateChannelKey,
+  loadAccountMemory,
   nativeErrorCode,
+  randomBase64,
+  reencryptBlob,
   releaseAll,
   releaseKey,
+  rewrapIdentityWithSplitWrapKey,
+  saveAccountMemory,
   unlockIdentity,
   unwrapChannelKey,
+  unwrapIdentityWithSplitWrapKey,
   wrapChannelKey,
 } from '../../src/ConcordCrypto';
 import manifest from './manifest.generated';
@@ -33,6 +43,8 @@ const cases = [
   'wrongPasswordRefusal',
   'wrongKindRefusal',
   'releasedHandleRefusal',
+  'splitCredential',
+  'accountMemory',
   'cleanup',
 ];
 type RuntimeGlobals = {
@@ -158,6 +170,54 @@ async function exercise() {
       () => decryptMessage(encrypted, channel),
       'E_CONCORD_CRYPTO_UNKNOWNHANDLE',
     );
+    mark(current);
+    current = 'splitCredential';
+    const realm = '11111111-1111-4111-8111-111111111111';
+    const describe = async (generation: number) =>
+      JSON.stringify([
+        'split-auth-wrap-v1',
+        realm,
+        await randomBase64(32),
+        generation,
+        await randomBase64(16),
+        65536,
+        3,
+        4,
+      ]);
+    const descriptor = await describe(1);
+    const first = await deriveSplitCredential(password, descriptor, realm);
+    const again = await deriveSplitCredential(password, descriptor, realm);
+    requireTrue(first.authProofBase64Url === again.authProofBase64Url);
+    const account = await createIdentityKey();
+    const opened = await unwrapIdentityWithSplitWrapKey(
+      await rewrapIdentityWithSplitWrapKey(
+        account.privateKeyHandle,
+        first.wrapKeyHandle,
+      ),
+      again.wrapKeyHandle,
+    );
+    requireTrue(opened.publicKeySpkiBase64 === account.publicKeySpkiBase64);
+    const next = await deriveSplitCredential(
+      password,
+      await describe(2),
+      realm,
+    );
+    const moved = await reencryptBlob(
+      await encryptBlob('{"probe":true}', first.preferencesKeyHandle),
+      first.preferencesKeyHandle,
+      next.preferencesKeyHandle,
+    );
+    requireTrue(
+      (await decryptBlob(moved, next.preferencesKeyHandle)) ===
+        '{"probe":true}',
+    );
+    mark(current);
+    current = 'accountMemory';
+    // A disposable simulator or emulator: nothing else has stored a record.
+    requireTrue((await loadAccountMemory()) === null);
+    await saveAccountMemory('{"probe":1}');
+    await saveAccountMemory('{"probe":2}');
+    requireTrue((await loadAccountMemory()) === '{"probe":2}');
     mark(current);
   } catch {
     failureCase = current;
