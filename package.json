@@ -45,7 +45,7 @@
     "picomatch": "file:vendor/picomatch-2",
     "prettier": "3.10.3",
     "react-test-renderer": "19.3.1",
-    "typescript": "^6.0.3"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
