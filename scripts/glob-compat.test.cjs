@@ -52,11 +52,11 @@ test('legacy consumers resolve the root compatibility implementation', () => {
   }
 });
 
-// The adapter targets stable glob 14. Review its explicit API contract
+// The adapter targets stable glob 15. Review its explicit API contract
 // before admitting a new major. Reject prereleases and missing versions.
 function isPatchedGlob(version) {
-  const match = /^14\.(\d+)\.(\d+)$/.exec(version);
-  return Boolean(match && (Number(match[1]) > 0 || Number(match[2]) >= 6));
+  const match = /^15\.(\d+)\.(\d+)$/.exec(version);
+  return Boolean(match && (Number(match[1]) > 0 || Number(match[2]) >= 14));
 }
 
 test('all three lockfiles resolve only patched glob releases', () => {
@@ -182,14 +182,15 @@ test('readme discovery options preserve nocase, mark and invalid-cwd errors', as
 test('the supported version floor excludes vulnerable, prerelease and unreviewed versions', () => {
   for (const version of [
     '7.2.3',
-    '14.0.5',
-    '14.0.6-rc.1',
-    '15.0.0',
+    '14.0.7',
+    '15.0.13',
+    '15.0.14-rc.1',
+    '16.0.0',
     undefined,
   ]) {
     assert.equal(isPatchedGlob(version), false);
   }
-  for (const version of ['14.0.6', '14.0.10', '14.1.0']) {
+  for (const version of ['15.0.14', '15.0.21', '15.1.0']) {
     assert.equal(isPatchedGlob(version), true);
   }
 });
@@ -226,11 +227,32 @@ test('the callback receives filesystem errors exactly once', async t => {
   });
 });
 
-test('nosort preserves the order returned by the glob walker', async t => {
-  const modern = require('glob-modern');
-  t.mock.method(modern, 'globSync', () => ['b', 'a']);
-  assert.deepEqual(glob.sync('*', { nosort: true }), ['b', 'a']);
-  assert.deepEqual(glob.sync('*'), ['a', 'b']);
+test('nosort preserves the order returned by the glob walker', () => {
+  const modernPath = require.resolve('glob-modern');
+  const compatPath = require.resolve('../vendor/glob-compat/index.cjs');
+  const originalModern = require.cache[modernPath];
+  const originalCompat = require.cache[compatPath];
+  try {
+    require.cache[modernPath] = {
+      id: modernPath,
+      filename: modernPath,
+      loaded: true,
+      exports: {
+        glob: async () => ['b', 'a'],
+        globSync: () => ['b', 'a'],
+        hasMagic: () => false,
+      },
+    };
+    delete require.cache[compatPath];
+    const stubbedGlob = require(compatPath);
+    assert.deepEqual(stubbedGlob.sync('*', { nosort: true }), ['b', 'a']);
+    assert.deepEqual(stubbedGlob.sync('*'), ['a', 'b']);
+  } finally {
+    if (originalModern) require.cache[modernPath] = originalModern;
+    else delete require.cache[modernPath];
+    if (originalCompat) require.cache[compatPath] = originalCompat;
+    else delete require.cache[compatPath];
+  }
 });
 
 test('Windows drive and UNC roots retain spelling and directory marks', () => {
@@ -246,4 +268,71 @@ test('Windows drive and UNC roots retain spelling and directory marks', () => {
     ),
     ['//Server/Share/Mixed.js'],
   );
+});
+
+test('subdirectory readdir errors fail instead of returning a partial tree', async t => {
+  await withFixture(async cwd => {
+    fs.writeFileSync(path.join(cwd, 'visible.js'), 'fixture');
+    const restricted = path.join(cwd, 'restricted');
+    fs.mkdirSync(restricted);
+
+    const error = Object.assign(new Error('fixture permission denied'), {
+      code: 'EACCES',
+    });
+    const readdir = fs.readdir;
+    const readdirSync = fs.readdirSync;
+    const mockReaddir = t.mock.method(fs, 'readdir', (target, opts, cb) => {
+      if (typeof opts === 'function') {
+        cb = opts;
+        opts = undefined;
+      }
+      if (typeof target === 'string' && path.resolve(target) === restricted) {
+        queueMicrotask(() => cb(error));
+        return;
+      }
+      if (opts === undefined) {
+        readdir(target, cb);
+        return;
+      }
+      readdir(target, opts, cb);
+    });
+    const mockReaddirSync = t.mock.method(fs, 'readdirSync', (target, opts) => {
+      if (typeof target === 'string' && path.resolve(target) === restricted) {
+        throw error;
+      }
+      return opts === undefined
+        ? readdirSync(target)
+        : readdirSync(target, opts);
+    });
+
+    try {
+      assert.throws(() => glob.sync('**', { cwd }), err => err === error);
+      await assert.rejects(
+        promisify(glob)('**', { cwd }),
+        err => err === error,
+      );
+    } finally {
+      mockReaddir.mock.restore();
+      mockReaddirSync.mock.restore();
+    }
+  });
+});
+
+test('file/** on a plain file returns no matches', async () => {
+  await withFixture(async cwd => {
+    fs.writeFileSync(path.join(cwd, 'plain.txt'), 'fixture');
+    assert.deepEqual(glob.sync('plain.txt/**', { cwd }), []);
+    assert.deepEqual(await promisify(glob)('plain.txt/**', { cwd }), []);
+  });
+});
+
+test('ignore accepts dot and dot-slash patterns without throwing', async () => {
+  await withFixture(async cwd => {
+    fs.writeFileSync(path.join(cwd, 'index.js'), 'fixture');
+    const callbackGlob = promisify(glob);
+    for (const ignore of [['.'], ['./']]) {
+      assert.deepEqual(glob.sync('**', { cwd, ignore }), ['index.js']);
+      assert.deepEqual(await callbackGlob('**', { cwd, ignore }), ['index.js']);
+    }
+  });
 });

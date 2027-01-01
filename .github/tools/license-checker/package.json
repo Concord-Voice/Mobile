@@ -10,7 +10,7 @@
     "read-installed@4.0.3": {
       "read-package-json": {
         ".": "^7.0.1",
-        "glob": "^14.0.7"
+        "glob": "^15.0.14"
       }
     }
   }

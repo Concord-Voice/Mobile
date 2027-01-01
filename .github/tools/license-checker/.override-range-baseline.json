@@ -11,7 +11,7 @@
       "consumer": "node_modules/read-package-json",
       "dep": "glob",
       "range": "^10.2.2",
-      "resolved": "14.0.7"
+      "resolved": "15.0.21"
     }
   ]
 }

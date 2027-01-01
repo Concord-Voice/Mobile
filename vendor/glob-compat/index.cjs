@@ -19,7 +19,7 @@ function optionsFor(options = {}) {
     throw new TypeError('glob-compat options must be an object');
   }
   const result = {
-    // glob 7 used false on every platform; glob 14 defaults true on macOS.
+    // glob 7 used false on every platform; glob 15 defaults true on macOS.
     nocase: false,
     // Preserve glob 7's treatment of path.join() patterns on Windows.
     windowsPathsNoEscape: process.platform === 'win32',
@@ -68,7 +68,7 @@ function checkedTraversal(options) {
     if (path.resolve(directory) !== cwd) return;
     if (error) record(error, directory);
     else if (!stat.isDirectory() && !stat.isSymbolicLink()) {
-      // glob 14 stats cwd before reading it and skips non-directories. glob 7
+      // glob 15 stats cwd before reading it and skips non-directories. glob 7
       // reaches readdir instead, where its invalid-cwd error is observable.
       record(
         Object.assign(new Error('cwd is not a directory'), { code: 'ENOTDIR' }),
@@ -88,10 +88,16 @@ function checkedTraversal(options) {
       }
     },
     readdir(directory, opts, callback) {
-      nodeFs.readdir(directory, opts, (error, entries) => {
+      if (typeof opts === 'function') {
+        callback = opts;
+        opts = undefined;
+      }
+      const wrapped = (error, entries) => {
         record(error, directory);
         callback(error, entries);
-      });
+      };
+      if (opts === undefined) nodeFs.readdir(directory, wrapped);
+      else nodeFs.readdir(directory, opts, wrapped);
     },
     readdirSync(directory, opts) {
       try {
