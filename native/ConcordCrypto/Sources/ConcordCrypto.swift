@@ -1463,6 +1463,23 @@ public enum ConcordAuthorityCrypto {
     return publicKey.isValidSignature(sig, for: message)
   }
 
+  /// Legacy RSA-PSS (SHA-256, MGF1-SHA-256, saltLen=32) signing with a 4096-bit EK private key.
+  public static func signRsaPssSha256(privateKey: SecKey, message: Data) throws -> Data {
+    var error: Unmanaged<CFError>?
+    guard
+      let signature = SecKeyCreateSignature(
+        privateKey,
+        .rsaSignatureMessagePSSSHA256,
+        message as CFData,
+        &error
+      ) as Data?,
+      signature.count == rsaPssSigLength
+    else {
+      throw ConcordCryptoError.invalidInput
+    }
+    return signature
+  }
+
   /// Legacy RSA-PSS (SHA-256, MGF1-SHA-256, saltLen=32) against a canonical 550B EK SPKI.
   public static func verifyRsaPssSha256(spki: Data, message: Data, signature: Data) -> Bool {
     guard validateRsa4096EkSpki(spki), signature.count == rsaPssSigLength else {

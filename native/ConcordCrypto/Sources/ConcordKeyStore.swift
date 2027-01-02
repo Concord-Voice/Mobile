@@ -624,6 +624,14 @@ public struct ConcordCryptoService {
     return ConcordAuthorityCrypto.verifyP384Signature(point: point, message: message, signature: sig)
   }
 
+  public func signRsaPssSha256(privateKeyHandle: String, messageBase64: String) throws -> String {
+    let privateKey = try store.rsaPrivate(privateKeyHandle)
+    let message = try ConcordAuthorityCrypto.decodeCanonicalBase64(messageBase64, allowEmpty: true)
+    let signature = try ConcordAuthorityCrypto.signRsaPssSha256(
+      privateKey: privateKey, message: message)
+    return signature.base64EncodedString()
+  }
+
   public func verifyRsaPssSha256(
     spkiBase64: String, messageBase64: String, signatureBase64: String
   ) throws -> Bool {

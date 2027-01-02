@@ -956,6 +956,10 @@ export class ConcordApi {
     requestGeneration: number;
     value: CollectionCapabilities;
   } | null = null;
+  private contentReportingCapability: {
+    authGeneration: number;
+    supported: boolean;
+  } | null = null;
   private collectionCapabilitiesRequest: {
     authGeneration: number;
     requestGeneration: number;
@@ -1235,12 +1239,25 @@ export class ConcordApi {
         },
       );
       // Old servers can return an empty or HTML 404.
-      if (response.status === 404) return { collectionPagesV1: false };
+      if (response.status === 404) {
+        this.contentReportingCapability = {
+          authGeneration: this._authGeneration,
+          supported: false,
+        };
+        return { collectionPagesV1: false };
+      }
       const parsed = await parseJson(
         response,
         'Invalid collection capabilities response',
       );
-      return capabilityResponse(response, parsed);
+      const capabilities = capabilityResponse(response, parsed);
+      const rawFeatures = (parsed as { features?: Record<string, unknown> })
+        ?.features;
+      this.contentReportingCapability = {
+        authGeneration: this._authGeneration,
+        supported: rawFeatures?.contentReportingSupported === true,
+      };
+      return capabilities;
     } catch (error) {
       if (signal?.aborted) throw error;
       if (abort.signal.aborted) {
@@ -1374,6 +1391,106 @@ export class ConcordApi {
         new ApiError(response.status, code),
         path,
         refreshOn401,
+        retry,
+      );
+    }
+  }
+
+  /**
+   * Returns true only when `/server/capabilities` explicitly advertised
+   * `features.contentReportingSupported === true` for the current auth generation.
+   */
+  isContentReportingSupported(): boolean {
+    return (
+      this.contentReportingCapability?.authGeneration === this._authGeneration &&
+      this.contentReportingCapability.supported === true
+    );
+  }
+
+  /**
+   * Fetches `/server/capabilities` (coalesced with collection discovery) and
+   * returns whether `features.contentReportingSupported === true`. Fails closed
+   * to `false` on HTTP error, malformed response, or network failure.
+   */
+  async refreshReportingCapability(signal?: AbortSignal): Promise<boolean> {
+    try {
+      await this.getCollectionCapabilities(signal);
+      return this.isContentReportingSupported();
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Authenticated multipart/form-data request helper (e.g. screenshot uploads)
+   * with single 401 refresh and attestation retry. Leaves `Content-Type` unset
+   * so fetch/React Native emits the multipart boundary.
+   */
+  async e2eeRawMultipartRequest(
+    path: string,
+    formData: FormData,
+    options?: { signal?: AbortSignal },
+  ): Promise<RawApiResponse> {
+    const retry: RequestRetryState = { refreshed: false, attested: false };
+    for (;;) {
+      const headers = await this.headers({ Accept: 'application/json' });
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), this.requestTimeoutMs);
+      const detachAbort = attachAbortSignal(options?.signal, abort);
+      let response: Response;
+      let parsed: unknown;
+      try {
+        response = await this.fetchImpl(`${this.base}${path}`, {
+          method: 'POST',
+          headers,
+          body: formData,
+          credentials: 'omit',
+          signal: abort.signal,
+        });
+        parsed = await response.json().catch((error: unknown) => {
+          if (error instanceof SyntaxError) return {};
+          throw error;
+        });
+      } catch (error) {
+        if (options?.signal?.aborted) throw error;
+        if (abort.signal.aborted) {
+          throw new Error('Concord API request timed out');
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        detachAbort();
+      }
+      if (response.ok) {
+        return {
+          status: response.status,
+          ok: true,
+          retryAfter: response.headers.get('Retry-After'),
+          data: parsed,
+        };
+      }
+      const errBody = parsed as { code?: unknown } | null;
+      const code = typeof errBody?.code === 'string' ? errBody.code : undefined;
+      const canRecover =
+        this.session !== null &&
+        !CREDENTIAL_ROUTE.test(path) &&
+        ((response.status === 401 && !retry.refreshed) ||
+          (response.status === 403 &&
+            !retry.attested &&
+            this.attester !== null &&
+            ATTEST_AND_RETRY.has(code ?? '')));
+      if (!canRecover) {
+        return {
+          status: response.status,
+          ok: false,
+          retryAfter: response.headers.get('Retry-After'),
+          data: parsed,
+        };
+      }
+      await this.recoverRequest(
+        new ApiError(response.status, code),
+        path,
+        true,
         retry,
       );
     }

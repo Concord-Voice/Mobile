@@ -837,6 +837,16 @@ final class ConcordCryptoModule: NSObject, RCTInvalidating {
     }
   }
 
+  @objc func signRsaPssSha256(
+    _ privateKeyHandle: String, messageBase64: String,
+    resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock
+  ) {
+    run(resolve, reject, on: authorityQueue) {
+      try self.service.signRsaPssSha256(
+        privateKeyHandle: privateKeyHandle, messageBase64: messageBase64)
+    }
+  }
+
   @objc func verifyRsaPssSha256(
     _ spkiBase64: String, messageBase64: String, signatureBase64: String,
     resolve: @escaping RCTPromiseResolveBlock, reject: @escaping RCTPromiseRejectBlock

@@ -12,6 +12,7 @@ import { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import { attachRealtimeBridge } from '../services/realtimeBridge';
 import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
+import { useContentReportStore } from '../stores/contentReportStore';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
 import { usePermissionStore } from '../stores/permissionStore';
 import { useProfileStore } from '../stores/profileStore';
@@ -30,6 +31,7 @@ import { ConnectionBanner } from './components/ConnectionBanner';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { Icon, type IconName } from './components/Icon';
 import { GroupInfoSheet } from './GroupInfoSheet';
+import { ContentReportModalHost } from './reporting/ContentReportModalHost';
 import { MessagesTab, resolveConversationTitle } from './MessagesTab';
 import {
   type ChannelSelectionResult,
@@ -163,6 +165,27 @@ export function Home() {
   const selfId = stage.kind === 'signed_in' ? stage.userId : null;
   // Android draws edge to edge, so pad for the status and navigation bars ourselves.
   const insets = useSafeAreaInsets();
+
+  useEffect(() => {
+    if (!api || typeof api.refreshReportingCapability !== 'function') {
+      useContentReportStore.getState().setReportingSupported(false);
+      return;
+    }
+    const controller = new AbortController();
+    api
+      .refreshReportingCapability(controller.signal)
+      .then(supported => {
+        if (!controller.signal.aborted) {
+          useContentReportStore.getState().setReportingSupported(supported);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          useContentReportStore.getState().setReportingSupported(false);
+        }
+      });
+    return () => controller.abort();
+  }, [api]);
 
   useEffect(() => {
     if (!api || typeof api.getMe !== 'function') {
@@ -509,6 +532,7 @@ export function Home() {
         onClose={() => setSearchOpen(false)}
         onSelectHit={handleSelectSearchHit}
       />
+      <ContentReportModalHost />
     </View>
   );
 }

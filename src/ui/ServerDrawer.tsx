@@ -17,6 +17,7 @@ import type { MobileWebSocketClient } from '../core/MobileWebSocketClient';
 import { hydrateServerDrawerData } from '../services/channelService';
 import { useSession } from '../state/session';
 import { useChannelStore } from '../stores/channelStore';
+import { useContentReportStore } from '../stores/contentReportStore';
 import { type ServerMember, useMemberStore } from '../stores/memberStore';
 import { usePermissionStore } from '../stores/permissionStore';
 import { useUIStore } from '../stores/uiStore';
@@ -260,6 +261,9 @@ export function ServerDrawer({
   const theme = useTheme();
   const api = useSession(s => s.api);
   const stage = useSession(s => s.stage);
+  const contentReportingSupported = useContentReportStore(
+    s => s.contentReportingSupported,
+  );
   const selfStatus = useUIStore(s => s.presenceStatus);
   const selfId = stage.kind === 'signed_in' ? stage.userId : null;
   const [tab, setTab] = useState<'channels' | 'members'>('channels');
@@ -460,6 +464,28 @@ export function ServerDrawer({
             <Icon name="x" size={18} color={theme.textMuted} />
           </Pressable>
         </View>
+        {contentReportingSupported ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Report server"
+            style={[
+              styles.reportRow,
+              { borderBottomColor: theme.border },
+            ]}
+            onPress={() => {
+              onClose();
+              useContentReportStore.getState().openReport(api, {
+                contextType: 'server',
+                contextId: server.id,
+                label: server.name,
+              });
+            }}
+          >
+            <Text style={[bodyFontStyle(13.5, true), { color: theme.danger }]}>
+              Report server
+            </Text>
+          </Pressable>
+        ) : null}
 
         <View style={[styles.tabBar, { borderBottomColor: theme.border }]}>
           {(['channels', 'members'] as const).map(t => {
@@ -553,6 +579,12 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 14,
     paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  reportRow: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   tabBar: {

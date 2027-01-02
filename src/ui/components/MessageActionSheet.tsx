@@ -20,6 +20,7 @@ export interface MessageActionSheetProps {
   onEdit: (message: ChatLine) => void;
   onDelete: (message: ChatLine) => void;
   onBlockUser: (message: ChatLine) => void;
+  onReport?: (message: ChatLine) => void;
   onCopy?: (message: ChatLine) => void;
 }
 
@@ -35,6 +36,7 @@ export function MessageActionSheet({
   onEdit,
   onDelete,
   onBlockUser,
+  onReport,
   onCopy,
 }: Readonly<MessageActionSheetProps>) {
   const theme = useTheme();
@@ -138,14 +140,26 @@ export function MessageActionSheet({
               }}
             />
           ) : (
-            <ActionRow
-              label="Block user"
-              color={theme.danger}
-              onPress={() => {
-                onClose();
-                onBlockUser(message);
-              }}
-            />
+            <>
+              {onReport ? (
+                <ActionRow
+                  label="Report message"
+                  color={theme.danger}
+                  onPress={() => {
+                    onClose();
+                    onReport(message);
+                  }}
+                />
+              ) : null}
+              <ActionRow
+                label="Block user"
+                color={theme.danger}
+                onPress={() => {
+                  onClose();
+                  onBlockUser(message);
+                }}
+              />
+            </>
           )}
           <Pressable
             accessibilityRole="button"

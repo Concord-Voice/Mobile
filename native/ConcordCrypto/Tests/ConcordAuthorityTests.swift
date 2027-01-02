@@ -362,4 +362,20 @@ final class ConcordAuthorityTests: XCTestCase {
       XCTAssertEqual(err as? ConcordCryptoError, .headTampered)
     }
   }
+
+  func testRsaPssSha256SignAndVerifyRoundTrip() throws {
+    let created = try ConcordCrypto.generateIdentity()
+    let message = Data("report/v1\ncanonical_version=1".utf8)
+    let signature = try ConcordAuthorityCrypto.signRsaPssSha256(
+      privateKey: created.privateKey, message: message)
+    XCTAssertEqual(signature.count, ConcordAuthorityCrypto.rsaPssSigLength)
+    XCTAssertTrue(
+      ConcordAuthorityCrypto.verifyRsaPssSha256(
+        spki: created.spki, message: message, signature: signature))
+    var tampered = message
+    tampered[0] ^= 0x01
+    XCTAssertFalse(
+      ConcordAuthorityCrypto.verifyRsaPssSha256(
+        spki: created.spki, message: tampered, signature: signature))
+  }
 }
