@@ -637,55 +637,81 @@ describe('realtimeBridge', () => {
     expect(api.listFriends).toHaveBeenCalledTimes(1);
   });
 
-  it('invalidates cached permissions on RBAC, SBAC, and ownership events', () => {
-    const fake = createFakeWs();
-    attachRealtimeBridge(fake.ws, mockApi());
+  it('fails closed and refreshes permissions on RBAC, SBAC, and ownership events', async () => {
+    const api = mockApi();
+    const getServerPermissions = jest.fn().mockResolvedValue(8n);
+    const getChannelPermissions = jest.fn().mockResolvedValue(1n);
+    api.getServerPermissions = getServerPermissions;
+    api.getChannelPermissions = getChannelPermissions;
 
+    const fake = createFakeWs();
+    const detach = attachRealtimeBridge(fake.ws, api);
+
+    const flush = () => new Promise<void>(resolve => setImmediate(resolve));
     const seed = () => {
+      getServerPermissions.mockClear();
+      getChannelPermissions.mockClear();
       const store = usePermissionStore.getState();
-      store.setServerPermissions('s-1', '8');
+      store.setServerPermissions('s-1', '1');
       store.setChannelPermissions('ch-1', '1', 's-1');
       store.setChannelPermissions('ch-2', '1', 's-1');
       store.setServerPermissions('s-2', '8');
       store.setChannelPermissions('ch-other', '1', 's-2');
     };
 
-    // role_updated clears only target server + its mapped channels.
+    // role_updated fails closed immediately and refreshes server + mapped channels.
     seed();
     fake.emit('role_updated', { server_id: 's-1', role_id: 'r-1' });
     expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
-    expect(usePermissionStore.getState().channelPermissions.has('ch-1')).toBe(false);
+    expect(usePermissionStore.getState().channelPermissions.get('ch-1')).toBe(0n);
     expect(usePermissionStore.getState().serverPermissions.has('s-2')).toBe(true);
-    expect(usePermissionStore.getState().channelPermissions.has('ch-other')).toBe(true);
+    expect(usePermissionStore.getState().channelPermissions.get('ch-other')).toBe(1n);
+    expect(getServerPermissions).toHaveBeenCalledWith('s-1');
+    expect(getChannelPermissions).toHaveBeenCalledWith('ch-1');
+    expect(getChannelPermissions).toHaveBeenCalledWith('ch-2');
+    await flush();
+    expect(usePermissionStore.getState().serverPermissions.get('s-1')).toBe(8n);
+    expect(usePermissionStore.getState().channelPermissions.get('ch-1')).toBe(1n);
 
-    // role_deleted clears target server.
+    // role_deleted refreshes target server.
     seed();
     fake.emit('role_deleted', { server_id: 's-1', role_id: 'r-1' });
     expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
-    expect(usePermissionStore.getState().serverPermissions.has('s-2')).toBe(true);
+    expect(getServerPermissions).toHaveBeenCalledWith('s-1');
+    await flush();
 
-    // role_assigned ignores other users and clears for self.
+    // role_assigned ignores other users and refreshes for self.
     seed();
     fake.emit('role_assigned', { server_id: 's-1', user_id: 'u-other', role_id: 'r-1' });
     expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(true);
+    expect(getServerPermissions).not.toHaveBeenCalled();
     fake.emit('role_assigned', { server_id: 's-1', user_id: 'self', role_id: 'r-1' });
     expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
+    expect(getServerPermissions).toHaveBeenCalledWith('s-1');
+    await flush();
 
-    // role_unassigned ignores other users and clears for self.
+    // role_unassigned ignores other users and refreshes for self.
     seed();
     fake.emit('role_unassigned', { server_id: 's-1', user_id: 'u-other', role_id: 'r-1' });
     expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(true);
+    expect(getServerPermissions).not.toHaveBeenCalled();
     fake.emit('role_unassigned', { server_id: 's-1', user_id: 'self', role_id: 'r-1' });
     expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
+    expect(getServerPermissions).toHaveBeenCalledWith('s-1');
+    await flush();
 
-    // channel_permissions_updated clears only listed channels.
+    // channel_permissions_updated fails closed (0n) instead of falling back to server bits, then refreshes.
     seed();
     fake.emit('channel_permissions_updated', { server_id: 's-1', channel_ids: ['ch-1'] });
-    expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(true);
-    expect(usePermissionStore.getState().channelPermissions.has('ch-1')).toBe(false);
-    expect(usePermissionStore.getState().channelPermissions.has('ch-2')).toBe(true);
+    expect(usePermissionStore.getState().serverPermissions.get('s-1')).toBe(1n);
+    expect(usePermissionStore.getState().channelPermissions.get('ch-1')).toBe(0n);
+    expect(usePermissionStore.getState().hasChannelPermission('s-1', 'ch-1', 1n)).toBe(false);
+    expect(usePermissionStore.getState().channelPermissions.get('ch-2')).toBe(1n);
+    expect(getChannelPermissions).toHaveBeenCalledWith('ch-1');
+    await flush();
+    expect(usePermissionStore.getState().channelPermissions.get('ch-1')).toBe(1n);
 
-    // ownership_transferred clears target server.
+    // ownership_transferred refreshes target server.
     seed();
     fake.emit('ownership_transferred', {
       server_id: 's-1',
@@ -693,12 +719,39 @@ describe('realtimeBridge', () => {
       new_owner_id: 'self',
     });
     expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
-    expect(usePermissionStore.getState().serverPermissions.has('s-2')).toBe(true);
+    expect(getServerPermissions).toHaveBeenCalledWith('s-1');
+    await flush();
 
-    // ownership_transfer_reversed clears target server.
+    // ownership_transfer_reversed refreshes target server.
     seed();
     fake.emit('ownership_transfer_reversed', { server_id: 's-1', owner_id: 'u-1' });
     expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
-    expect(usePermissionStore.getState().serverPermissions.has('s-2')).toBe(true);
+    expect(getServerPermissions).toHaveBeenCalledWith('s-1');
+    await flush();
+
+    // Sequence guard drops superseded responses.
+    let resolveOld!: (v: bigint) => void;
+    let resolveNew!: (v: bigint) => void;
+    getChannelPermissions
+      .mockReturnValueOnce(new Promise<bigint>(r => { resolveOld = r; }))
+      .mockReturnValueOnce(new Promise<bigint>(r => { resolveNew = r; }));
+    fake.emit('channel_permissions_updated', { server_id: 's-1', channel_ids: ['ch-1'] });
+    fake.emit('channel_permissions_updated', { server_id: 's-1', channel_ids: ['ch-1'] });
+    resolveNew(4n);
+    await flush();
+    resolveOld(2n);
+    await flush();
+    expect(usePermissionStore.getState().channelPermissions.get('ch-1')).toBe(4n);
+
+    // Lifecycle guard drops responses after detach.
+    let resolveAfterDetach!: (v: bigint) => void;
+    getChannelPermissions.mockReturnValueOnce(
+      new Promise<bigint>(r => { resolveAfterDetach = r; }),
+    );
+    fake.emit('channel_permissions_updated', { server_id: 's-1', channel_ids: ['ch-1'] });
+    detach();
+    resolveAfterDetach(8n);
+    await flush();
+    expect(usePermissionStore.getState().channelPermissions.get('ch-1')).toBe(0n);
   });
 });
