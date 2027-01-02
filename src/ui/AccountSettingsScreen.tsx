@@ -23,11 +23,13 @@ import {
   fetchCredentialSettings,
   releaseBestEffort,
 } from '../e2ee/splitCredential';
+import { useAccountSettingsScope } from '../hooks/useAccountSettingsScope';
 import { useActivePostRecoveryCooldown } from '../hooks/useActivePostRecoveryCooldown';
 import { describeError, useSession } from '../state/session';
 import { useAccountRecoveryStore } from '../stores/accountRecoveryStore';
 import { useProfileStore } from '../stores/profileStore';
 import { useSecurityStore } from '../stores/securityStore';
+import { AccountFormInput } from './components/AccountFormInput';
 import {
   extractSecondaryChallenge,
   getSsoReauthGuidance,
@@ -93,41 +95,13 @@ async function derivePasswordProof(
 export function AccountSettingsScreen({
   onBack,
 }: Readonly<AccountSettingsScreenProps>) {
-  const api = useSession(s => s.api);
-  const identity = useSession(s => s.identity);
-  const preferencesKeyHandle = useSession(s => s.preferencesKeyHandle);
-  const accountId = useSession(s =>
-    s.stage.kind === 'signed_in' ? s.stage.userId : null,
-  );
-  const [scope, setScope] = useState({
-    api,
-    identity,
-    preferencesKeyHandle,
-    accountId,
-    generation: 0,
-  });
-
-  if (
-    scope.api !== api ||
-    scope.identity !== identity ||
-    scope.preferencesKeyHandle !== preferencesKeyHandle ||
-    scope.accountId !== accountId
-  ) {
-    setScope({
-      api,
-      identity,
-      preferencesKeyHandle,
-      accountId,
-      generation: scope.generation + 1,
-    });
-    return null;
-  }
-
+  const scope = useAccountSettingsScope();
+  if (!scope) return null;
   return (
     <AccountSettingsForm
       key={scope.generation}
-      api={api}
-      identity={accountId ? identity : null}
+      api={scope.api}
+      identity={scope.accountId ? scope.identity : null}
       onBack={onBack}
     />
   );
@@ -481,63 +455,28 @@ function AccountSettingsForm({
           ) : null}
           {!secondaryChallenge && step === 'begin' ? (
             <View style={styles.form}>
-              <TextInput
-                accessibilityLabel="New email address"
-                placeholder="New email address"
-                placeholderTextColor={theme.textMuted}
+              <AccountFormInput
+                label="New email address"
                 value={newEmail}
                 onChangeText={setNewEmail}
                 keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
                 editable={!disabled}
-                style={[
-                  styles.input,
-                  {
-                    color: theme.text,
-                    backgroundColor: theme.bgTertiary,
-                    borderColor: theme.border,
-                  },
-                ]}
               />
-              <TextInput
-                accessibilityLabel="Current password"
-                placeholder="Current password"
-                placeholderTextColor={theme.textMuted}
+              <AccountFormInput
+                label="Current password"
                 value={currentPassword}
                 onChangeText={setCurrentPassword}
                 secureTextEntry
-                autoCapitalize="none"
-                autoCorrect={false}
                 editable={!disabled}
-                style={[
-                  styles.input,
-                  {
-                    color: theme.text,
-                    backgroundColor: theme.bgTertiary,
-                    borderColor: theme.border,
-                  },
-                ]}
               />
-              <TextInput
-                accessibilityLabel="Authenticator code (optional)"
+              <AccountFormInput
+                label="Authenticator code (optional)"
                 placeholder="MFA code (if enabled)"
-                placeholderTextColor={theme.textMuted}
                 value={mfaCode}
                 onChangeText={setMfaCode}
                 keyboardType="number-pad"
-                autoCapitalize="none"
-                autoCorrect={false}
                 maxLength={16}
                 editable={!disabled}
-                style={[
-                  styles.input,
-                  {
-                    color: theme.text,
-                    backgroundColor: theme.bgTertiary,
-                    borderColor: theme.border,
-                  },
-                ]}
               />
               <Pressable
                 accessibilityRole="button"

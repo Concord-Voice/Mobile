@@ -8,10 +8,15 @@ import type {
   SendSecondaryMFARequest,
 } from '../../core/accountAuthContracts';
 import { isSsoSupported } from '../../core/sso';
-import type { SecondaryMFARequiredInfo } from '../../e2ee/passwordChange';
+import type {
+  PasswordChangeFailure,
+  SecondaryMFARequiredInfo,
+} from '../../e2ee/passwordChange';
+import { useAccountRecoveryStore } from '../../stores/accountRecoveryStore';
 import type {
   SecondaryBackupEmail,
   SecondaryMfaMethod,
+  SecondaryMfaResult,
   SecondaryPhoneMfa,
   SendSecondaryCodeRequest,
 } from './SecondaryMfaStep';
@@ -112,4 +117,60 @@ export function buildOptionalMfaArgs<T>(
         }
       : {}),
   };
+}
+
+export async function handlePasswordFailureOutcome(
+  result: PasswordChangeFailure,
+  handlers: Readonly<{
+    cooldownMessage: string;
+    ssoGuidance: string;
+    missingChallengeMessage: string;
+    setSecondaryChallenge: (challenge: SecondaryChallengeState) => void;
+    clearSensitive: () => void;
+    setError: (message: string) => void;
+    failClosedToReauth: (message: string) => Promise<void>;
+  }>,
+): Promise<SecondaryMfaResult | null> {
+  if (result.kind === 'secondary_mfa_required') {
+    const challenge = extractSecondaryChallenge(result.details);
+    if (challenge) {
+      handlers.setSecondaryChallenge(challenge);
+      return {
+        ok: false,
+        code: 'secondary_mfa_required',
+        error: 'Complete secondary verification to finish.',
+      };
+    }
+    handlers.setError(handlers.missingChallengeMessage);
+    return { ok: false, error: 'Additional verification is required.' };
+  }
+  if (result.kind === 'cooldown') {
+    if (result.cooldownUntil) {
+      useAccountRecoveryStore
+        .getState()
+        .setCooldown(result.cooldownUntil, 'post_recovery_cooldown');
+    }
+    handlers.clearSensitive();
+    handlers.setError(handlers.cooldownMessage);
+    return { ok: false, code: 'post_recovery_cooldown' };
+  }
+  if (result.kind === 'in_recovery') {
+    handlers.clearSensitive();
+    return { ok: false, code: 'account_in_recovery' };
+  }
+  if (result.kind === 'sso_reauth_required') {
+    handlers.clearSensitive();
+    handlers.setError(handlers.ssoGuidance);
+    return {
+      ok: false,
+      code: 'sso_reauth_required',
+      error: handlers.ssoGuidance,
+    };
+  }
+  if (result.kind === 'ambiguous_failure') {
+    handlers.clearSensitive();
+    await handlers.failClosedToReauth(result.message);
+    return { ok: false, error: result.message };
+  }
+  return null;
 }

@@ -10,7 +10,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { publicKeySpki } from '../../ConcordCrypto';
@@ -22,14 +21,14 @@ import {
 } from '../../e2ee/passwordChange';
 import { useActivePostRecoveryCooldown } from '../../hooks/useActivePostRecoveryCooldown';
 import { describeError, useSession } from '../../state/session';
-import { useAccountRecoveryStore } from '../../stores/accountRecoveryStore';
 import { useProfileStore } from '../../stores/profileStore';
 import { useSecurityStore } from '../../stores/securityStore';
 import { bodyFontStyle, radii, useTheme } from '../theme';
+import { AccountFormInput } from './AccountFormInput';
 import {
   buildOptionalMfaArgs,
-  extractSecondaryChallenge,
   getSsoReauthGuidance,
+  handlePasswordFailureOutcome,
   isSsoOnlyAccount,
   type SecondaryChallengeState,
   toSendSecondaryMfaRequest,
@@ -240,42 +239,23 @@ function PasswordChangeForm({
       { kind: 'accepted' }
     >,
   ): Promise<SecondaryMfaResult> => {
-    if (result.kind === 'secondary_mfa_required') {
-      const challenge = extractSecondaryChallenge(result.details);
-      if (challenge) {
-        setSecondaryChallenge(challenge);
-        return {
-          ok: false,
-          code: 'secondary_mfa_required',
-          error: 'Complete secondary verification to finish.',
-        };
-      }
-      setError('Additional verification is required. Please try again on Desktop or web.');
-      return { ok: false, error: 'Additional verification is required.' };
-    }
-    if (result.kind === 'cooldown') {
-      if (result.cooldownUntil) {
-        useAccountRecoveryStore
-          .getState()
-          .setCooldown(result.cooldownUntil, 'post_recovery_cooldown');
-      }
-      clearSensitiveInputs();
-      setError('Password changes are temporarily paused after account recovery.');
-      return { ok: false, code: 'post_recovery_cooldown' };
-    }
-    if (result.kind === 'in_recovery') {
-      clearSensitiveInputs();
-      return { ok: false, code: 'account_in_recovery' };
-    }
-    if (result.kind === 'sso_reauth_required') {
-      clearSensitiveInputs();
-      setError(SSO_REAUTH_GUIDANCE);
-      return { ok: false, code: 'sso_reauth_required', error: SSO_REAUTH_GUIDANCE };
-    }
-    if (result.kind === 'ambiguous_failure') {
-      clearSensitiveInputs();
-      await useSession.getState().failClosedToReauth(result.message);
-      return { ok: false, error: result.message };
+    const handled = await handlePasswordFailureOutcome(result, {
+      cooldownMessage:
+        'Password changes are temporarily paused after account recovery.',
+      ssoGuidance: SSO_REAUTH_GUIDANCE,
+      missingChallengeMessage:
+        'Additional verification is required. Please try again on Desktop or web.',
+      setSecondaryChallenge,
+      clearSensitive: clearSensitiveInputs,
+      setError,
+      failClosedToReauth: message =>
+        useSession.getState().failClosedToReauth(message),
+    });
+    if (handled) return handled;
+    if (result.kind !== 'refused') {
+      const msg = 'Could not update your password. Please try again.';
+      setError(msg);
+      return { ok: false, error: msg };
     }
     if (result.status === 401) {
       setCurrentPassword('');
@@ -409,65 +389,29 @@ function PasswordChangeForm({
         />
       ) : (
         <View style={styles.form}>
-          <TextInput
-            accessibilityLabel="Current password"
-            placeholder="Current password"
-            placeholderTextColor={theme.textMuted}
+          <AccountFormInput
+            label="Current password"
             value={currentPassword}
             onChangeText={setCurrentPassword}
             secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
             editable={!disabled}
-            style={[
-              styles.input,
-              {
-                color: theme.text,
-                backgroundColor: theme.bgTertiary,
-                borderColor: theme.border,
-              },
-            ]}
           />
-          <TextInput
-            accessibilityLabel="New password"
-            placeholder="New password"
-            placeholderTextColor={theme.textMuted}
+          <AccountFormInput
+            label="New password"
             value={newPassword}
             onChangeText={setNewPassword}
             secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
             editable={!disabled}
-            style={[
-              styles.input,
-              {
-                color: theme.text,
-                backgroundColor: theme.bgTertiary,
-                borderColor: theme.border,
-              },
-            ]}
           />
-          <TextInput
-            accessibilityLabel="Confirm new password"
-            placeholder="Confirm new password"
-            placeholderTextColor={theme.textMuted}
+          <AccountFormInput
+            label="Confirm new password"
             value={confirmPassword}
             onChangeText={setConfirmPassword}
             secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
             editable={!disabled}
-            style={[
-              styles.input,
-              {
-                color: theme.text,
-                backgroundColor: theme.bgTertiary,
-                borderColor: theme.border,
-              },
-            ]}
           />
-          <TextInput
-            accessibilityLabel="Authenticator code (optional)"
+          <AccountFormInput
+            label="Authenticator code (optional)"
             placeholder="MFA code (if enabled)"
             placeholderTextColor={theme.textMuted}
             value={mfaCode}

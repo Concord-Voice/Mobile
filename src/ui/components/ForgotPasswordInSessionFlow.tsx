@@ -10,7 +10,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { isRegistrationPasswordValid } from '../../core/registration';
@@ -19,16 +18,17 @@ import {
   type SecondaryMFACredential,
 } from '../../e2ee/passwordChange';
 import { fetchCredentialSettings } from '../../e2ee/splitCredential';
+import { useAccountSettingsScope } from '../../hooks/useAccountSettingsScope';
 import { useActivePostRecoveryCooldown } from '../../hooks/useActivePostRecoveryCooldown';
 import { describeError, useSession } from '../../state/session';
-import { useAccountRecoveryStore } from '../../stores/accountRecoveryStore';
 import { useProfileStore } from '../../stores/profileStore';
 import { useSecurityStore } from '../../stores/securityStore';
 import { bodyFontStyle, radii, useTheme } from '../theme';
+import { AccountFormInput } from './AccountFormInput';
 import {
   buildOptionalMfaArgs,
-  extractSecondaryChallenge,
   getSsoReauthGuidance,
+  handlePasswordFailureOutcome,
   type SecondaryChallengeState,
   toSendSecondaryMfaRequest,
 } from './accountSettingsShared';
@@ -72,40 +72,12 @@ export function ForgotPasswordInSessionFlow({
   onCancel,
   onComplete,
 }: Readonly<ForgotPasswordInSessionFlowProps>) {
-  const api = useSession(s => s.api);
-  const identity = useSession(s => s.identity);
-  const preferencesKeyHandle = useSession(s => s.preferencesKeyHandle);
-  const accountId = useSession(s =>
-    s.stage.kind === 'signed_in' ? s.stage.userId : null,
-  );
-  const [scope, setScope] = useState({
-    api,
-    identity,
-    preferencesKeyHandle,
-    accountId,
-    generation: 0,
-  });
-
-  if (
-    scope.api !== api ||
-    scope.identity !== identity ||
-    scope.preferencesKeyHandle !== preferencesKeyHandle ||
-    scope.accountId !== accountId
-  ) {
-    setScope({
-      api,
-      identity,
-      preferencesKeyHandle,
-      accountId,
-      generation: scope.generation + 1,
-    });
-    return null;
-  }
-
+  const scope = useAccountSettingsScope();
+  if (!scope) return null;
   return (
     <ForgotPasswordInSessionForm
       key={scope.generation}
-      api={api}
+      api={scope.api}
       onCancel={onCancel}
       onComplete={onComplete}
     />
@@ -212,45 +184,26 @@ function ForgotPasswordInSessionForm({
       { kind: 'accepted' }
     >,
   ): Promise<SecondaryMfaResult> => {
-    if (result.kind === 'secondary_mfa_required') {
-      const challenge = extractSecondaryChallenge(result.details);
-      if (challenge) {
-        setSecondaryChallenge(challenge);
-        return {
-          ok: false,
-          code: 'secondary_mfa_required',
-          error: 'Complete secondary verification to finish.',
-        };
-      }
-      setError('Additional verification is required. Use Desktop or web.');
-      return { ok: false, error: 'Additional verification is required.' };
-    }
-    if (result.kind === 'cooldown') {
-      if (result.cooldownUntil) {
-        useAccountRecoveryStore
-          .getState()
-          .setCooldown(result.cooldownUntil, 'post_recovery_cooldown');
-      }
-      clearSensitiveState();
-      setError('Password resets are temporarily paused after account recovery.');
-      return { ok: false, code: 'post_recovery_cooldown' };
-    }
-    if (result.kind === 'in_recovery') {
-      clearSensitiveState();
-      return { ok: false, code: 'account_in_recovery' };
-    }
-    if (result.kind === 'sso_reauth_required') {
-      clearSensitiveState();
-      setError(SSO_REAUTH_GUIDANCE);
-      return { ok: false, code: 'sso_reauth_required', error: SSO_REAUTH_GUIDANCE };
-    }
-    if (result.kind === 'ambiguous_failure') {
-      clearSensitiveState();
-      await useSession.getState().failClosedToReauth(result.message);
-      return { ok: false, error: result.message };
-    }
-    setError(result.message || 'Could not reset your password.');
-    return { ok: false, code: result.code, error: result.message };
+    const handled = await handlePasswordFailureOutcome(result, {
+      cooldownMessage:
+        'Password resets are temporarily paused after account recovery.',
+      ssoGuidance: SSO_REAUTH_GUIDANCE,
+      missingChallengeMessage:
+        'Additional verification is required. Use Desktop or web.',
+      setSecondaryChallenge,
+      clearSensitive: clearSensitiveState,
+      setError,
+      failClosedToReauth: message =>
+        useSession.getState().failClosedToReauth(message),
+    });
+    if (handled) return handled;
+    const message =
+      result.kind === 'refused'
+        ? result.message || 'Could not reset your password.'
+        : 'Could not reset your password.';
+    const code = result.kind === 'refused' ? result.code : undefined;
+    setError(message);
+    return { ok: false, code, error: message };
   };
 
   const executeReset = async (
@@ -423,83 +376,36 @@ function ForgotPasswordInSessionForm({
           >
             Enter the code sent to {maskedEmail || 'your email address'}.
           </Text>
-          <TextInput
-            accessibilityLabel="Email verification code"
-            placeholder="Email verification code"
-            placeholderTextColor={theme.textMuted}
+          <AccountFormInput
+            label="Email verification code"
             value={emailCode}
             onChangeText={setEmailCode}
             keyboardType="number-pad"
-            autoCapitalize="none"
-            autoCorrect={false}
             maxLength={16}
             editable={!disabled}
-            style={[
-              styles.input,
-              {
-                color: theme.text,
-                backgroundColor: theme.bgTertiary,
-                borderColor: theme.border,
-              },
-            ]}
           />
-          <TextInput
-            accessibilityLabel="Authenticator code (optional)"
+          <AccountFormInput
+            label="Authenticator code (optional)"
             placeholder="MFA code (if enabled)"
-            placeholderTextColor={theme.textMuted}
             value={mfaCode}
             onChangeText={setMfaCode}
             keyboardType="number-pad"
-            autoCapitalize="none"
-            autoCorrect={false}
             maxLength={16}
             editable={!disabled}
-            style={[
-              styles.input,
-              {
-                color: theme.text,
-                backgroundColor: theme.bgTertiary,
-                borderColor: theme.border,
-              },
-            ]}
           />
-          <TextInput
-            accessibilityLabel="New password"
-            placeholder="New password"
-            placeholderTextColor={theme.textMuted}
+          <AccountFormInput
+            label="New password"
             value={newPassword}
             onChangeText={setNewPassword}
             secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
             editable={!disabled}
-            style={[
-              styles.input,
-              {
-                color: theme.text,
-                backgroundColor: theme.bgTertiary,
-                borderColor: theme.border,
-              },
-            ]}
           />
-          <TextInput
-            accessibilityLabel="Confirm new password"
-            placeholder="Confirm new password"
-            placeholderTextColor={theme.textMuted}
+          <AccountFormInput
+            label="Confirm new password"
             value={confirmPassword}
             onChangeText={setConfirmPassword}
             secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
             editable={!disabled}
-            style={[
-              styles.input,
-              {
-                color: theme.text,
-                backgroundColor: theme.bgTertiary,
-                borderColor: theme.border,
-              },
-            ]}
           />
           <Pressable
             accessibilityRole="checkbox"
