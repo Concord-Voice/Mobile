@@ -224,16 +224,6 @@ export class E2EEService {
     this.preferencesHandle = preferencesHandle;
   }
 
-  /** Updates handles after an in-session PBKDF2-to-Argon2id upgrade. */
-  updateHandles(
-    identityHandle: KeyHandle,
-    preferencesHandle: KeyHandle | null,
-  ): void {
-    if (!this.isInitialized) return;
-    this.identityHandle = identityHandle;
-    this.preferencesHandle = preferencesHandle;
-  }
-
   get isInitialized(): boolean {
     return this.api !== null && this.identityHandle !== null;
   }

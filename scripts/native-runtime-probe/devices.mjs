@@ -265,11 +265,24 @@ export function iosVectorSummary(log) {
   return { tests: 2, vectors: 307, rejecting: 158, passed: true };
 }
 
+// Named only in failure evidence; xcodebuild's exit code gates them.
+const webSocketNative = [
+  'testCloseDetailsRecoverCodesThatURLSessionReportsAs1005',
+  'testDeliversMessagesAndPreservesOverloadCloseCodeAndReason',
+  'testLocalCloseEmitsNothingFurther',
+  'testManagerEmitsErrorAndAbnormalCloseOnceForInvalidUrl',
+  'testSendAndCloseAreSafeBeforeOpenAndIdempotent',
+  'testValidatedRequestAcceptsPlainWsOnLoopbackOnly',
+  'testValidatedRequestAcceptsWssAndSetsOriginHeader',
+  'testValidatedRequestRejectsInvalidSchemesAndOriginInjection',
+  'testValidatedRequestRejectsLoopbackLookalikesAndUserInfo',
+];
+
 export function nativeTestFailure(log) {
-  const known = [...passedNative, ...skippedNative];
+  const known = [...passedNative, ...skippedNative, ...webSocketNative];
   const states = new Map();
   for (const [, name, state] of log.matchAll(
-    /Test Case '-\[(?:[A-Za-z_][A-Za-z0-9_]*\.)?ConcordCryptoTests (test\w+)\]' (passed|skipped|failed) /g,
+    /Test Case '-\[(?:[A-Za-z_][A-Za-z0-9_]*\.)?Concord(?:Crypto|WebSocket)Tests (test\w+)\]' (passed|skipped|failed) /g,
   )) {
     if (known.includes(name)) states.set(name, state);
   }
@@ -321,6 +334,9 @@ export function nativeTestFailure(log) {
       ['Sources', 'ConcordKeyStore.swift'],
       ['Sources', 'ConcordKeychain.swift'],
       ['Sources', 'ConcordCryptoModule.swift'],
+      ['Tests', 'ConcordWebSocketTests.swift'],
+      ['Sources', 'ConcordWebSocket.swift'],
+      ['Sources', 'ConcordWebSocketModule.swift'],
     ];
     const reasons = [
       [/cannot find .* in scope/i, 'unknown-symbol'],
@@ -566,8 +582,10 @@ async function ios(output) {
     const project = 'ios/Pods/Pods.xcodeproj';
     const scheme = 'ConcordCrypto-Unit-Tests';
     const list = JSON.parse(
+      // On a slow runner this outlasted 120 s in Dec 2026.
       await runCommand('xcodebuild', ['-list', '-json', '-project', project], {
-        timeout: 120000,
+        timeout: 300000,
+        onFailure: report('xcode-list', 1),
       }),
     );
     if (!list.project?.schemes?.includes(scheme))

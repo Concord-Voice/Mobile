@@ -115,7 +115,7 @@ describe('ConcordCrypto native clipboard and picker bridge', () => {
 
 describe('attachmentUploadService', () => {
   it('classifies MIME types accurately', () => {
-    expect(classifyAttachmentFileType('image/png')).toBe('image');
+    expect(classifyAttachmentFileType('image/png')).toBe('photo');
     expect(classifyAttachmentFileType('video/webm; codecs=vp9')).toBe('video');
     expect(classifyAttachmentFileType('AUDIO/MPEG')).toBe('audio');
     expect(classifyAttachmentFileType('application/pdf')).toBe('file');
@@ -152,7 +152,7 @@ describe('attachmentUploadService', () => {
       api,
       'file:///tmp/a.png',
       KEY,
-      expect.objectContaining({ conversationId: CID, keyVersion: 3, fileType: 'image', envelopeVersion: 3 }),
+      expect.objectContaining({ conversationId: CID, keyVersion: 3, fileType: 'photo', envelopeVersion: 3 }),
       ac.signal,
       expect.objectContaining({ onChunkCommitted: onProgress, assertKeyCurrent: assertCurrent }),
     );
@@ -198,11 +198,11 @@ describe('attachment_ids wire support', () => {
       onclose: null,
     };
     const dmSocket = Reflect.construct(DmSocket, [fakeRaw, 5000, {}]) as DmSocket;
-    const ackId = await dmSocket.send(CID, 'enc: ', 1, 'nonce-1', {
+    const ack = await dmSocket.send(CID, 'enc: ', 1, 'nonce-1', {
       attachmentIds: [FID],
       replyToId: MID,
     });
-    expect(ackId).toBe(MID);
+    expect(ack).toEqual({ id: MID, attachments: [] });
     expect(sentFrames[0].data.attachment_ids).toEqual([FID]);
     expect(sentFrames[0].data.reply_to_id).toBe(MID);
 
@@ -332,7 +332,12 @@ describe('MessageActionSheet Copy text & UploadProgressBar', () => {
     });
     await flushAsync();
     expect(alertSpy).toHaveBeenCalled();
-    expect(onUploaded).toHaveBeenCalledWith(FID);
+    expect(onUploaded).toHaveBeenCalledWith({
+      id: FID,
+      fileType: 'file',
+      fileSize: 100,
+      mimeType: 'application/pdf',
+    });
     expect(onError).not.toHaveBeenCalled();
 
     // Error path surfaces safe error via onError

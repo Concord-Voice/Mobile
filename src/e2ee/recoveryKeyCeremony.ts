@@ -5,12 +5,16 @@
 import {
   generateRecoveryKey,
   type KeyHandle,
-  releaseKey,
-  rewrapIdentityWithPassword,
   unwrapKeysWithRecoveryKey,
   wrapKeysWithRecoveryKey,
 } from '../ConcordCrypto';
 import type { ConcordApi } from '../core/ConcordApi';
+import {
+  type RecoveredAccount,
+  recoveredAccountFields,
+  releaseBestEffort,
+  type SignInContext,
+} from './splitCredential';
 
 export interface RecoveryKeyUploadBody {
   recovery_wrapped_private_key: string;
@@ -31,10 +35,6 @@ export interface RecoveryWrappedData {
   keySalt: string;
   wrappedPrefsKey?: string;
   prefsKeySalt?: string;
-}
-
-function releaseBestEffort(handle: KeyHandle | null | undefined): void {
-  if (handle) releaseKey(handle).catch(() => {});
 }
 
 export async function prepareRecoveryKeyCeremony(
@@ -67,37 +67,34 @@ export async function commitRecoveryKey(
 ): Promise<CommitRecoveryOutcome> {
   const res = await api.putRecoveryKey(prepared.body);
   if (res.ok) return 'created';
-  if (res.status === 403) return 'kept';
+  // Only a first-store request for additional proof confirms an existing key.
+  if (res.stepUpRequired) return 'kept';
   return 'failed';
 }
 
+/** The account keeps its key, which `privateKeyHandle` holds. The caller releases it. */
 export async function completeAccountRecoveryWithHandle(
-  api: ConcordApi,
+  context: SignInContext,
   recoveryToken: string,
+  account: RecoveredAccount,
   privateKeyHandle: KeyHandle,
   newPassword: string,
 ): Promise<void> {
-  let newPrefsHandle: KeyHandle | null = null;
-  try {
-    const rewrapped = await rewrapIdentityWithPassword(
+  await context.api.recoveryResetPassword(
+    recoveryToken,
+    await recoveredAccountFields(
+      account,
+      newPassword,
       privateKeyHandle,
-      newPassword,
-    );
-    newPrefsHandle = rewrapped.preferencesKeyHandle;
-    await api.recoveryResetPassword({
-      recoveryToken,
-      newPassword,
-      wrappedPrivateKey: rewrapped.wrappedPrivateKeyBase64,
-      keyDerivationSalt: rewrapped.keyDerivationSalt,
-    });
-  } finally {
-    releaseBestEffort(newPrefsHandle);
-  }
+      context,
+    ),
+  );
 }
 
 export async function recoverAccountWithRecoveryKey(
-  api: ConcordApi,
+  context: SignInContext,
   recoveryToken: string,
+  account: RecoveredAccount,
   data: RecoveryWrappedData,
   recoveryKeyBase58: string,
   newPassword: string,
@@ -111,13 +108,16 @@ export async function recoverAccountWithRecoveryKey(
   );
   try {
     await completeAccountRecoveryWithHandle(
-      api,
+      context,
       recoveryToken,
+      account,
       recovered.privateKeyHandle,
       newPassword,
     );
   } finally {
-    releaseBestEffort(recovered.privateKeyHandle);
-    releaseBestEffort(recovered.preferencesKeyHandle);
+    releaseBestEffort(
+      recovered.privateKeyHandle,
+      recovered.preferencesKeyHandle,
+    );
   }
 }

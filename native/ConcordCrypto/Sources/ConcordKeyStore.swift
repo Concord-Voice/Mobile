@@ -229,42 +229,6 @@ public struct ConcordCryptoService {
     ]
   }
 
-  /// Registration with preferences key handle derived alongside wrapping key.
-  public func createIdentityWithPreferences(password: String) throws -> [String: String] {
-    let salt = try ConcordCrypto.randomBytes(16)
-    let wrappingKey = try ConcordCrypto.deriveArgon2id(password: password, salt: salt)
-    let prefsKey = try ConcordCrypto.derivePreferencesKeyArgon2id(password: password, salt: salt)
-    let pair = try ConcordCrypto.generateRSAKeyPair()
-    let spki = try ConcordCrypto.spki(publicKey: pair.publicKey)
-    let wrapped = try ConcordCrypto.wrapPrivateKey(pair.privateKey, wrappingKey: wrappingKey)
-    return [
-      "privateKeyHandle": store.add(.rsaPrivate(pair.privateKey)),
-      "preferencesKeyHandle": store.add(.preferencesKey(prefsKey)),
-      "publicKeySpkiBase64": spki.base64EncodedString(),
-      "wrappedPrivateKeyBase64": wrapped.base64EncodedString(),
-      "keyDerivationSalt": salt.base64EncodedString(),
-      "keyDerivationAlg": "argon2id",
-    ]
-  }
-
-  public func rewrapIdentityWithPassword(privateKeyHandle: String, newPassword: String) throws
-    -> [String: String]
-  {
-    let privateKey = try store.rsaPrivate(privateKeyHandle)
-    let salt = try ConcordCrypto.randomBytes(16)
-    let wrappingKey = try ConcordCrypto.deriveArgon2id(password: newPassword, salt: salt)
-    let prefsKey = try ConcordCrypto.derivePreferencesKeyArgon2id(password: newPassword, salt: salt)
-    let spki = try ConcordCrypto.spki(privateKey: privateKey)
-    let wrapped = try ConcordCrypto.wrapPrivateKey(privateKey, wrappingKey: wrappingKey)
-    return [
-      "publicKeySpkiBase64": spki.base64EncodedString(),
-      "wrappedPrivateKeyBase64": wrapped.base64EncodedString(),
-      "keyDerivationSalt": salt.base64EncodedString(),
-      "keyDerivationAlg": "argon2id",
-      "preferencesKeyHandle": store.add(.preferencesKey(prefsKey)),
-    ]
-  }
-
   public func publicKeySpki(privateKeyHandle: String) throws -> String {
     try ConcordCrypto.spki(privateKey: try store.rsaPrivate(privateKeyHandle)).base64EncodedString()
   }
@@ -416,6 +380,44 @@ public struct ConcordCryptoService {
     try ConcordCrypto.wrapPrivateKey(
       try store.rsaPrivate(privateKeyHandle), wrappingKey: try store.splitWrapKey(wrapKeyHandle)
     ).base64EncodedString()
+  }
+
+  /// A new account key without a wrap: the caller wraps it under a split credential.
+  public func createIdentityKey() throws -> [String: String] {
+    try identity(try ConcordCrypto.generateRSAKeyPair().privateKey)
+  }
+
+  /// Opens an account key that `rewrapIdentityWithSplitWrapKey` wrapped.
+  public func unwrapIdentityWithSplitWrapKey(
+    wrappedPrivateKeyBase64: String, wrapKeyHandle: String
+  ) throws -> [String: String] {
+    try identity(
+      try ConcordCrypto.unwrapPrivateKey(
+        try decode(wrappedPrivateKeyBase64), wrappingKey: try store.splitWrapKey(wrapKeyHandle)))
+  }
+
+  private func identity(_ privateKey: SecKey) throws -> [String: String] {
+    let spki = try ConcordCrypto.spki(privateKey: privateKey)
+    return [
+      "privateKeyHandle": store.add(.rsaPrivate(privateKey)),
+      "publicKeySpkiBase64": spki.base64EncodedString(),
+    ]
+  }
+
+  /// Moves a document to another preferences key, byte for byte: it is never read as text.
+  public func reencryptBlob(
+    ciphertextBase64: String, fromKeyHandle: String, toKeyHandle: String
+  ) throws -> String {
+    var plaintext = try ConcordCrypto.open(
+      try decode(ciphertextBase64), key: try store.preferencesKey(fromKeyHandle))
+    defer { plaintext.resetBytes(in: 0..<plaintext.count) }
+    return try ConcordCrypto.seal(plaintext, key: try store.preferencesKey(toKeyHandle))
+      .base64EncodedString()
+  }
+
+  public func randomBytes(count: Int) throws -> String {
+    guard (16...32).contains(count) else { throw ConcordCryptoError.invalidInput }
+    return try ConcordCrypto.randomBytes(count).base64EncodedString()
   }
 
   public func decryptMessageV1(envelope: String, channelKeyHandle: String, fields: [Any]) throws

@@ -154,6 +154,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | baseline-browser-mapping | 2.11.32 | Apache-2.0 | https://github.com/web-platform-dx/baseline-browser-mapping |
 | bl | 4.1.0 | MIT | https://github.com/rvagg/bl |
 | body-parser | 2.4.0 | MIT | https://github.com/expressjs/body-parser |
+| boolbase | 2.0.0 | ISC | https://github.com/fb55/boolbase |
 | braces | 3.0.3 | MIT | https://github.com/micromatch/braces |
 | browserslist | 4.29.4 | MIT | https://github.com/browserslist/browserslist |
 | bser | 2.1.2 | MIT | https://github.com/facebook/watchman |
@@ -190,6 +191,9 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | core-js-compat | 3.51.0 | MIT | https://github.com/zloirock/core-js |
 | cosmiconfig | 9.0.2 | MIT | https://github.com/cosmiconfig/cosmiconfig |
 | cross-spawn | 7.1.2 | MIT | https://github.com/moxystudio/node-cross-spawn |
+| css-select | 7.0.0 | BSD-2-Clause | https://github.com/fb55/css-select |
+| css-tree | 1.1.3 | MIT | https://github.com/csstree/csstree |
+| css-what | 8.1.0 | BSD-2-Clause | https://github.com/fb55/css-what |
 | csstype | 3.2.3 | MIT | https://github.com/frenic/csstype |
 | dayjs | 1.11.23 | MIT | https://github.com/iamkun/dayjs |
 | debug | 2.6.9 | MIT | https://github.com/visionmedia/debug |
@@ -199,12 +203,17 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | define-lazy-prop | 2.0.0 | MIT | https://github.com/sindresorhus/define-lazy-prop |
 | depd | 2.0.0 | MIT | https://github.com/dougwilson/nodejs-depd |
 | destroy | 1.2.0 | MIT | https://github.com/stream-utils/destroy |
+| dom-serializer | 3.2.0 | MIT | https://github.com/cheeriojs/dom-serializer |
+| domelementtype | 3.0.0 | BSD-2-Clause | https://github.com/fb55/domelementtype |
+| domhandler | 6.0.1 | BSD-2-Clause | https://github.com/fb55/domhandler |
+| domutils | 4.1.2 | BSD-2-Clause | https://github.com/fb55/domutils |
 | dunder-proto | 1.0.1 | MIT | https://github.com/es-shims/dunder-proto |
 | ee-first | 1.1.1 | MIT | https://github.com/jonathanong/ee-first |
 | electron-to-chromium | 1.5.464 | ISC | https://github.com/Kilian/electron-to-chromium |
 | emoji-regex | 8.0.0 | MIT | https://github.com/mathiasbynens/emoji-regex |
 | encodeurl | 1.0.2 | MIT | https://github.com/pillarjs/encodeurl |
 | encodeurl | 2.0.0 | MIT | https://github.com/pillarjs/encodeurl |
+| entities | 9.0.0 | BSD-2-Clause | https://github.com/fb55/entities |
 | env-paths | 2.2.1 | MIT | https://github.com/sindresorhus/env-paths |
 | envinfo | 7.21.0 | MIT | https://github.com/tabrindle/envinfo |
 | error-ex | 1.3.4 | MIT | https://github.com/qix-/node-error-ex |
@@ -296,6 +305,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | loose-envify | 1.4.0 | MIT | https://github.com/zertosh/loose-envify |
 | lru-cache | 5.1.1 | ISC | https://github.com/isaacs/node-lru-cache |
 | math-intrinsics | 1.1.0 | MIT | https://github.com/es-shims/math-intrinsics |
+| mdn-data | 2.0.14 | CC0-1.0 | https://github.com/mdn/data |
 | media-typer | 1.1.1 | MIT | https://github.com/jshttp/media-typer |
 | memoize-one | 6.0.0 | MIT | https://github.com/alexreardon/memoize-one |
 | merge-stream | 2.0.0 | MIT | https://github.com/grncdr/merge-stream |
@@ -331,6 +341,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | node-releases | 2.0.60 | MIT | https://github.com/chicoxyzzy/node-releases |
 | node-stream-zip | 1.17.0 | MIT | https://github.com/antelle/node-stream-zip |
 | npm-run-path | 4.0.1 | MIT | https://github.com/sindresorhus/npm-run-path |
+| nth-check | 3.0.1 | BSD-2-Clause | https://github.com/fb55/nth-check |
 | nullthrows | 1.1.1 | MIT | https://github.com/zertosh/nullthrows |
 | ob1 | 0.88.2 | MIT | https://github.com/react/metro |
 | object-inspect | 1.13.4 | MIT | https://github.com/inspect-js/object-inspect |
@@ -354,8 +365,6 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | path-key | 3.1.1 | MIT | https://github.com/sindresorhus/path-key |
 | path-parse | 1.0.7 | MIT | https://github.com/jbgutierrez/path-parse |
 | picocolors | 1.1.1 | ISC | https://github.com/alexeyraspopov/picocolors |
-| picomatch | 2.3.2 | MIT | https://github.com/micromatch/picomatch |
-| picomatch | 4.0.7 | MIT | https://github.com/micromatch/picomatch |
 | pretty-format | 29.7.0 | MIT | https://github.com/jestjs/jest |
 | promise | 8.3.0 | MIT | https://github.com/then/promise |
 | prompts | 2.4.2 | MIT | https://github.com/terkelg/prompts |
@@ -366,6 +375,8 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | react-devtools-core | 8.0.1 | MIT | https://github.com/react/react |
 | react-is | 18.3.1 | MIT | https://github.com/facebook/react |
 | react-native-safe-area-context | 5.11.1 | MIT | https://github.com/appandflow/react-native-safe-area-context |
+| react-native-svg | 15.16.2 | MIT | https://github.com/software-mansion/react-native-svg |
+| react-native-url-polyfill | 4.0.0 | MIT | https://github.com/charpeni/react-native-url-polyfill |
 | react-native-video | 6.20.0 | MIT | https://github.com/TheWidlarzGroup/react-native-video |
 | react-native | 0.89.1 | MIT | https://github.com/react/react-native |
 | react-refresh | 0.14.2 | MIT | https://github.com/facebook/react |
@@ -446,8 +457,7 @@ Run `python3 scripts/update-mobile-notice.py --check` to verify the table.
 | which | 2.0.2 | ISC | https://github.com/isaacs/node-which |
 | wrap-ansi | 6.2.0 | MIT | https://github.com/chalk/wrap-ansi |
 | wrap-ansi | 7.0.0 | MIT | https://github.com/chalk/wrap-ansi |
-| ws | 6.2.7 | MIT | https://github.com/websockets/ws |
-| ws | 7.5.14 | MIT | https://github.com/websockets/ws |
+| ws | 6.2.9 | MIT | https://github.com/websockets/ws |
 | ws | 7.5.16 | MIT | https://github.com/websockets/ws |
 | xml-naming | 0.3.1 | MIT | https://github.com/NaturalIntelligence/xml-naming |
 | y18n | 4.0.3 | ISC | https://github.com/yargs/y18n |
@@ -672,6 +682,13 @@ returned-object prototype poisoning. Copyright (c) 2012 James Halliday, Josh Duf
 and other contributors. The complete license is retained in
 `vendor/deepmerge/LICENSE`; source hashes, the exact patch and removal criteria
 are documented in `vendor/deepmerge/README.md`.
+
+`vendor/picomatch-2/` and `vendor/picomatch-4/` contain the MIT-licensed picomatch
+2.3.2 and 4.0.7, with the upstream fix for CVE-2026-138148 and a local linear-time
+rewrite of `removeBackslashes`. Copyright (c) 2017-present, Jon Schlinkert. Each
+directory retains the complete license.
+`vendor/picomatch-2/README.md` documents the sources, the patch and the removal
+criteria for both.
 
 This repository uses `ste-writing` to edit technical documentation. The skill adapts the [cure for AI slop writing kit](https://github.com/woosal1337/blog/tree/b912d5fa59f368253683af2ebfac64ad6d08312d/videos/ep01-the-cure-for-ai-slop). Copyright (c) 2026 Ege Çelebi, MIT License.
 

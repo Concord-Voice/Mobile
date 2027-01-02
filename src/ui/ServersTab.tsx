@@ -20,6 +20,7 @@ import { useUIStore } from '../stores/uiStore';
 import type { ServerWithRole } from '../types/server';
 import { Avatar } from './components/Avatar';
 import { EmptyState } from './components/EmptyState';
+import { Icon } from './components/Icon';
 import { SkeletonList } from './components/SkeletonList';
 import { bodyFontStyle, displayFontStyle, radii, spacing, useTheme } from './theme';
 
@@ -27,12 +28,14 @@ function FolderCard({
   folder,
   members,
   expanded,
+  serverBase,
   onToggle,
   onSelectServer,
 }: Readonly<{
   folder: ServerFolder;
   members: ServerWithRole[];
   expanded: boolean;
+  serverBase?: string;
   onToggle: () => void;
   onSelectServer: (server: ServerWithRole) => void;
 }>) {
@@ -52,9 +55,12 @@ function FolderCard({
       >
         <View style={[styles.folderGrid, { backgroundColor: theme.bgPrimary }]}>
           {members.slice(0, 4).map(m => (
-            <View
+            <Avatar
               key={m.id}
-              style={[styles.gridCell, { backgroundColor: theme.accent }]}
+              name={m.name}
+              imageUrl={m.icon_url}
+              serverBase={serverBase}
+              size={18}
             />
           ))}
         </View>
@@ -66,9 +72,11 @@ function FolderCard({
             {members.length} {members.length === 1 ? 'server' : 'servers'}
           </Text>
         </View>
-        <Text style={[bodyFontStyle(16), { color: theme.textMuted }]}>
-          {expanded ? '▾' : '▸'}
-        </Text>
+        <Icon
+          name={expanded ? 'chevron-down' : 'chevron-right'}
+          size={18}
+          color={theme.textMuted}
+        />
       </Pressable>
       {expanded ? (
         <View style={styles.folderChildren}>
@@ -79,7 +87,12 @@ function FolderCard({
               style={styles.serverRow}
               onPress={() => onSelectServer(srv)}
             >
-              <Avatar name={srv.name} size={36} square />
+              <Avatar
+                name={srv.name}
+                imageUrl={srv.icon_url}
+                serverBase={serverBase}
+                size={36}
+              />
               <Text
                 numberOfLines={1}
                 style={[
@@ -90,9 +103,7 @@ function FolderCard({
               >
                 {srv.name}
               </Text>
-              <Text style={[bodyFontStyle(16), { color: theme.textMuted }]}>
-                ›
-              </Text>
+              <Icon name="chevron-right" size={16} color={theme.textMuted} />
             </Pressable>
           ))}
         </View>
@@ -103,9 +114,11 @@ function FolderCard({
 
 function ServerCard({
   server,
+  serverBase,
   onSelectServer,
 }: Readonly<{
   server: ServerWithRole;
+  serverBase?: string;
   onSelectServer: (server: ServerWithRole) => void;
 }>) {
   const theme = useTheme();
@@ -118,7 +131,12 @@ function ServerCard({
       ]}
       onPress={() => onSelectServer(server)}
     >
-      <Avatar name={server.name} size={42} square />
+      <Avatar
+        name={server.name}
+        imageUrl={server.icon_url}
+        serverBase={serverBase}
+        size={42}
+      />
       <View style={styles.meta}>
         <Text
           numberOfLines={1}
@@ -130,7 +148,7 @@ function ServerCard({
           {server.role}
         </Text>
       </View>
-      <Text style={[bodyFontStyle(18), { color: theme.textMuted }]}>›</Text>
+      <Icon name="chevron-right" size={18} color={theme.textMuted} />
     </Pressable>
   );
 }
@@ -441,11 +459,16 @@ export function ServersTab({
                 .map(id => byId.get(id))
                 .filter((s): s is ServerWithRole => Boolean(s))}
               expanded={Boolean(expandedFolderIds[item.folder.id])}
+              serverBase={api?.apiOrigin}
               onToggle={() => toggleFolder(item.folder.id)}
               onSelectServer={onSelectServer}
             />
           ) : (
-            <ServerCard server={item.server} onSelectServer={onSelectServer} />
+            <ServerCard
+              server={item.server}
+              serverBase={api?.apiOrigin}
+              onSelectServer={onSelectServer}
+            />
           )
         }
       />

@@ -8,9 +8,9 @@ import XCTest
 final class ConcordCryptoParityTests: XCTestCase {
   func testPBKDF2DerivesDeterministic600kKeyAndSeparatesPreferences() throws {
     let salt = Data(repeating: 0x11, count: 16)
-    let k1 = try ConcordCrypto.derivePBKDF2(password: "pässwörd-🔑", salt: salt)
-    let k2 = try ConcordCrypto.derivePBKDF2(password: "pässwörd-🔑", salt: salt)
-    let prefs = try ConcordCrypto.derivePreferencesKeyPBKDF2(password: "pässwörd-🔑", salt: salt)
+    let k1 = try ConcordCrypto.derivePBKDF2(password: "pässwörd-🔑", salt: salt) // pragma: allowlist secret
+    let k2 = try ConcordCrypto.derivePBKDF2(password: "pässwörd-🔑", salt: salt) // pragma: allowlist secret
+    let prefs = try ConcordCrypto.derivePreferencesKeyPBKDF2(password: "pässwörd-🔑", salt: salt) // pragma: allowlist secret
     let d1 = k1.withUnsafeBytes { Data($0) }
     let d2 = k2.withUnsafeBytes { Data($0) }
     let dp = prefs.withUnsafeBytes { Data($0) }
@@ -40,13 +40,28 @@ final class ConcordCryptoParityTests: XCTestCase {
     XCTAssertEqual(try ConcordCrypto.decryptBlob(sealed, preferencesKey: key), json)
   }
 
+  /// A legacy account as a sign-in opens it: the key and the preferences key.
+  private func legacyIdentity(_ service: ConcordCryptoService, password: String) throws
+    -> (priv: String, prefs: String, spki: String)
+  {
+    let created = try service.createIdentity(password: password)
+    let opened = try service.unlockIdentityWithPreferences(
+      password: password,
+      saltBase64: try XCTUnwrap(created["keyDerivationSalt"]),
+      wrappedPrivateKeyBase64: try XCTUnwrap(created["wrappedPrivateKeyBase64"]),
+      keyDerivationAlg: "argon2id")
+    XCTAssertEqual(opened["publicKeySpkiBase64"], created["publicKeySpkiBase64"])
+    return (
+      try XCTUnwrap(opened["privateKeyHandle"]),
+      try XCTUnwrap(opened["preferencesKeyHandle"]),
+      try XCTUnwrap(opened["publicKeySpkiBase64"])
+    )
+  }
+
   func testKeyStoreEnforcesSevenPurposeSeparatedKinds() throws {
     let service = ConcordCryptoService()
     let channel = service.generateChannelKey()
-    let identity = try service.createIdentityWithPreferences(password: "pw-12345678")
-    let priv = try XCTUnwrap(identity["privateKeyHandle"])
-    let prefs = try XCTUnwrap(identity["preferencesKeyHandle"])
-    let spki = try XCTUnwrap(identity["publicKeySpkiBase64"])
+    let (priv, prefs, spki) = try legacyIdentity(service, password: "pw-12345678") // pragma: allowlist secret
     let tdr = try service.generateDeviceRecoveryKeyPair()
     let tdrPriv = try XCTUnwrap(tdr["privateKeyHandle"])
 
@@ -82,12 +97,9 @@ final class ConcordCryptoParityTests: XCTestCase {
     XCTAssertNil(decodedV1.preferencesKey)
   }
 
-  func testRecoveryKeyRoundTripWithTwoSaltsAndRewrap() throws {
+  func testRecoveryKeyRoundTripWithTwoSalts() throws {
     let service = ConcordCryptoService()
-    let created = try service.createIdentityWithPreferences(password: "old-password")
-    let priv = try XCTUnwrap(created["privateKeyHandle"])
-    let prefs = try XCTUnwrap(created["preferencesKeyHandle"])
-    let spki = try XCTUnwrap(created["publicKeySpkiBase64"])
+    let (priv, prefs, spki) = try legacyIdentity(service, password: "old-password") // pragma: allowlist secret
     let rk = try service.generateRecoveryKey()
     let wrapped = try service.wrapKeysWithRecoveryKey(
       privateKeyHandle: priv, preferencesKeyHandle: prefs, recoveryKeyBase58: rk)
@@ -101,20 +113,65 @@ final class ConcordCryptoParityTests: XCTestCase {
       preferencesKeySaltBase64: wrapped["preferencesKeySaltBase64"] as? String,
       recoveryKeyBase58: rk)
     XCTAssertEqual(recovered["publicKeySpkiBase64"] as? String, spki)
-    let rewrapped = try service.rewrapIdentityWithPassword(
-      privateKeyHandle: try XCTUnwrap(recovered["privateKeyHandle"] as? String),
-      newPassword: "new-password")
-    XCTAssertEqual(rewrapped["publicKeySpkiBase64"], spki)
-    XCTAssertEqual(rewrapped["keyDerivationAlg"], "argon2id")
-    let unlocked = try service.unlockIdentityWithPreferences(
-      password: "new-password",
-      saltBase64: try XCTUnwrap(rewrapped["keyDerivationSalt"]),
-      wrappedPrivateKeyBase64: try XCTUnwrap(rewrapped["wrappedPrivateKeyBase64"]),
-      keyDerivationAlg: "argon2id")
-    XCTAssertEqual(unlocked["publicKeySpkiBase64"], spki)
     let rawPair = try ConcordCrypto.generateRSAKeyPair()
     XCTAssertThrowsError(try ConcordCrypto.spki(publicKey: rawPair.privateKey)) {
       XCTAssertEqual($0 as? ConcordCryptoError, .wrongKeyKind)
+    }
+    service.store.releaseAll()
+  }
+
+  func testSplitCredentialWrapsOpensAndMovesDocuments() throws {
+    let service = ConcordCryptoService()
+    let realm = "11111111-1111-4111-8111-111111111111"
+    func derive(_ password: String) throws -> [String: String] {
+      let subject = try service.randomBytes(count: 32)
+      let salt = try service.randomBytes(count: 16)
+      return try service.deriveSplitCredential(
+        password: password,
+        descriptorUtf8:
+          "[\"split-auth-wrap-v1\",\"\(realm)\",\"\(subject)\",1,\"\(salt)\",65536,3,4]",
+        authenticatedRealm: realm)
+    }
+    let first = try derive("first")
+    let second = try derive("second")
+    let key = try service.createIdentityKey()
+    let wrap = try XCTUnwrap(first["wrapKeyHandle"])
+    let wrapped = try service.rewrapIdentityWithSplitWrapKey(
+      privateKeyHandle: try XCTUnwrap(key["privateKeyHandle"]), wrapKeyHandle: wrap)
+    let opened = try service.unwrapIdentityWithSplitWrapKey(
+      wrappedPrivateKeyBase64: wrapped, wrapKeyHandle: wrap)
+    XCTAssertEqual(key["publicKeySpkiBase64"], opened["publicKeySpkiBase64"])
+    let otherWrap = try XCTUnwrap(second["wrapKeyHandle"])
+    XCTAssertThrowsError(
+      try service.unwrapIdentityWithSplitWrapKey(
+        wrappedPrivateKeyBase64: wrapped, wrapKeyHandle: otherWrap)
+    ) { XCTAssertEqual($0 as? ConcordCryptoError, .authenticationFailed) }
+
+    let from = try XCTUnwrap(first["preferencesKeyHandle"])
+    let to = try XCTUnwrap(second["preferencesKeyHandle"])
+    XCTAssertThrowsError(
+      try service.unwrapIdentityWithSplitWrapKey(
+        wrappedPrivateKeyBase64: wrapped, wrapKeyHandle: from)
+    ) { XCTAssertEqual($0 as? ConcordCryptoError, .wrongKeyKind) }
+    // Not UTF-8, so a copy that goes through text would change it.
+    let bytes = Data([0xEF, 0xBB, 0xBF, 0xFF, 0x00])
+    let old = try ConcordCrypto.seal(bytes, key: try service.store.preferencesKey(from))
+      .base64EncodedString()
+    let moved = try XCTUnwrap(
+      Data(
+        base64Encoded: try service.reencryptBlob(
+          ciphertextBase64: old, fromKeyHandle: from, toKeyHandle: to)))
+    XCTAssertEqual(try ConcordCrypto.open(moved, key: try service.store.preferencesKey(to)), bytes)
+    XCTAssertThrowsError(
+      try service.reencryptBlob(ciphertextBase64: old, fromKeyHandle: to, toKeyHandle: from)
+    ) { XCTAssertEqual($0 as? ConcordCryptoError, .authenticationFailed) }
+    XCTAssertThrowsError(
+      try service.reencryptBlob(ciphertextBase64: old, fromKeyHandle: wrap, toKeyHandle: to)
+    ) { XCTAssertEqual($0 as? ConcordCryptoError, .wrongKeyKind) }
+    for count in [0, 15, 33] {
+      XCTAssertThrowsError(try service.randomBytes(count: count)) {
+        XCTAssertEqual($0 as? ConcordCryptoError, .invalidInput)
+      }
     }
     service.store.releaseAll()
   }

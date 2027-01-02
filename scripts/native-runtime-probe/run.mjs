@@ -21,6 +21,8 @@ export const cases = {
     'wrongPasswordRefusal',
     'wrongKindRefusal',
     'releasedHandleRefusal',
+    'splitCredential',
+    'accountMemory',
     'cleanup',
   ],
   android: [
@@ -34,6 +36,8 @@ export const cases = {
     'wrongPasswordRefusal',
     'wrongKindRefusal',
     'releasedHandleRefusal',
+    'splitCredential',
+    'accountMemory',
     'cleanup',
   ],
 };
@@ -120,6 +124,7 @@ export function extractVerdict(log, expected, pid) {
   const found = [];
   for (const line of log.split('\n')) {
     let message = line;
+    let current = true;
     if (expected.platform === 'ios') {
       let row;
       try {
@@ -127,7 +132,7 @@ export function extractVerdict(log, expected, pid) {
       } catch {
         continue;
       }
-      if (row.processID !== pid) continue;
+      current = row.processID === pid;
       message = row.eventMessage;
     }
     if (typeof message !== 'string' || !message.startsWith(prefix)) continue;
@@ -139,7 +144,10 @@ export function extractVerdict(log, expected, pid) {
       refuse('malformed-runtime-verdict');
     }
     if (value.nonce !== expected.nonce) continue;
-    found.push(validateVerdict(value, expected));
+    // A relaunch changes the pid. A failed verdict from an earlier launch still fails
+    // the run, but only the current launch can pass it.
+    const valid = validateVerdict(value, expected);
+    if (current) found.push(valid);
   }
   if (found.length > 1) refuse('duplicate-runtime-verdict');
   return found[0] ?? null;
@@ -687,7 +695,9 @@ export async function observe(
     // In 20 passing iOS runs (Dec 2026) the whole observe stage, install included, took
     // 21 to 57 s, so a 90 s window per launch still leaves a wide margin.
     // On a contended hosted runner the launch can hang with no output, or the log
-    // stream can attach after the one-shot verdict: one relaunch recovers both.
+    // stream can attach after the one-shot verdict: a relaunch recovers both. With the
+    // 180 s launch limit, 11 first launches hung in late Dec 2026 and 2 relaunches hung too,
+    // so a second relaunch follows.
     const result = await awaitVerdict(
       launch,
       async () => {
@@ -699,7 +709,7 @@ export async function observe(
         return found;
       },
       platform === 'ios'
-        ? { window: 90000, relaunches: 1 }
+        ? { window: 90000, relaunches: 2 }
         : { window: 180000 },
     );
     const report = {

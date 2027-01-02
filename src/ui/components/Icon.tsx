@@ -1,0 +1,211 @@
+/**
+ * Vector icons using exact Lucide 24×24 SVG geometry matching Desktop (`lucide-react`).
+ */
+import Svg, {
+  Circle,
+  Line,
+  Path,
+  Polyline,
+} from 'react-native-svg';
+
+export type IconName =
+  | 'search'
+  | 'pin'
+  | 'smile'
+  | 'paperclip'
+  | 'image-play'
+  | 'volume-2'
+  | 'hash'
+  | 'menu'
+  | 'chevron-left'
+  | 'chevron-right'
+  | 'chevron-down'
+  | 'more-horizontal'
+  | 'reply'
+  | 'user-minus'
+  | 'ban'
+  | 'message-square'
+  | 'users'
+  | 'bell'
+  | 'x'
+  | 'folder';
+
+export interface IconProps {
+  name: IconName;
+  size?: number;
+  color: string;
+}
+
+type SvgNode =
+  | { tag: 'path'; d: string }
+  | { tag: 'circle'; cx: number; cy: number; r: number }
+  | { tag: 'line'; x1: number; y1: number; x2: number; y2: number }
+  | { tag: 'polyline'; points: string };
+
+const ICON_PATHS: Readonly<Record<IconName, readonly SvgNode[]>> = {
+  search: [
+    { tag: 'circle', cx: 11, cy: 11, r: 8 },
+    { tag: 'path', d: 'm21 21-4.3-4.3' },
+  ],
+  pin: [
+    { tag: 'path', d: 'M12 17v5' },
+    {
+      tag: 'path',
+      d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z',
+    },
+  ],
+  smile: [
+    { tag: 'circle', cx: 12, cy: 12, r: 10 },
+    { tag: 'path', d: 'M8 14s1.5 2 4 2 4-2 4-2' },
+    { tag: 'line', x1: 9, y1: 9, x2: 9.01, y2: 9 },
+    { tag: 'line', x1: 15, y1: 9, x2: 15.01, y2: 9 },
+  ],
+  paperclip: [
+    {
+      tag: 'path',
+      d: 'm21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48',
+    },
+  ],
+  'image-play': [
+    {
+      tag: 'path',
+      d: 'm11 16-5 5',
+    },
+    {
+      tag: 'path',
+      d: 'M11 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6.5',
+    },
+    {
+      tag: 'path',
+      d: 'M15.765 22a.5.5 0 0 1-.765-.424V13.38a.5.5 0 0 1 .765-.424l5.878 3.674a1 1 0 0 1 0 1.696z',
+    },
+    { tag: 'circle', cx: 9, cy: 9, r: 2 },
+  ],
+  'volume-2': [
+    {
+      tag: 'path',
+      d: 'M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z',
+    },
+    { tag: 'path', d: 'M16 9a5 5 0 0 1 0 6' },
+    { tag: 'path', d: 'M19.364 18.364a9 9 0 0 0 0-12.728' },
+  ],
+  hash: [
+    { tag: 'line', x1: 4, y1: 9, x2: 20, y2: 9 },
+    { tag: 'line', x1: 4, y1: 15, x2: 20, y2: 15 },
+    { tag: 'line', x1: 10, y1: 3, x2: 8, y2: 21 },
+    { tag: 'line', x1: 16, y1: 3, x2: 14, y2: 21 },
+  ],
+  menu: [
+    { tag: 'line', x1: 4, y1: 12, x2: 20, y2: 12 },
+    { tag: 'line', x1: 4, y1: 6, x2: 20, y2: 6 },
+    { tag: 'line', x1: 4, y1: 18, x2: 20, y2: 18 },
+  ],
+  'chevron-left': [{ tag: 'path', d: 'm15 18-6-6 6-6' }],
+  'chevron-right': [{ tag: 'path', d: 'm9 18 6-6-6-6' }],
+  'chevron-down': [{ tag: 'path', d: 'm6 9 6 6 6-6' }],
+  'more-horizontal': [
+    { tag: 'circle', cx: 12, cy: 12, r: 1 },
+    { tag: 'circle', cx: 19, cy: 12, r: 1 },
+    { tag: 'circle', cx: 5, cy: 12, r: 1 },
+  ],
+  reply: [
+    { tag: 'polyline', points: '9 17 4 12 9 7' },
+    { tag: 'path', d: 'M20 18v-2a4 4 0 0 0-4-4H4' },
+  ],
+  'user-minus': [
+    { tag: 'path', d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' },
+    { tag: 'circle', cx: 9, cy: 7, r: 4 },
+    { tag: 'line', x1: 22, y1: 11, x2: 16, y2: 11 },
+  ],
+  ban: [
+    { tag: 'circle', cx: 12, cy: 12, r: 10 },
+    { tag: 'path', d: 'm4.9 4.9 14.2 14.2' },
+  ],
+  'message-square': [
+    {
+      tag: 'path',
+      d: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
+    },
+  ],
+  users: [
+    { tag: 'path', d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' },
+    { tag: 'circle', cx: 9, cy: 7, r: 4 },
+    { tag: 'path', d: 'M22 21v-2a4 4 0 0 0-3-3.87' },
+    { tag: 'path', d: 'M16 3.13a4 4 0 0 1 0 7.75' },
+  ],
+  bell: [
+    { tag: 'path', d: 'M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9' },
+    { tag: 'path', d: 'M10.3 21a1.94 1.94 0 0 0 3.4 0' },
+  ],
+  x: [
+    { tag: 'path', d: 'M18 6 6 18' },
+    { tag: 'path', d: 'm6 6 12 12' },
+  ],
+  folder: [
+    {
+      tag: 'path',
+      d: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z',
+    },
+  ],
+};
+
+function renderNode(
+  node: SvgNode,
+  index: number,
+  color: string,
+) {
+  const key = `${node.tag}-${index}`;
+  const common = {
+    stroke: color,
+    strokeWidth: 2,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    fill: 'none',
+  };
+  switch (node.tag) {
+    case 'path':
+      return <Path key={key} d={node.d} {...common} />;
+    case 'circle':
+      return (
+        <Circle
+          key={key}
+          cx={node.cx}
+          cy={node.cy}
+          r={node.r}
+          {...common}
+        />
+      );
+    case 'line':
+      return (
+        <Line
+          key={key}
+          x1={node.x1}
+          y1={node.y1}
+          x2={node.x2}
+          y2={node.y2}
+          {...common}
+        />
+      );
+    case 'polyline':
+      return <Polyline key={key} points={node.points} {...common} />;
+  }
+}
+
+export function Icon({
+  name,
+  size = 20,
+  color,
+}: Readonly<IconProps>) {
+  const nodes = ICON_PATHS[name];
+  return (
+    <Svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      {nodes.map((node, index) => renderNode(node, index, color))}
+    </Svg>
+  );
+}

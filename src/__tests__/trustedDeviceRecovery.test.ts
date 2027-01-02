@@ -6,16 +6,13 @@ import {
   generateRecoveryKey,
   type KeyHandle,
   releaseKey,
-  rewrapIdentityWithPassword,
   sha256Base64,
-  unwrapKeysWithRecoveryKey,
   wrapKeysWithRecoveryKey,
 } from '../ConcordCrypto';
 import type { ConcordApi, RawApiResponse } from '../core/ConcordApi';
 import {
   commitRecoveryKey,
   prepareRecoveryKeyCeremony,
-  recoverAccountWithRecoveryKey,
 } from '../e2ee/recoveryKeyCeremony';
 import {
   canonicalRecoveryTranscript,
@@ -50,22 +47,10 @@ jest.mock('../ConcordCrypto', () => ({
   releaseKey: jest.fn(async () => {}),
   generateRecoveryKey: jest.fn(async () => '22222-33333-44444'),
   wrapKeysWithRecoveryKey: jest.fn(async () => ({
-    wrappedPrivateKeyBase64: 'wpk',
-    privateKeySaltBase64: 'psalt',
+    wrappedPrivateKeyBase64: 'wpk', // pragma: allowlist secret
+    privateKeySaltBase64: 'psalt', // pragma: allowlist secret
     wrappedPreferencesKeyBase64: 'wpref',
     preferencesKeySaltBase64: 'prefsalt',
-  })),
-  unwrapKeysWithRecoveryKey: jest.fn(async () => ({
-    privateKeyHandle: '44444444-4444-4444-8444-444444444444',
-    preferencesKeyHandle: '55555555-5555-4555-8555-555555555555',
-    publicKeySpkiBase64: 'spki',
-  })),
-  rewrapIdentityWithPassword: jest.fn(async () => ({
-    publicKeySpkiBase64: 'spki',
-    wrappedPrivateKeyBase64: 'new-wpk',
-    keyDerivationSalt: 'new-salt',
-    keyDerivationAlg: 'argon2id',
-    preferencesKeyHandle: '66666666-6666-4666-8666-666666666666',
   })),
 }));
 
@@ -122,7 +107,6 @@ function makeApi(
     apiOrigin: 'https://chat.example.test',
     e2eeRawRequest: jest.fn(rawImpl),
     putRecoveryKey: jest.fn(async () => ({ ok: true, status: 200 })),
-    recoveryResetPassword: jest.fn(async () => {}),
   } as unknown as ConcordApi;
 }
 
@@ -271,7 +255,7 @@ describe('trustedDeviceRecovery & recoveryKeyCeremony', () => {
     responder.dispose();
   });
 
-  it('prepares, commits, and recovers account via recoveryKeyCeremony', async () => {
+  it('prepares and commits a recovery key via recoveryKeyCeremony', async () => {
     const api = makeApi(async () => ({
       status: 200,
       ok: true,
@@ -286,23 +270,6 @@ describe('trustedDeviceRecovery & recoveryKeyCeremony', () => {
     expect(wrapKeysWithRecoveryKey).toHaveBeenCalled();
     expect(prepared.body.recovery_wrapped_prefs_key).toBe('wpref');
     expect(await commitRecoveryKey(api, prepared)).toBe('created');
-
-    await recoverAccountWithRecoveryKey(
-      api,
-      'rtok',
-      {
-        wrappedPrivateKey: 'wpk',
-        keySalt: 'psalt',
-        wrappedPrefsKey: 'wpref',
-        prefsKeySalt: 'prefsalt',
-      },
-      prepared.recoveryKey,
-      'new-strong-password',
-    );
-    expect(unwrapKeysWithRecoveryKey).toHaveBeenCalled();
-    expect(rewrapIdentityWithPassword).toHaveBeenCalled();
-    expect(api.recoveryResetPassword).toHaveBeenCalled();
-    expect(releaseKey).toHaveBeenCalled();
   });
 
   it('rejects non-loopback HTTP, bad ports, malformed payloads, and invalid JWTs', async () => {

@@ -143,7 +143,10 @@ function searchChannels(
   for (const [serverId, list] of channelsByServer) {
     const server = serverById.get(serverId);
     for (const ch of list) {
-      const allowed = canViewChannel ? canViewChannel(serverId, ch.id) : true;
+      if (ch.linked_voice_channel_id) {
+        continue;
+      }
+      const allowed = canViewChannel?.(serverId, ch.id) ?? true;
       if (!allowed) {
         blockedChannelIds.add(ch.id);
         continue;
@@ -184,7 +187,7 @@ function collectScopeMessages(
     hits.push({
       kind: 'message',
       id: `msg:${scopeId}:${msg.id}`,
-      title: `${msg.username} in ${scopeLabel}`,
+      title: `${msg.username || 'You'} in ${scopeLabel}`,
       subtitle: msg.content,
       scopeId,
       messageId: msg.id,
