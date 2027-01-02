@@ -35,6 +35,7 @@ encrypted direct messages.
 
 ### Added
 
+- **Safety:** Added opt-in client-side policy violation reporting (`report/v1` + `msg-digest/v1`) with initiation-time local decryption, native 4096-bit RSA-PSS-SHA256 signing (`ConcordCrypto` on iOS and Android), explicit E2EE voluntary-disclosure consent, optional EXIF-stripped screenshot uploads with immediate temp-file cleanup, App Lock/background memory wiping, and fail-closed hiding on standalone self-hosted servers (`#243`).
 - **Messages:** Added link previews. By default the app asks before it loads each one. Under Privacy & Safety you can also allow trusted sites or every site. Your phone fetches the page itself, so Concord's servers never see the link, and addresses on private networks are refused.
 - **Messages:** The GIF picker now has Trending, Recent and Categories tabs, and shows KLIPY's logo. Recent appears only when your privacy settings share personalization with the GIF provider.
 - **Appearance:** The app now uses Desktop's icons. Server icons, profile photos and banners load, and a logo with a transparent background sits on a light or dark backdrop that keeps it visible.

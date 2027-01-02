@@ -17,6 +17,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { deleteAttachment, pickAttachment } from '../../ConcordCrypto';
 import type { ConcordApi } from '../../core/ConcordApi';
 import {
@@ -124,6 +125,7 @@ export function ContentReportModal({
   onClose,
 }: Readonly<ContentReportModalProps>) {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const [category, setCategory] = useState<ReportCategory | ''>('');
   const [description, setDescription] = useState('');
   const [selectionOverride, setSelectionOverride] = useState<ReadonlySet<string> | null>(null);
@@ -138,6 +140,8 @@ export function ContentReportModal({
   const screenshotsRef = useRef<ScreenshotItem[]>([]);
   screenshotsRef.current = screenshots;
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const sessionGenRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const selectedIds = selectionOverride ?? new Set(preselectedIds);
 
@@ -154,7 +158,10 @@ export function ContentReportModal({
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      sessionGenRef.current += 1;
       clearScreenshots();
     };
   }, [clearScreenshots]);
@@ -175,6 +182,7 @@ export function ContentReportModal({
   }, [visible, api]);
 
   const handleClose = useCallback(() => {
+    sessionGenRef.current += 1;
     clearScreenshots();
     setCategory('');
     setDescription('');
@@ -213,9 +221,14 @@ export function ContentReportModal({
       setScreenshotError(`You can attach up to ${MAX_SCREENSHOT_DIGESTS} screenshots.`);
       return;
     }
+    const startGen = sessionGenRef.current;
     setScreenshotError(null);
     const picked = await pickAttachment('media').catch(() => null);
     if (!picked) return;
+    if (!mountedRef.current || sessionGenRef.current !== startGen) {
+      deleteAttachment(picked.uri).catch(() => {});
+      return;
+    }
 
     const mimeBase = picked.mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
     if (!(REPORT_SCREENSHOT_ALLOWED_TYPES as ReadonlyArray<string>).includes(mimeBase)) {
@@ -330,6 +343,7 @@ export function ContentReportModal({
       }
     }
 
+    const startGen = sessionGenRef.current;
     const selectedMessages = snapshots.filter(m => selectedIds.has(m.messageId));
     const result = await submitContentReport(api, {
       reporterId,
@@ -341,6 +355,10 @@ export function ContentReportModal({
       selectedMessages,
       screenshotDigests,
     });
+
+    if (!mountedRef.current || sessionGenRef.current !== startGen) {
+      return;
+    }
 
     setSubmitting(false);
 
@@ -369,7 +387,16 @@ export function ContentReportModal({
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={handleClose}>
-      <View style={[styles.container, { backgroundColor: theme.bgPrimary }]}>
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: theme.bgPrimary,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+          },
+        ]}
+      >
         <View style={[styles.header, { borderBottomColor: theme.border }]}>
           <Text style={[displayFontStyle(18), { color: theme.text }]}>
             {reportTitleFor(target)}
@@ -513,7 +540,7 @@ export function ContentReportModal({
                         <Pressable
                           key={msg.messageId}
                           accessibilityRole="checkbox"
-                          accessibilityLabel={`Include message from ${msg.authorLabel}`}
+                          accessibilityLabel={`Include message from ${msg.authorLabel}, ${formatTimeoutDate(msg.createdAt)}: ${msg.plaintext}`}
                           accessibilityState={{ checked, disabled: isRestricted || submitting }}
                           disabled={isRestricted || submitting}
                           style={[

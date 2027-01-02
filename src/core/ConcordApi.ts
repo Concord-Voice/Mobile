@@ -1225,6 +1225,7 @@ export class ConcordApi {
   private async publicCapabilitiesRequest(
     signal?: AbortSignal,
   ): Promise<CollectionCapabilities> {
+    const authGeneration = this._authGeneration;
     const abort = new AbortController();
     const detachAbort = attachAbortSignal(signal, abort);
     const timer = setTimeout(() => abort.abort(), this.requestTimeoutMs);
@@ -1240,10 +1241,12 @@ export class ConcordApi {
       );
       // Old servers can return an empty or HTML 404.
       if (response.status === 404) {
-        this.contentReportingCapability = {
-          authGeneration: this._authGeneration,
-          supported: false,
-        };
+        if (this._authGeneration === authGeneration) {
+          this.contentReportingCapability = {
+            authGeneration,
+            supported: false,
+          };
+        }
         return { collectionPagesV1: false };
       }
       const parsed = await parseJson(
@@ -1253,10 +1256,12 @@ export class ConcordApi {
       const capabilities = capabilityResponse(response, parsed);
       const rawFeatures = (parsed as { features?: Record<string, unknown> })
         ?.features;
-      this.contentReportingCapability = {
-        authGeneration: this._authGeneration,
-        supported: rawFeatures?.contentReportingSupported === true,
-      };
+      if (this._authGeneration === authGeneration) {
+        this.contentReportingCapability = {
+          authGeneration,
+          supported: rawFeatures?.contentReportingSupported === true,
+        };
+      }
       return capabilities;
     } catch (error) {
       if (signal?.aborted) throw error;

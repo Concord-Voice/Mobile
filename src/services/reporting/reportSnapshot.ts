@@ -148,12 +148,16 @@ async function snapshotSingleMessage(
   }
   const messageId = msg.id.toLowerCase();
   const authorId = msg.user_id.toLowerCase();
+  // Never silently default a missing key_version to 1: the digest attests to the exact epoch.
   const keyVersion =
     typeof msg.key_version === 'number' &&
     Number.isSafeInteger(msg.key_version) &&
     msg.key_version > 0
       ? msg.key_version
-      : 1;
+      : null;
+  if (keyVersion === null) {
+    return null;
+  }
 
   try {
     const plaintext = await decryptWireMessage(contextId, msg);

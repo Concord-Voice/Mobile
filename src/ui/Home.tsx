@@ -307,6 +307,7 @@ export function Home() {
           onClose={() => setGroupInfoOpen(false)}
           onLeftOrDeleted={closeConversation}
         />
+        <ContentReportModalHost />
       </View>
     );
   }
@@ -445,6 +446,7 @@ export function Home() {
           onClose={() => setDrawerOpen(false)}
           onSelectChannel={handleSelectChannel}
         />
+        <ContentReportModalHost />
       </View>
     );
   }

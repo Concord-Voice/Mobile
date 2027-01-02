@@ -113,22 +113,22 @@ describe('captureInitiationSnapshot (Mobile)', () => {
               id: MSG_ID,
               user_id: AUTHOR_ID,
               username: 'bob',
-              content: 'cipher-unlabelled',
+              content: 'cipher-v2',
+              key_version: 2,
               created_at: '2026-12-29T12:00:00Z',
             },
             {
               id: '66666666-6666-4666-8666-666666666666',
               user_id: AUTHOR_ID,
-              content: 'broken',
+              content: 'missing-epoch',
               created_at: '2026-12-29T12:01:00Z',
             },
           ],
         },
       });
     jest
-      .spyOn(e2eeService, 'decryptForChannel')
-      .mockResolvedValueOnce('unlabelled text')
-      .mockRejectedValueOnce(new Error('decrypt failed'));
+      .spyOn(e2eeService, 'decryptForChannelWithVersion')
+      .mockResolvedValueOnce('versioned text');
 
     const api = makeApi(true, req);
     expect(
@@ -150,13 +150,14 @@ describe('captureInitiationSnapshot (Mobile)', () => {
       contextType: 'channel',
       contextId: CHANNEL_ID,
       initialMessageId: '99999999-9999-4999-9999-999999999999',
-      limit: 2,
+      limit: 3,
     });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.items).toHaveLength(1);
     expect(res.items[0].authorLabel).toBe('bob');
-    expect(res.skippedCount).toBe(1);
+    expect(res.items[0].keyVersion).toBe(2);
+    expect(res.skippedCount).toBe(2);
     expect(res.initialMessageMissing).toBe(true);
   });
 });

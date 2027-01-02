@@ -480,6 +480,9 @@ export function ChannelChatScreen({
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const stage = useSession(s => s.stage);
+  const contentReportingSupported = useContentReportStore(
+    s => s.contentReportingSupported,
+  );
   const myUserId = stage.kind === 'signed_in' ? stage.userId : '';
   const locked = useSecurityStore(s => s.locked);
   const messages = useChatStore(
@@ -1089,7 +1092,7 @@ export function ChannelChatScreen({
         onDelete={handleDelete}
         onBlockUser={handleBlockUser}
         onReport={
-          useContentReportStore.getState().contentReportingSupported
+          contentReportingSupported
             ? msg => {
                 useContentReportStore.getState().openReport(api, {
                   contextType: 'channel',

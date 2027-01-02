@@ -84,6 +84,13 @@ export type SubmitContentReportResult =
 
 const CLIENT_VERSION_SANITIZE_RE = /[^0-9A-Za-z.+-]/g;
 
+function truncateCodePoints(text: string, maxCodePoints: number): string {
+  const codePoints = Array.from(text);
+  return codePoints.length <= maxCodePoints
+    ? text
+    : codePoints.slice(0, maxCodePoints).join('');
+}
+
 function sanitizeClientVersion(): string {
   const clean = appVersion.replace(CLIENT_VERSION_SANITIZE_RE, '').slice(0, 32);
   return clean.length > 0 ? clean : '0.0.0';
@@ -357,7 +364,7 @@ export async function submitContentReport(
   const payload = {
     envelope,
     signature,
-    description: input.description.slice(0, MAX_DESCRIPTION_LEN),
+    description: truncateCodePoints(input.description, MAX_DESCRIPTION_LEN),
     ...(messages.length > 0 ? { messages } : {}),
   };
 

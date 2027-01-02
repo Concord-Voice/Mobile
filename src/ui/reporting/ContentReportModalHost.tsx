@@ -4,6 +4,7 @@
  * Immediately closes and clears decrypted snapshots on App Lock or unmount.
  */
 import { useEffect } from 'react';
+import { AppState } from 'react-native';
 import { useSession } from '../../state/session';
 import { useContentReportStore } from '../../stores/contentReportStore';
 import { useSecurityStore } from '../../stores/securityStore';
@@ -29,6 +30,17 @@ export function ContentReportModalHost() {
       useContentReportStore.getState().closeReport();
     }
   }, [locked, isOpen]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', nextState => {
+      if (nextState !== 'active' && useContentReportStore.getState().isOpen) {
+        useContentReportStore.getState().closeReport();
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
