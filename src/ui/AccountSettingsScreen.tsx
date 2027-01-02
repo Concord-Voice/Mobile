@@ -17,10 +17,8 @@ import {
   type ApiErrorDetails,
   parseContinuationTokenPair,
   type SecondaryMFACredential,
-  type SendSecondaryMFARequest,
 } from '../core/accountAuthContracts';
 import { ApiError } from '../core/ConcordApi';
-import { isSsoSupported } from '../core/sso';
 import {
   fetchCredentialSettings,
   releaseBestEffort,
@@ -30,28 +28,24 @@ import { describeError, useSession } from '../state/session';
 import { useAccountRecoveryStore } from '../stores/accountRecoveryStore';
 import { useProfileStore } from '../stores/profileStore';
 import { useSecurityStore } from '../stores/securityStore';
+import {
+  extractSecondaryChallenge,
+  getSsoReauthGuidance,
+  type SecondaryChallengeState,
+  toSendSecondaryMfaRequest,
+} from './components/accountSettingsShared';
 import { Icon } from './components/Icon';
 import { PostRecoveryCooldownBanner } from './components/PostRecoveryCooldownBanner';
 import {
-  type SecondaryBackupEmail,
-  type SecondaryMfaMethod,
   type SecondaryMfaResult,
   SecondaryMfaStep,
   type SecondaryMfaSubmission,
-  type SecondaryPhoneMfa,
   type SendSecondaryCodeRequest,
 } from './components/SecondaryMfaStep';
 import { bodyFontStyle, displayFontStyle, radii, useTheme } from './theme';
 
 export interface AccountSettingsScreenProps {
   readonly onBack: () => void;
-}
-
-interface SecondaryChallengeState {
-  readonly challengeId: string;
-  readonly methods: ReadonlyArray<SecondaryMfaMethod>;
-  readonly backupEmails: ReadonlyArray<SecondaryBackupEmail>;
-  readonly phoneMfa: SecondaryPhoneMfa | null;
 }
 
 const EMAIL_UPDATED_RELOGIN_NOTICE =
@@ -62,37 +56,25 @@ function extractApiErrorDetails(err: unknown): ApiErrorDetails | undefined {
   return (err as ApiError & { details?: ApiErrorDetails }).details;
 }
 
-function extractSecondaryChallengeFromError(
-  err: unknown,
-): SecondaryChallengeState | null {
-  const details = extractApiErrorDetails(err);
-  if (!details?.secondary_challenge_id || !details.secondary_methods?.length) {
-    return null;
+function validateBeginEmailInputs(
+  newEmail: string,
+  currentPassword: string,
+  profile: Readonly<{ email?: string; username?: string }> | null,
+):
+  | { ok: true; trimmedEmail: string; signInName: string }
+  | { ok: false; error: string } {
+  const trimmedEmail = newEmail.trim();
+  if (!trimmedEmail?.includes('@')) {
+    return { ok: false, error: 'Enter a valid new email address.' };
   }
-  return {
-    challengeId: details.secondary_challenge_id,
-    methods: details.secondary_methods,
-    backupEmails: details.backup_emails ?? [],
-    phoneMfa: details.phone_mfa ?? null,
-  };
-}
-
-function toSendSecondaryRequest(
-  req: SendSecondaryCodeRequest,
-): SendSecondaryMFARequest {
-  return {
-    secondary_challenge_id: req.challenge_id,
-    method: req.method,
-    ...(req.backup_email_id ? { backup_email_id: req.backup_email_id } : {}),
-    ...(req.route ? { route: req.route } : {}),
-  };
-}
-
-function ssoReauthGuidanceMessage(): string {
-  const supported = isSsoSupported('google') || isSsoSupported('apple');
-  return supported
-    ? 'Complete SSO re-authentication on the web Recovery Portal or Desktop app to change your primary email.'
-    : 'Native SSO re-authentication is not yet available in this build. Please use the web Recovery Portal or Desktop app to change your primary email.';
+  if (!currentPassword) {
+    return { ok: false, error: 'Enter your current password.' };
+  }
+  const signInName = profile?.email ?? profile?.username ?? '';
+  if (!signInName) {
+    return { ok: false, error: 'Could not determine your account identifier.' };
+  }
+  return { ok: true, trimmedEmail, signInName };
 }
 
 async function derivePasswordProof(
@@ -221,39 +203,44 @@ function AccountSettingsForm({
     }
   };
 
+  const handleBeginForbidden = (err: ApiError): SecondaryMfaResult | null => {
+    if (err.code === 'secondary_mfa_required') {
+      const challenge = extractSecondaryChallenge(extractApiErrorDetails(err));
+      if (!challenge) return null;
+      setSecondaryChallenge(challenge);
+      return {
+        ok: false,
+        code: 'secondary_mfa_required',
+        error: 'Complete secondary verification to continue.',
+      };
+    }
+    if (err.code === 'post_recovery_cooldown') {
+      const until = extractApiErrorDetails(err)?.cooldown_until ?? null;
+      if (until) {
+        useAccountRecoveryStore
+          .getState()
+          .setCooldown(until, 'post_recovery_cooldown');
+      }
+      clearSensitiveState();
+      setError('Email changes are temporarily paused after account recovery.');
+      return { ok: false, code: 'post_recovery_cooldown' };
+    }
+    if (
+      err.code === 'sso_reauth_required' ||
+      err.code === 'sso_reauth_not_allowed'
+    ) {
+      clearSensitiveState();
+      const msg = getSsoReauthGuidance('change your primary email');
+      setError(msg);
+      return { ok: false, code: err.code, error: msg };
+    }
+    return null;
+  };
+
   const handleBeginError = (err: unknown): SecondaryMfaResult => {
     if (err instanceof ApiError && err.status === 403) {
-      if (err.code === 'secondary_mfa_required') {
-        const challenge = extractSecondaryChallengeFromError(err);
-        if (challenge) {
-          setSecondaryChallenge(challenge);
-          return {
-            ok: false,
-            code: 'secondary_mfa_required',
-            error: 'Complete secondary verification to continue.',
-          };
-        }
-      }
-      if (err.code === 'post_recovery_cooldown') {
-        const until = extractApiErrorDetails(err)?.cooldown_until ?? null;
-        if (until) {
-          useAccountRecoveryStore
-            .getState()
-            .setCooldown(until, 'post_recovery_cooldown');
-        }
-        clearSensitiveState();
-        setError('Email changes are temporarily paused after account recovery.');
-        return { ok: false, code: 'post_recovery_cooldown' };
-      }
-      if (
-        err.code === 'sso_reauth_required' ||
-        err.code === 'sso_reauth_not_allowed'
-      ) {
-        clearSensitiveState();
-        const msg = ssoReauthGuidanceMessage();
-        setError(msg);
-        return { ok: false, code: err.code, error: msg };
-      }
+      const handled = handleBeginForbidden(err);
+      if (handled) return handled;
     }
     if (err instanceof ApiError && err.status === 401) {
       setCurrentPassword('');
@@ -275,20 +262,16 @@ function AccountSettingsForm({
     if (!api || busyRef.current || cooldown.active) {
       return { ok: false, error: 'Cannot update email right now.' };
     }
-    const trimmedEmail = newEmail.trim();
-    if (!trimmedEmail || !trimmedEmail.includes('@')) {
-      setError('Enter a valid new email address.');
-      return { ok: false, error: 'Enter a valid new email address.' };
+    const validated = validateBeginEmailInputs(
+      newEmail,
+      currentPassword,
+      profile,
+    );
+    if (!validated.ok) {
+      setError(validated.error);
+      return { ok: false, error: validated.error };
     }
-    if (!currentPassword) {
-      setError('Enter your current password.');
-      return { ok: false, error: 'Enter your current password.' };
-    }
-    const signInName = profile?.email ?? profile?.username ?? '';
-    if (!signInName) {
-      setError('Could not determine your account identifier.');
-      return { ok: false, error: 'Account identifier unavailable.' };
-    }
+    const { trimmedEmail, signInName } = validated;
 
     busyRef.current = true;
     setWorking(true);
@@ -396,7 +379,7 @@ function AccountSettingsForm({
 
   const handleSendSecondaryCode = async (req: SendSecondaryCodeRequest) => {
     if (!api) throw new Error('Session unavailable.');
-    const resp = await api.sendSecondaryMfaCode(toSendSecondaryRequest(req));
+    const resp = await api.sendSecondaryMfaCode(toSendSecondaryMfaRequest(req));
     return { retry_after: resp.retry_after };
   };
 
@@ -495,7 +478,8 @@ function AccountSettingsForm({
               }}
               busy={working}
             />
-          ) : step === 'begin' ? (
+          ) : null}
+          {!secondaryChallenge && step === 'begin' ? (
             <View style={styles.form}>
               <TextInput
                 accessibilityLabel="New email address"
@@ -571,7 +555,7 @@ function AccountSettingsForm({
               >
                 {working ? (
                   <ActivityIndicator color={theme.onAccent} />
-                ) : (
+                      ) : (
                   <Text
                     style={[bodyFontStyle(15, true), { color: theme.onAccent }]}
                   >
@@ -580,7 +564,8 @@ function AccountSettingsForm({
                 )}
               </Pressable>
             </View>
-          ) : (
+          ) : null}
+          {!secondaryChallenge && step === 'confirm' ? (
             <View style={styles.form}>
               <Text
                 style={[
@@ -628,7 +613,7 @@ function AccountSettingsForm({
               >
                 {working ? (
                   <ActivityIndicator color={theme.onAccent} />
-                ) : (
+                      ) : (
                   <Text
                     style={[bodyFontStyle(15, true), { color: theme.onAccent }]}
                   >
@@ -654,7 +639,7 @@ function AccountSettingsForm({
                 </Text>
               </Pressable>
             </View>
-          )}
+          ) : null}
 
           {notice ? (
             <Text style={[bodyFontStyle(13.5), { color: theme.success }]}>

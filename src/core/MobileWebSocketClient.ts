@@ -552,6 +552,31 @@ export class MobileWebSocketClient {
     return ticket;
   }
 
+  private handleTicketError(err: unknown): void {
+    if (err instanceof ApiError && err.status === 403) {
+      if (err.code === 'account_in_recovery') {
+        this.haltWithError();
+        const callback =
+          this.onAccountInRecovery ?? this.api.onAccountInRecovery;
+        callback?.(this.api.apiBase, err.details?.portal_url ?? null);
+        return;
+      }
+      if (err.code === 'CLIENT_VERSION_TOO_OLD') {
+        this.haltWithError();
+        this.onClientVersionTooOld?.(err);
+        return;
+      }
+    }
+    this.scheduleReconnect();
+  }
+
+  private haltWithError(): void {
+    this.terminalHalted = true;
+    this.clearReconnectTimer();
+    this.clearOverloadTimer();
+    this.setState('error');
+  }
+
   private async openAttempt(
     accessToken: string,
     generation: number,
@@ -566,27 +591,7 @@ export class MobileWebSocketClient {
       if (myAttempt !== this.attemptId || this.explicitDisconnect) {
         return;
       }
-      if (err instanceof ApiError && err.status === 403) {
-        if (err.code === 'account_in_recovery') {
-          this.terminalHalted = true;
-          this.clearReconnectTimer();
-          this.clearOverloadTimer();
-          this.setState('error');
-          const callback =
-            this.onAccountInRecovery ?? this.api.onAccountInRecovery;
-          callback?.(this.api.apiBase, err.details?.portal_url ?? null);
-          return;
-        }
-        if (err.code === 'CLIENT_VERSION_TOO_OLD') {
-          this.terminalHalted = true;
-          this.clearReconnectTimer();
-          this.clearOverloadTimer();
-          this.setState('error');
-          this.onClientVersionTooOld?.(err);
-          return;
-        }
-      }
-      this.scheduleReconnect();
+      this.handleTicketError(err);
       return;
     }
 

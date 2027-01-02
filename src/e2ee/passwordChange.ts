@@ -263,9 +263,10 @@ function extractStructuredApiError(error: unknown): StructuredApiError | null {
     return null;
   }
   const code = optionalNonEmptyString(record.code);
-  const message =
-    optionalNonEmptyString(record.message) ??
-    `Concord API ${status}${code ? ` ${code}` : ''}`;
+  const fallbackMessage = code
+    ? `Concord API ${status} ${code}`
+    : `Concord API ${status}`;
+  const message = optionalNonEmptyString(record.message) ?? fallbackMessage;
   return {
     status,
     code,

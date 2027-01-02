@@ -13,15 +13,10 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import type {
-  ApiErrorDetails,
-  SendSecondaryMFARequest,
-} from '../../core/accountAuthContracts';
 import { isRegistrationPasswordValid } from '../../core/registration';
 import {
   performForgotPasswordReset,
   type SecondaryMFACredential,
-  type SecondaryMFARequiredInfo,
 } from '../../e2ee/passwordChange';
 import { fetchCredentialSettings } from '../../e2ee/splitCredential';
 import { useActivePostRecoveryCooldown } from '../../hooks/useActivePostRecoveryCooldown';
@@ -30,14 +25,18 @@ import { useAccountRecoveryStore } from '../../stores/accountRecoveryStore';
 import { useProfileStore } from '../../stores/profileStore';
 import { useSecurityStore } from '../../stores/securityStore';
 import { bodyFontStyle, radii, useTheme } from '../theme';
+import {
+  buildOptionalMfaArgs,
+  extractSecondaryChallenge,
+  getSsoReauthGuidance,
+  type SecondaryChallengeState,
+  toSendSecondaryMfaRequest,
+} from './accountSettingsShared';
 import { PostRecoveryCooldownBanner } from './PostRecoveryCooldownBanner';
 import {
-  type SecondaryBackupEmail,
-  type SecondaryMfaMethod,
   type SecondaryMfaResult,
   SecondaryMfaStep,
   type SecondaryMfaSubmission,
-  type SecondaryPhoneMfa,
   type SendSecondaryCodeRequest,
 } from './SecondaryMfaStep';
 
@@ -46,47 +45,13 @@ export interface ForgotPasswordInSessionFlowProps {
   readonly onComplete?: () => void;
 }
 
-interface SecondaryChallengeState {
-  readonly challengeId: string;
-  readonly methods: ReadonlyArray<SecondaryMfaMethod>;
-  readonly backupEmails: ReadonlyArray<SecondaryBackupEmail>;
-  readonly phoneMfa: SecondaryPhoneMfa | null;
-}
-
 const WEAK_PASSWORD_MESSAGE =
   'Use at least 12 characters and three of these: uppercase letters, lowercase letters, numbers, special characters.';
 
 const DATA_LOSS_LABEL =
   'I understand resetting my password without my old password resets my encrypted keys and clears older encrypted history';
 
-const SSO_REAUTH_GUIDANCE =
-  'Your account requires single sign-on verification. Complete this reset on the web Recovery Portal or Desktop app.';
-
-function extractSecondaryChallenge(
-  details: SecondaryMFARequiredInfo,
-): SecondaryChallengeState | null {
-  const raw = details.raw as ApiErrorDetails | undefined;
-  const challengeId = raw?.secondary_challenge_id ?? details.challenge_id ?? '';
-  const methods = raw?.secondary_methods ?? details.methods ?? [];
-  if (!challengeId || methods.length === 0) return null;
-  return {
-    challengeId,
-    methods,
-    backupEmails: raw?.backup_emails ?? [],
-    phoneMfa: raw?.phone_mfa ?? null,
-  };
-}
-
-function toSendSecondaryRequest(
-  req: SendSecondaryCodeRequest,
-): SendSecondaryMFARequest {
-  return {
-    secondary_challenge_id: req.challenge_id,
-    method: req.method,
-    ...(req.backup_email_id ? { backup_email_id: req.backup_email_id } : {}),
-    ...(req.route ? { route: req.route } : {}),
-  };
-}
+const SSO_REAUTH_GUIDANCE = getSsoReauthGuidance('reset your password');
 
 function validateResetInputs(
   emailCode: string,
@@ -242,20 +207,11 @@ function ForgotPasswordInSessionForm({
   };
 
   const applyOutcome = async (
-    result: Awaited<ReturnType<typeof performForgotPasswordReset>>,
+    result: Exclude<
+      Awaited<ReturnType<typeof performForgotPasswordReset>>,
+      { kind: 'accepted' }
+    >,
   ): Promise<SecondaryMfaResult> => {
-    if (result.kind === 'accepted') {
-      const ok = await useSession
-        .getState()
-        .completeForgotPasswordReset(result);
-      if (mountedRef.current) {
-        clearSensitiveState();
-        if (ok) {
-          onComplete?.();
-        }
-      }
-      return { ok };
-    }
     if (result.kind === 'secondary_mfa_required') {
       const challenge = extractSecondaryChallenge(result.details);
       if (challenge) {
@@ -343,13 +299,7 @@ function ForgotPasswordInSessionForm({
           challenge_id: challengeId,
           code: emailCode.trim(),
         },
-        ...(mfaCode.trim() ? { mfaCode: mfaCode.trim() } : {}),
-        ...(secondary
-          ? {
-              secondaryChallengeId: secondary.challengeId,
-              secondaryMfa: secondary.credential,
-            }
-          : {}),
+        ...buildOptionalMfaArgs(mfaCode, secondary),
       });
       if (result.kind === 'accepted') {
         const ok = await useSession
@@ -384,7 +334,7 @@ function ForgotPasswordInSessionForm({
 
   const handleSendSecondaryCode = async (req: SendSecondaryCodeRequest) => {
     if (!api) throw new Error('Session unavailable.');
-    const resp = await api.sendSecondaryMfaCode(toSendSecondaryRequest(req));
+    const resp = await api.sendSecondaryMfaCode(toSendSecondaryMfaRequest(req));
     return { retry_after: resp.retry_after };
   };
 
@@ -424,7 +374,8 @@ function ForgotPasswordInSessionForm({
           }}
           busy={working}
         />
-      ) : step === 'send' ? (
+      ) : null}
+      {!secondaryChallenge && step === 'send' ? (
         <View style={styles.form}>
           <Text
             style={[
@@ -453,14 +404,15 @@ function ForgotPasswordInSessionForm({
           >
             {working ? (
               <ActivityIndicator color={theme.onAccent} />
-            ) : (
+                  ) : (
               <Text style={[bodyFontStyle(15, true), { color: theme.onAccent }]}>
                 Send verification code
               </Text>
             )}
           </Pressable>
         </View>
-      ) : (
+      ) : null}
+      {!secondaryChallenge && step === 'reset' ? (
         <View style={styles.form}>
           <Text
             style={[
@@ -590,14 +542,14 @@ function ForgotPasswordInSessionForm({
           >
             {working ? (
               <ActivityIndicator color={theme.text} />
-            ) : (
+                  ) : (
               <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
                 Reset password
               </Text>
             )}
           </Pressable>
         </View>
-      )}
+      ) : null}
 
       {error ? (
         <Text

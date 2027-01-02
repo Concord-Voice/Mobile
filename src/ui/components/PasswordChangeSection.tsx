@@ -14,46 +14,36 @@ import {
   View,
 } from 'react-native';
 import { publicKeySpki } from '../../ConcordCrypto';
-import type {
-  ApiErrorDetails,
-  SendSecondaryMFARequest,
-} from '../../core/accountAuthContracts';
 import { isRegistrationPasswordValid } from '../../core/registration';
 import { isSsoSupported } from '../../core/sso';
 import {
   performPasswordChange,
   type SecondaryMFACredential,
-  type SecondaryMFARequiredInfo,
 } from '../../e2ee/passwordChange';
 import { useActivePostRecoveryCooldown } from '../../hooks/useActivePostRecoveryCooldown';
 import { describeError, useSession } from '../../state/session';
 import { useAccountRecoveryStore } from '../../stores/accountRecoveryStore';
-import {
-  type CurrentUserProfile,
-  useProfileStore,
-} from '../../stores/profileStore';
+import { useProfileStore } from '../../stores/profileStore';
 import { useSecurityStore } from '../../stores/securityStore';
 import { bodyFontStyle, radii, useTheme } from '../theme';
+import {
+  buildOptionalMfaArgs,
+  extractSecondaryChallenge,
+  getSsoReauthGuidance,
+  isSsoOnlyAccount,
+  type SecondaryChallengeState,
+  toSendSecondaryMfaRequest,
+} from './accountSettingsShared';
 import { PostRecoveryCooldownBanner } from './PostRecoveryCooldownBanner';
 import {
-  type SecondaryBackupEmail,
-  type SecondaryMfaMethod,
   type SecondaryMfaResult,
   SecondaryMfaStep,
   type SecondaryMfaSubmission,
-  type SecondaryPhoneMfa,
   type SendSecondaryCodeRequest,
 } from './SecondaryMfaStep';
 
 export interface PasswordChangeSectionProps {
   readonly onOpenForgotPassword: () => void;
-}
-
-interface SecondaryChallengeState {
-  readonly challengeId: string;
-  readonly methods: ReadonlyArray<SecondaryMfaMethod>;
-  readonly backupEmails: ReadonlyArray<SecondaryBackupEmail>;
-  readonly phoneMfa: SecondaryPhoneMfa | null;
 }
 
 interface PasswordChangeScope {
@@ -69,18 +59,7 @@ interface PasswordChangeScope {
 const WEAK_PASSWORD_MESSAGE =
   'Use at least 12 characters and three of these: uppercase letters, lowercase letters, numbers, special characters.';
 
-const SSO_REAUTH_GUIDANCE =
-  'Your account uses single sign-on. Change your password with your identity provider, or use the web Recovery Portal or Desktop app to complete this change.';
-
-function isSsoOnlyProfile(profile: CurrentUserProfile | null): boolean {
-  if (!profile) return false;
-  if (profile.hasPassword === false) return true;
-  const provider = profile.authProvider?.toLowerCase();
-  return (
-    (provider === 'google' || provider === 'apple') &&
-    profile.hasPassword !== true
-  );
-}
+const SSO_REAUTH_GUIDANCE = getSsoReauthGuidance('update your password');
 
 function validatePasswordChangeInputs(
   currentPassword: string,
@@ -97,32 +76,6 @@ function validatePasswordChangeInputs(
     return 'New passwords do not match.';
   }
   return null;
-}
-
-function extractSecondaryChallenge(
-  details: SecondaryMFARequiredInfo,
-): SecondaryChallengeState | null {
-  const raw = details.raw as ApiErrorDetails | undefined;
-  const challengeId = raw?.secondary_challenge_id ?? details.challenge_id ?? '';
-  const methods = raw?.secondary_methods ?? details.methods ?? [];
-  if (!challengeId || methods.length === 0) return null;
-  return {
-    challengeId,
-    methods,
-    backupEmails: raw?.backup_emails ?? [],
-    phoneMfa: raw?.phone_mfa ?? null,
-  };
-}
-
-function toSendSecondaryRequest(
-  req: SendSecondaryCodeRequest,
-): SendSecondaryMFARequest {
-  return {
-    secondary_challenge_id: req.challenge_id,
-    method: req.method,
-    ...(req.backup_email_id ? { backup_email_id: req.backup_email_id } : {}),
-    ...(req.route ? { route: req.route } : {}),
-  };
 }
 
 function formatRefusedMessage(status: number, fallback: string): string {
@@ -267,7 +220,7 @@ function PasswordChangeForm({
     }
   }, [locked]);
 
-  if (isSsoOnlyProfile(profile)) {
+  if (isSsoOnlyAccount(profile)) {
     return <SsoOnlyPasswordNotice />;
   }
 
@@ -282,20 +235,11 @@ function PasswordChangeForm({
   };
 
   const applyOutcome = async (
-    result: Awaited<ReturnType<typeof performPasswordChange>>,
+    result: Exclude<
+      Awaited<ReturnType<typeof performPasswordChange>>,
+      { kind: 'accepted' }
+    >,
   ): Promise<SecondaryMfaResult> => {
-    if (result.kind === 'accepted') {
-      const completed = await useSession
-        .getState()
-        .completePasswordChange(result);
-      if (mountedRef.current) {
-        clearSensitiveInputs();
-        if (completed) {
-          setNotice('Password updated.');
-        }
-      }
-      return { ok: completed };
-    }
     if (result.kind === 'secondary_mfa_required') {
       const challenge = extractSecondaryChallenge(result.details);
       if (challenge) {
@@ -381,13 +325,7 @@ function PasswordChangeForm({
         newPassword,
         privateKeyHandle: identity,
         publicKeySpki: spki,
-        ...(mfaCode.trim() ? { mfaCode: mfaCode.trim() } : {}),
-        ...(secondary
-          ? {
-              secondaryChallengeId: secondary.challengeId,
-              secondaryMfa: secondary.credential,
-            }
-          : {}),
+        ...buildOptionalMfaArgs(mfaCode, secondary),
       });
       if (result.kind === 'accepted') {
         const completed = await useSession
@@ -424,7 +362,7 @@ function PasswordChangeForm({
     if (!api) {
       throw new Error('Session unavailable.');
     }
-    const resp = await api.sendSecondaryMfaCode(toSendSecondaryRequest(req));
+    const resp = await api.sendSecondaryMfaCode(toSendSecondaryMfaRequest(req));
     return { retry_after: resp.retry_after };
   };
 

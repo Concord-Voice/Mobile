@@ -346,11 +346,15 @@ function SendCodeButton({
 function WebAuthnNotice({ hasAlternative }: Readonly<{ hasAlternative: boolean }>) {
   const theme = useTheme();
   const supported = isPasskeyMfaSupported();
-  const message = supported
-    ? 'Passkey verification is available on this device. Choose another factor above if you prefer a code.'
-    : hasAlternative
-      ? 'Passkeys are not supported on this device yet. Choose another verification method above, or complete this action on the web or Desktop app.'
-      : 'Passkeys are not supported on this device yet. Complete this action on the web or Desktop app.';
+  let message =
+    'Passkeys are not supported on this device yet. Complete this action on the web or Desktop app.';
+  if (supported) {
+    message =
+      'Passkey verification is available on this device. Choose another factor above if you prefer a code.';
+  } else if (hasAlternative) {
+    message =
+      'Passkeys are not supported on this device yet. Choose another verification method above, or complete this action on the web or Desktop app.';
+  }
   return (
     <View
       style={[
@@ -420,7 +424,7 @@ export function SecondaryMfaStep({
     if (!onSendCode || !activeMethod) return false;
     if (activeMethod === 'backup_email') return selectedEmailId.length > 0;
     if (activeMethod === 'phone') {
-      return Boolean(phoneMfa && phoneMfa.routes.includes(selectedRoute));
+      return Boolean(phoneMfa?.routes.includes(selectedRoute));
     }
     return false;
   };

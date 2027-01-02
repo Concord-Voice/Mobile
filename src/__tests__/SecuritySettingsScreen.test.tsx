@@ -502,7 +502,7 @@ describe('SecuritySettingsScreen', () => {
         .findByProps({ accessibilityLabel: 'Reset password' })
         .props.onPress();
     });
-    expect(hasText(tree, 'requires single sign-on verification')).toBe(true);
+    expect(hasText(tree, 'SSO re-authentication')).toBe(true);
 
     // ambiguous_failure
     mockedPerformForgotReset.mockResolvedValueOnce({
@@ -579,7 +579,7 @@ describe('SecuritySettingsScreen', () => {
         .findByProps({ accessibilityLabel: 'Update password' })
         .props.onPress();
     });
-    expect(hasText(tree, 'Your account uses single sign-on.')).toBe(true);
+    expect(hasText(tree, 'SSO re-authentication')).toBe(true);
 
     mockedPerformPasswordChange.mockResolvedValueOnce({
       kind: 'refused',

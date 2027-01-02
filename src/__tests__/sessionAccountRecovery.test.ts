@@ -406,8 +406,8 @@ describe('MobileWebSocketClient account_in_recovery handling', () => {
     jest.advanceTimersByTime(60_000);
     await Promise.resolve();
     expect(
-      (api as unknown as { fetchImpl: jest.Mock }).fetchImpl.mock.calls.length,
-    ).toBe(callsAfterHalt);
+      (api as unknown as { fetchImpl: jest.Mock }).fetchImpl.mock.calls,
+    ).toHaveLength(callsAfterHalt);
 
     client.disconnect();
     jest.useRealTimers();
