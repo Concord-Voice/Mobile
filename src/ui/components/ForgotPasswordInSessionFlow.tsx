@@ -90,6 +90,53 @@ interface ForgotPasswordInSessionFormProps {
   readonly onComplete?: () => void;
 }
 
+function ForgotPasswordSendStep({
+  disabled,
+  working,
+  onSend,
+}: Readonly<{
+  disabled: boolean;
+  working: boolean;
+  onSend: () => void;
+}>) {
+  const theme = useTheme();
+  return (
+    <View style={styles.form}>
+      <Text
+        style={[
+          bodyFontStyle(13.5),
+          styles.lineHeight,
+          { color: theme.textSecondary },
+        ]}
+      >
+        We can send a verification code to your account email address so you can
+        set a new password. Resetting without your old password will generate
+        new encrypted keys.
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Send verification code"
+        accessibilityState={{ disabled, busy: working }}
+        disabled={disabled}
+        onPress={onSend}
+        style={[
+          styles.primaryBtn,
+          { backgroundColor: theme.accent },
+          disabled && styles.disabled,
+        ]}
+      >
+        {working ? (
+          <ActivityIndicator color={theme.onAccent} />
+        ) : (
+          <Text style={[bodyFontStyle(15, true), { color: theme.onAccent }]}>
+            Send verification code
+          </Text>
+        )}
+      </Pressable>
+    </View>
+  );
+}
+
 function ForgotPasswordInSessionForm({
   api,
   onCancel,
@@ -329,41 +376,13 @@ function ForgotPasswordInSessionForm({
         />
       ) : null}
       {!secondaryChallenge && step === 'send' ? (
-        <View style={styles.form}>
-          <Text
-            style={[
-              bodyFontStyle(13.5),
-              styles.lineHeight,
-              { color: theme.textSecondary },
-            ]}
-          >
-            We can send a verification code to your account email address so you
-            can set a new password. Resetting without your old password will
-            generate new encrypted keys.
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Send verification code"
-            accessibilityState={{ disabled, busy: working }}
-            disabled={disabled}
-            onPress={() => {
-              handleSendEmailCode().catch(() => {});
-            }}
-            style={[
-              styles.primaryBtn,
-              { backgroundColor: theme.accent },
-              disabled && styles.disabled,
-            ]}
-          >
-            {working ? (
-              <ActivityIndicator color={theme.onAccent} />
-                  ) : (
-              <Text style={[bodyFontStyle(15, true), { color: theme.onAccent }]}>
-                Send verification code
-              </Text>
-            )}
-          </Pressable>
-        </View>
+        <ForgotPasswordSendStep
+          disabled={disabled}
+          working={working}
+          onSend={() => {
+            handleSendEmailCode().catch(() => {});
+          }}
+        />
       ) : null}
       {!secondaryChallenge && step === 'reset' ? (
         <View style={styles.form}>

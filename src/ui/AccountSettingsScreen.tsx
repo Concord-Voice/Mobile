@@ -113,6 +113,63 @@ interface AccountSettingsFormProps {
   readonly onBack: () => void;
 }
 
+function CurrentEmailCard({
+  profile,
+}: Readonly<{
+  profile:
+    | Readonly<{
+        email?: string;
+        emailVerified?: boolean;
+        pendingEmail?: string | null;
+      }>
+    | null;
+}>) {
+  const theme = useTheme();
+  const emailVerifiedLabel = profile?.emailVerified
+    ? 'Verified'
+    : 'Not verified';
+  return (
+    <View
+      style={[
+        styles.card,
+        { backgroundColor: theme.bgSecondary, borderColor: theme.border },
+      ]}
+    >
+      <Text style={[bodyFontStyle(12, true), { color: theme.textMuted }]}>
+        CURRENT EMAIL
+      </Text>
+      <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
+        {profile?.email ?? 'Unavailable'}
+      </Text>
+      <Text
+        style={[
+          bodyFontStyle(12.5, true),
+          {
+            color: profile?.emailVerified ? theme.success : theme.textMuted,
+          },
+        ]}
+      >
+        {emailVerifiedLabel}
+      </Text>
+      {profile?.pendingEmail ? (
+        <View
+          style={[
+            styles.pendingBadge,
+            {
+              backgroundColor: theme.bgTertiary,
+              borderColor: theme.border,
+            },
+          ]}
+        >
+          <Text style={[bodyFontStyle(12.5), { color: theme.textSecondary }]}>
+            Pending email: {profile.pendingEmail}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function AccountSettingsForm({
   api,
   identity,
@@ -358,9 +415,6 @@ function AccountSettingsForm({
   };
 
   const disabled = working || cooldown.active || !api;
-  const emailVerifiedLabel = profile?.emailVerified
-    ? 'Verified'
-    : 'Not verified';
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
@@ -386,44 +440,7 @@ function AccountSettingsForm({
       </View>
 
       <View style={styles.body}>
-        <View
-          style={[
-            styles.card,
-            { backgroundColor: theme.bgSecondary, borderColor: theme.border },
-          ]}
-        >
-          <Text style={[bodyFontStyle(12, true), { color: theme.textMuted }]}>
-            CURRENT EMAIL
-          </Text>
-          <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
-            {profile?.email ?? 'Unavailable'}
-          </Text>
-          <Text
-            style={[
-              bodyFontStyle(12.5, true),
-              {
-                color: profile?.emailVerified ? theme.success : theme.textMuted,
-              },
-            ]}
-          >
-            {emailVerifiedLabel}
-          </Text>
-          {profile?.pendingEmail ? (
-            <View
-              style={[
-                styles.pendingBadge,
-                {
-                  backgroundColor: theme.bgTertiary,
-                  borderColor: theme.border,
-                },
-              ]}
-            >
-              <Text style={[bodyFontStyle(12.5), { color: theme.textSecondary }]}>
-                Pending email: {profile.pendingEmail}
-              </Text>
-            </View>
-          ) : null}
-        </View>
+        <CurrentEmailCard profile={profile} />
 
         {cooldown.active ? (
           <PostRecoveryCooldownBanner cooldownUntil={cooldown.cooldownUntil} />
