@@ -171,6 +171,37 @@ function CurrentEmailCard({
   );
 }
 
+function resolveUpdateMode(
+  ssoOnly: boolean,
+  hasSecondary: boolean,
+  step: 'begin' | 'confirm',
+): 'sso' | 'mfa' | 'begin' | 'confirm' {
+  if (ssoOnly) return 'sso';
+  if (hasSecondary) return 'mfa';
+  return step;
+}
+
+function AccountSettingsHeader({ onBack }: Readonly<{ onBack: () => void }>) {
+  const theme = useTheme();
+  return (
+    <View style={[styles.header, { borderBottomColor: theme.border }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Back"
+        onPress={onBack}
+        hitSlop={10}
+        style={styles.backBtn}
+      >
+        <Icon name="chevron-left" size={20} color={theme.accent} />
+        <Text style={[bodyFontStyle(15, true), { color: theme.accent }]}>
+          Back
+        </Text>
+      </Pressable>
+      <Text style={[displayFontStyle(20), { color: theme.text }]}>Account</Text>
+    </View>
+  );
+}
+
 function AccountSettingsForm({
   api,
   identity,
@@ -431,30 +462,17 @@ function AccountSettingsForm({
   };
 
   const ssoOnly = isSsoOnlyAccount(profile);
+  const mode = resolveUpdateMode(ssoOnly, Boolean(secondaryChallenge), step);
   const disabled = working || cooldown.active || !api;
 
   return (
     <ScrollView contentContainerStyle={styles.content}>
-      <View style={[styles.header, { borderBottomColor: theme.border }]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          onPress={() => {
-            clearSensitiveState();
-            onBack();
-          }}
-          hitSlop={10}
-          style={styles.backBtn}
-        >
-          <Icon name="chevron-left" size={20} color={theme.accent} />
-          <Text style={[bodyFontStyle(15, true), { color: theme.accent }]}>
-            Back
-          </Text>
-        </Pressable>
-        <Text style={[displayFontStyle(20), { color: theme.text }]}>
-          Account
-        </Text>
-      </View>
+      <AccountSettingsHeader
+        onBack={() => {
+          clearSensitiveState();
+          onBack();
+        }}
+      />
 
       <View style={styles.body}>
         <CurrentEmailCard profile={profile} />
@@ -472,7 +490,7 @@ function AccountSettingsForm({
           <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
             Update Primary Email
           </Text>
-          {ssoOnly ? (
+          {mode === 'sso' ? (
             <Text
               style={[
                 bodyFontStyle(13.5),
@@ -483,7 +501,7 @@ function AccountSettingsForm({
               {getSsoReauthGuidance('change your primary email')}
             </Text>
           ) : null}
-          {!ssoOnly && secondaryChallenge ? (
+          {mode === 'mfa' && secondaryChallenge ? (
             <SecondaryMfaStep
               challengeId={secondaryChallenge.challengeId}
               methods={secondaryChallenge.methods}
@@ -498,7 +516,7 @@ function AccountSettingsForm({
               busy={working}
             />
           ) : null}
-          {!ssoOnly && !secondaryChallenge && step === 'begin' ? (
+          {mode === 'begin' ? (
             <View style={styles.form}>
               <AccountFormInput
                 label="New email address"
@@ -549,7 +567,7 @@ function AccountSettingsForm({
               </Pressable>
             </View>
           ) : null}
-          {!ssoOnly && !secondaryChallenge && step === 'confirm' ? (
+          {mode === 'confirm' ? (
             <View style={styles.form}>
               <Text
                 style={[
