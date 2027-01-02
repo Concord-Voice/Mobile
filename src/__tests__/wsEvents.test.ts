@@ -33,6 +33,27 @@ describe('WebSocketEventSchema', () => {
     ['heartbeat_ack', { type: 'heartbeat_ack', data: {} }],
     ['auth_renew_result (ok)', { type: 'auth_renew_result', data: { ok: true } }],
     ['auth_renew_result (rejected)', { type: 'auth_renew_result', data: { ok: false } }],
+    [
+      'channel_permissions_updated',
+      {
+        type: 'channel_permissions_updated',
+        data: { server_id: UUID1, channel_ids: [UUID2] },
+      },
+    ],
+    [
+      'ownership_transferred',
+      {
+        type: 'ownership_transferred',
+        data: { server_id: UUID1, old_owner_id: UUID2, new_owner_id: UUID3 },
+      },
+    ],
+    [
+      'ownership_transfer_reversed',
+      {
+        type: 'ownership_transfer_reversed',
+        data: { server_id: UUID1, owner_id: UUID2 },
+      },
+    ],
   ])('parses valid envelope event: %s', (_label, payload) => {
     const result = WebSocketEventSchema.safeParse(payload);
     expect(result.success).toBe(true);

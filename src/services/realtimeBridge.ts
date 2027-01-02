@@ -14,6 +14,7 @@ import { useChatStore } from '../stores/chatStore';
 import { useDMStore } from '../stores/dmStore';
 import { type Friend, useFriendStore } from '../stores/friendStore';
 import { useMemberStore } from '../stores/memberStore';
+import { usePermissionStore } from '../stores/permissionStore';
 import { sanitizeProfileImageUrl } from '../stores/profileStore';
 import { type ShellConnectionState, useUIStore } from '../stores/uiStore';
 import type { PresenceStatus } from '../types/auth';
@@ -618,6 +619,34 @@ export function attachRealtimeBridge(
       }
     }),
     ws.on('dm_unread_notify', event => handleDmUnreadNotify(event, api)),
+    ws.on('role_updated', event => {
+      usePermissionStore.getState().clearServer(event.data.server_id);
+    }),
+    ws.on('role_deleted', event => {
+      usePermissionStore.getState().clearServer(event.data.server_id);
+    }),
+    ws.on('role_assigned', event => {
+      if (event.data.user_id === safeSelfUserId(api)) {
+        usePermissionStore.getState().clearServer(event.data.server_id);
+      }
+    }),
+    ws.on('role_unassigned', event => {
+      if (event.data.user_id === safeSelfUserId(api)) {
+        usePermissionStore.getState().clearServer(event.data.server_id);
+      }
+    }),
+    ws.on('channel_permissions_updated', event => {
+      const store = usePermissionStore.getState();
+      for (const channelId of event.data.channel_ids) {
+        store.clearChannel(channelId);
+      }
+    }),
+    ws.on('ownership_transferred', event => {
+      usePermissionStore.getState().clearServer(event.data.server_id);
+    }),
+    ws.on('ownership_transfer_reversed', event => {
+      usePermissionStore.getState().clearServer(event.data.server_id);
+    }),
     ws.on('key_needed', () => {
       // Fail closed until a RecipientKeyGate authenticates pending recipients.
       if (!e2eeService.hasRecipientKeyGate()) {
