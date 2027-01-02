@@ -140,6 +140,7 @@ export function ContentReportModal({
   const screenshotsRef = useRef<ScreenshotItem[]>([]);
   screenshotsRef.current = screenshots;
   const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const nextShotIdRef = useRef(0);
   const sessionGenRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -247,7 +248,8 @@ export function ContentReportModal({
       return;
     }
 
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    nextShotIdRef.current += 1;
+    const id = `shot-${Date.now()}-${nextShotIdRef.current}`;
     const item: ScreenshotItem = {
       id,
       name: picked.name || 'screenshot.png',

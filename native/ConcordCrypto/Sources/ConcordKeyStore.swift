@@ -1056,7 +1056,18 @@ public final class ConcordAttachmentFiles {
   }
 
   public func delete(uri: String) throws {
-    let file = try plaintext(uri)
+    guard let url = URL(string: uri), url.isFileURL else { throw ConcordCryptoError.invalidInput }
+    let file = url.resolvingSymlinksInPath().standardizedFileURL
+    let parentPath = file.deletingLastPathComponent().path
+    let cacheDirPath = directory.resolvingSymlinksInPath().standardizedFileURL.path
+    let pickedDirPath = FileManager.default.temporaryDirectory
+      .appendingPathComponent("concord-picked", isDirectory: true)
+      .resolvingSymlinksInPath().standardizedFileURL.path
+    guard file.pathExtension != "enc",
+      parentPath == cacheDirPath || parentPath == pickedDirPath
+    else {
+      throw ConcordCryptoError.invalidInput
+    }
     try? FileManager.default.removeItem(at: file)
   }
 

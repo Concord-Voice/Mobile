@@ -1264,6 +1264,12 @@ export class ConcordApi {
       }
       return capabilities;
     } catch (error) {
+      if (this._authGeneration === authGeneration) {
+        this.contentReportingCapability = {
+          authGeneration,
+          supported: false,
+        };
+      }
       if (signal?.aborted) throw error;
       if (abort.signal.aborted) {
         throw new Error('Concord API request timed out');
