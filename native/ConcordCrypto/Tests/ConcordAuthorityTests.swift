@@ -364,18 +364,26 @@ final class ConcordAuthorityTests: XCTestCase {
   }
 
   func testRsaPssSha256SignAndVerifyRoundTrip() throws {
-    let created = try ConcordCrypto.generateIdentity()
+    let service = ConcordCryptoService()
+    defer { service.store.releaseAll() }
+    let created = try service.createIdentityKey()
+    let privateKeyHandle = try XCTUnwrap(created["privateKeyHandle"])
+    let spkiBase64 = try XCTUnwrap(created["publicKeySpkiBase64"])
     let message = Data("report/v1\ncanonical_version=1".utf8)
-    let signature = try ConcordAuthorityCrypto.signRsaPssSha256(
-      privateKey: created.privateKey, message: message)
+    let messageBase64 = message.base64EncodedString()
+    let signatureBase64 = try service.signRsaPssSha256(
+      privateKeyHandle: privateKeyHandle, messageBase64: messageBase64)
+    let signature = try XCTUnwrap(Data(base64Encoded: signatureBase64))
     XCTAssertEqual(signature.count, ConcordAuthorityCrypto.rsaPssSigLength)
     XCTAssertTrue(
-      ConcordAuthorityCrypto.verifyRsaPssSha256(
-        spki: created.spki, message: message, signature: signature))
+      try service.verifyRsaPssSha256(
+        spkiBase64: spkiBase64, messageBase64: messageBase64, signatureBase64: signatureBase64))
     var tampered = message
     tampered[0] ^= 0x01
     XCTAssertFalse(
-      ConcordAuthorityCrypto.verifyRsaPssSha256(
-        spki: created.spki, message: tampered, signature: signature))
+      try service.verifyRsaPssSha256(
+        spkiBase64: spkiBase64,
+        messageBase64: tampered.base64EncodedString(),
+        signatureBase64: signatureBase64))
   }
 }
