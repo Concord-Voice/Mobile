@@ -1,6 +1,12 @@
 import { ApiError } from '../core/ConcordApi';
 import { SignInStoppedError } from '../e2ee/accountMemory';
 import {
+  type BlobDomain,
+  fetchBlobRowForRotation,
+  type RotationFetchResult,
+} from '../e2ee/blobTransport';
+import type { E2EEService } from '../e2ee/e2eeService';
+import {
   type PasswordChangeApiLike,
   performForgotPasswordReset,
   performPasswordChange,
@@ -13,10 +19,18 @@ import {
   spkiOf,
 } from './support/splitCrypto';
 
-jest.mock(
-  '../ConcordCrypto',
-  () => jest.requireActual('./support/splitCrypto').native,
-);
+jest.mock('../ConcordCrypto', () => ({
+  ...jest.requireActual('./support/splitCrypto').native,
+  encryptBlob: jest.fn(async (plaintext: string, keyHandle: string) =>
+    `enc:${keyHandle}:${plaintext}`,
+  ),
+}));
+
+jest.mock('../e2ee/blobTransport', () => ({
+  fetchBlobRowForRotation: jest.fn(),
+}));
+
+const mockedFetchBlob = jest.mocked(fetchBlobRowForRotation);
 
 const ORIGIN = 'https://c.test';
 const REALM = '11111111-1111-4111-8111-111111111111';
@@ -316,6 +330,121 @@ describe('passwordChange', () => {
       const res2 = await performPasswordChange(input);
       expect(res1.kind).toBe('ambiguous_failure');
       expect(res2.kind).toBe('ambiguous_failure');
+      expect(live.size).toBe(1);
+    });
+
+    it('rotates all 5 sync domains when e2ee is initialized and omits absent presence_override', async () => {
+      const api = makeMockApi();
+      const id = identityOf('account-key-sync');
+      const e2ee = {
+        isInitialized: true,
+        hasPreferencesKey: true,
+      } as unknown as E2EEService;
+      const byDomain: Record<BlobDomain, RotationFetchResult> = {
+        user_preferences: { kind: 'present', version: 2, plaintext: { theme: 'dark' } },
+        saved_gifs: { kind: 'absent' },
+        friend_organization: { kind: 'undecryptable', version: 4 },
+        presence_override_preferences: { kind: 'absent' },
+        link_preview_policy: { kind: 'present', version: 1, plaintext: { enabled: false } },
+      };
+      mockedFetchBlob.mockImplementation(async (_api, _e2ee, domain) => byDomain[domain]);
+
+      const result = await performPasswordChange({
+        api,
+        savedServer: makeSavedServer(),
+        assertCurrent: () => {},
+        signInName: 'alice@example.test',
+        currentPassword: CURRENT_PW,
+        newPassword: NEW_PW,
+        privateKeyHandle: id.privateKeyHandle,
+        publicKeySpki: spkiOf('account-key-sync'),
+        e2ee,
+      });
+
+      expect(result.kind).toBe('accepted');
+      if (result.kind !== 'accepted') return;
+      expect(mockedFetchBlob).toHaveBeenCalledTimes(5);
+      const sentBody = api.changePassword.mock.calls[0][0];
+      expect(sentBody.sync_domains).toEqual({
+        preferences: {
+          expected_version: 2,
+          encrypted_data: `enc:${result.preferencesKeyHandle}:{"theme":"dark"}`,
+        },
+        saved_gifs: { expected_version: 0 },
+        friend_organization: { expected_version: 4 },
+        link_preview_policy: {
+          expected_version: 1,
+          encrypted_data: `enc:${result.preferencesKeyHandle}:{"enabled":false}`,
+        },
+      });
+      expect(sentBody).not.toHaveProperty('presence_override');
+    });
+
+    it('includes presence_override when non-absent during sync domain rotation', async () => {
+      const api = makeMockApi();
+      const id = identityOf('account-key-presence');
+      const e2ee = {
+        isInitialized: true,
+        hasPreferencesKey: true,
+      } as unknown as E2EEService;
+      mockedFetchBlob.mockImplementation(async (_api, _e2ee, domain) =>
+        domain === 'presence_override_preferences'
+          ? { kind: 'present', version: 3, plaintext: { text: 'BRB' } }
+          : { kind: 'absent' },
+      );
+
+      const result = await performPasswordChange({
+        api,
+        savedServer: makeSavedServer(),
+        assertCurrent: () => {},
+        signInName: 'alice@example.test',
+        currentPassword: CURRENT_PW,
+        newPassword: NEW_PW,
+        privateKeyHandle: id.privateKeyHandle,
+        publicKeySpki: spkiOf('account-key-presence'),
+        e2ee,
+      });
+
+      expect(result.kind).toBe('accepted');
+      if (result.kind !== 'accepted') return;
+      const sentBody = api.changePassword.mock.calls[0][0];
+      expect(sentBody.presence_override).toEqual({
+        expected_version: 3,
+        encrypted_data: `enc:${result.preferencesKeyHandle}:{"text":"BRB"}`,
+      });
+    });
+
+    it('aborts and releases handles when any sync domain fetch returns error', async () => {
+      const api = makeMockApi();
+      const id = identityOf('account-key-sync-err');
+      const e2ee = {
+        isInitialized: true,
+        hasPreferencesKey: true,
+      } as unknown as E2EEService;
+      mockedFetchBlob.mockImplementation(async (_api, _e2ee, domain) =>
+        domain === 'saved_gifs' ? { kind: 'error' } : { kind: 'absent' },
+      );
+
+      const result = await performPasswordChange({
+        api,
+        savedServer: makeSavedServer(),
+        assertCurrent: () => {},
+        signInName: 'alice@example.test',
+        currentPassword: CURRENT_PW,
+        newPassword: NEW_PW,
+        privateKeyHandle: id.privateKeyHandle,
+        publicKeySpki: spkiOf('account-key-sync-err'),
+        e2ee,
+      });
+
+      expect(result).toEqual({
+        kind: 'refused',
+        status: 0,
+        code: 'sync_domain_fetch_failed',
+        message:
+          'Could not fetch encrypted settings for rotation. Check your connection and retry.',
+      });
+      expect(api.changePassword).not.toHaveBeenCalled();
       expect(live.size).toBe(1);
     });
 

@@ -86,6 +86,7 @@ describe('SecuritySettingsScreen', () => {
   let completePasswordChange: jest.Mock;
   let completeForgotPasswordReset: jest.Mock;
   let failClosedToReauth: jest.Mock;
+  let enterAccountRecoveryLockdown: jest.Mock;
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -96,6 +97,7 @@ describe('SecuritySettingsScreen', () => {
     completePasswordChange = jest.fn(async () => true);
     completeForgotPasswordReset = jest.fn(async () => true);
     failClosedToReauth = jest.fn(async () => undefined);
+    enterAccountRecoveryLockdown = jest.fn(async () => undefined);
 
     useSession.setState({
       api: api as unknown as ReturnType<typeof useSession.getState>['api'],
@@ -109,6 +111,7 @@ describe('SecuritySettingsScreen', () => {
       completePasswordChange,
       completeForgotPasswordReset,
       failClosedToReauth,
+      enterAccountRecoveryLockdown,
     } as Partial<ReturnType<typeof useSession.getState>>);
 
     useProfileStore.setState({
@@ -243,7 +246,10 @@ describe('SecuritySettingsScreen', () => {
         .props.onPress();
     });
     expect(mockedPerformPasswordChange).toHaveBeenCalledTimes(1);
-    expect(completePasswordChange).toHaveBeenCalledWith({ kind: 'accepted' });
+    expect(completePasswordChange).toHaveBeenCalledWith(
+      { kind: 'accepted' },
+      api,
+    );
     expect(hasText(tree, 'Password updated.')).toBe(true);
 
     // 401 clears current password
@@ -317,6 +323,7 @@ describe('SecuritySettingsScreen', () => {
     });
     expect(failClosedToReauth).toHaveBeenCalledWith(
       'State uncertain, please sign in again.',
+      api,
     );
 
     // post_recovery_cooldown updates useAccountRecoveryStore
@@ -404,9 +411,10 @@ describe('SecuritySettingsScreen', () => {
         },
       }),
     );
-    expect(completeForgotPasswordReset).toHaveBeenCalledWith({
-      kind: 'accepted',
-    });
+    expect(completeForgotPasswordReset).toHaveBeenCalledWith(
+      { kind: 'accepted' },
+      api,
+    );
     // Returns back to PasswordChangeSection after completion
     expect(hasText(tree, 'Change Password')).toBe(true);
 
@@ -517,6 +525,7 @@ describe('SecuritySettingsScreen', () => {
     });
     expect(failClosedToReauth).toHaveBeenCalledWith(
       'Please sign in again after reset.',
+      api,
     );
 
     // cooldown
@@ -756,6 +765,81 @@ describe('SecuritySettingsScreen', () => {
     // Returns to 'send' step on lock
     expect(hasText(tree, 'Send verification code')).toBe(true);
     expect(hasText(tree, 'Email verification code')).toBe(false);
+
+    await act(async () => {
+      tree.unmount();
+    });
+  });
+
+  it('enters scoped recovery lockdown on in_recovery in both password change and forgot-password flows', async () => {
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <SecuritySettingsScreen onBack={jest.fn()} />,
+      );
+    });
+
+    mockedPerformPasswordChange.mockResolvedValueOnce({
+      kind: 'in_recovery',
+    } as Awaited<ReturnType<typeof performPasswordChange>>);
+    await act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Current password' })
+        .props.onChangeText('OldStrongPass!1');
+      tree.root
+        .findByProps({ accessibilityLabel: 'New password' })
+        .props.onChangeText(STRONG_PASSWORD);
+      tree.root
+        .findByProps({ accessibilityLabel: 'Confirm new password' })
+        .props.onChangeText(STRONG_PASSWORD);
+    });
+    await act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Update password' })
+        .props.onPress();
+    });
+    expect(enterAccountRecoveryLockdown).toHaveBeenCalledWith(
+      'https://chat.example.com',
+      null,
+      api,
+    );
+
+    enterAccountRecoveryLockdown.mockClear();
+    mockedPerformForgotReset.mockResolvedValueOnce({
+      kind: 'in_recovery',
+    } as Awaited<ReturnType<typeof performForgotPasswordReset>>);
+    await act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Forgot your password?' })
+        .props.onPress();
+    });
+    await act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Send verification code' })
+        .props.onPress();
+    });
+    await act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Email verification code' })
+        .props.onChangeText('778899');
+      tree.root
+        .findByProps({ accessibilityLabel: 'New password' })
+        .props.onChangeText(STRONG_PASSWORD);
+      tree.root
+        .findByProps({ accessibilityLabel: 'Confirm new password' })
+        .props.onChangeText(STRONG_PASSWORD);
+      tree.root.findByProps({ accessibilityRole: 'checkbox' }).props.onPress();
+    });
+    await act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Reset password' })
+        .props.onPress();
+    });
+    expect(enterAccountRecoveryLockdown).toHaveBeenCalledWith(
+      'https://chat.example.com',
+      null,
+      api,
+    );
 
     await act(async () => {
       tree.unmount();

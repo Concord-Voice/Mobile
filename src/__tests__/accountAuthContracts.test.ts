@@ -152,6 +152,18 @@ describe('accountAuthContracts', () => {
           error_code: 'account_in_recovery',
         }),
       ).toBe(true);
+      expect(
+        isAccountInRecoveryBody({
+          code: 'account_in_recovery',
+          portal_url: null,
+        }),
+      ).toBe(true);
+      expect(
+        isAccountInRecoveryBody({
+          error_code: 'account_in_recovery',
+          error: 123,
+        }),
+      ).toBe(true);
     });
 
     it('rejects non-matching codes and non-object values', () => {

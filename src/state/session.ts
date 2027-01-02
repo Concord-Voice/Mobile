@@ -61,6 +61,7 @@ import { version as appVersion } from '../../package.json';
 import { nativeAttester } from '../ConcordAttest';
 import { resetAllStores } from '../stores/resetAll';
 import { useAccountRecoveryStore } from '../stores/accountRecoveryStore';
+import type { CurrentUserProfile } from '../stores/profileStore';
 import { useSecurityStore } from '../stores/securityStore';
 import { buildRecoveryPortalUrl } from '../utils/recoveryPortalUrl';
 import type { ContinuationTokenPair } from '../core/accountAuthContracts';
@@ -153,25 +154,42 @@ export type SessionState = {
   enterAccountRecoveryLockdown(
     apiBase: string,
     serverPortalUrl?: string | null,
+    initiatingApi?: ConcordApi | null,
   ): Promise<void>;
-  adoptContinuationSession(pair: ContinuationTokenPair): Promise<boolean>;
-  completePasswordChange(accepted: {
-    continuation: ContinuationTokenPair | null;
-    descriptor: Descriptor;
-    wrapped: string;
-    wrapKeyHandle: KeyHandle;
-    preferencesKeyHandle: KeyHandle;
-  }): Promise<boolean>;
-  completeForgotPasswordReset(accepted: {
-    continuation: ContinuationTokenPair | null;
-    privateKeyHandle: KeyHandle;
-    publicKey: string;
-    descriptor: Descriptor;
-    wrapped: string;
-    wrapKeyHandle: KeyHandle;
-    preferencesKeyHandle: KeyHandle;
-  }): Promise<boolean>;
-  failClosedToReauth(notice?: string): Promise<void>;
+  applyProfileRecoveryMetadata(
+    api: ConcordApi,
+    profile: CurrentUserProfile,
+  ): void;
+  adoptContinuationSession(
+    pair: ContinuationTokenPair,
+    initiatingApi?: ConcordApi | null,
+  ): Promise<boolean>;
+  completePasswordChange(
+    accepted: {
+      continuation: ContinuationTokenPair | null;
+      descriptor: Descriptor;
+      wrapped: string;
+      wrapKeyHandle: KeyHandle;
+      preferencesKeyHandle: KeyHandle;
+    },
+    initiatingApi?: ConcordApi | null,
+  ): Promise<boolean>;
+  completeForgotPasswordReset(
+    accepted: {
+      continuation: ContinuationTokenPair | null;
+      privateKeyHandle: KeyHandle;
+      publicKey: string;
+      descriptor: Descriptor;
+      wrapped: string;
+      wrapKeyHandle: KeyHandle;
+      preferencesKeyHandle: KeyHandle;
+    },
+    initiatingApi?: ConcordApi | null,
+  ): Promise<boolean>;
+  failClosedToReauth(
+    notice?: string,
+    initiatingApi?: ConcordApi | null,
+  ): Promise<void>;
   signOut(): Promise<void>;
 };
 
@@ -466,6 +484,9 @@ export function createSessionStore(
   let passwordUnlock: PasswordUnlock | null = null;
   // Where the current api points, for persisting and forgetting its session.
   let origin: Origin | null = null;
+  // Tracks the known userId for each ConcordApi before stage becomes signed_in
+  // (e.g. during restore /auth/refresh).
+  const apiUserIds = new WeakMap<ConcordApi, string>();
 
   const dropAttempt = () => {
     clearTimeout(heldAttemptTimer);
@@ -542,7 +563,15 @@ export function createSessionStore(
     const enterRecoveryLockdown = async (
       apiBase: string,
       serverPortalUrl?: string | null,
+      initiatingApi?: ConcordApi | null,
     ) => {
+      if (
+        initiatingApi !== undefined &&
+        initiatingApi !== null &&
+        get().api !== initiatingApi
+      ) {
+        return;
+      }
       const { api, stage } = get();
       const portalUrl = resolveRecoveryPortalUrl(apiBase, serverPortalUrl);
       if (stage.kind === 'in_recovery' && stage.portalUrl === portalUrl) {
@@ -550,7 +579,9 @@ export function createSessionStore(
       }
       const hasActiveSession = stage.kind === 'signed_in';
       const at = origin;
-      const userId = stage.kind === 'signed_in' ? stage.userId : null;
+      const userId =
+        (stage.kind === 'signed_in' ? stage.userId : null) ??
+        (api ? (apiUserIds.get(api) ?? null) : null);
       const capturedAccount =
         at && userId ? { server: at.server, userId } : null;
 
@@ -559,7 +590,7 @@ export function createSessionStore(
       releasePendingRegistration();
       origin = null;
 
-      api?.wsReconnect.retire();
+      api?.invalidateLocalSession();
       e2eeService.clearKeys();
       resetAllStores();
       useAccountRecoveryStore.getState().enterRecovery({
@@ -587,12 +618,44 @@ export function createSessionStore(
       ]);
     };
 
+    const applyRecoveryMetadata = (
+      api: ConcordApi,
+      profile: CurrentUserProfile,
+    ): void => {
+      if (get().api !== api) return;
+      if (profile.accountInRecovery === true) {
+        enterRecoveryLockdown(api.apiOrigin, null, api).catch(
+          ignoreCleanupError,
+        );
+        return;
+      }
+      if (profile.postRecoveryCooldownUntil) {
+        useAccountRecoveryStore
+          .getState()
+          .setCooldown(profile.postRecoveryCooldownUntil);
+      }
+    };
+
+    const isSessionActiveAndUnlocked = (
+      targetApi: ConcordApi | null,
+    ): boolean =>
+      Boolean(
+        targetApi &&
+          get().api === targetApi &&
+          get().stage.kind === 'signed_in' &&
+          !useSecurityStore.getState().locked,
+      );
+
     /** knownUserId: the account a resumed session belongs to, before any stage says so. */
     const connect = (at: Origin, knownUserId?: string): ConcordApi => {
       const api = makeApi(at.server, at.machineId);
+      if (knownUserId) apiUserIds.set(api, knownUserId);
       get().api?.wsReconnect.retire();
       api.onAccountInRecovery = (apiBase, portalUrl) => {
-        enterRecoveryLockdown(apiBase, portalUrl).catch(ignoreCleanupError);
+        if (get().api !== api) return;
+        enterRecoveryLockdown(apiBase, portalUrl, api).catch(
+          ignoreCleanupError,
+        );
       };
       api.onExpired = () => {
         if (get().api !== api) return;
@@ -849,14 +912,9 @@ export function createSessionStore(
       identity: KeyHandle,
     ) => {
       const me = await api.getMe();
-      if (me.accountInRecovery) {
-        await enterRecoveryLockdown(api.apiOrigin, null);
+      applyRecoveryMetadata(api, me);
+      if (me.accountInRecovery || get().api !== api) {
         return;
-      }
-      if (me.postRecoveryCooldownUntil) {
-        useAccountRecoveryStore
-          .getState()
-          .setCooldown(me.postRecoveryCooldownUntil);
       }
       if (!(await knowsRealm(api.apiOrigin)))
         await fetchCredentialSettings(
@@ -1022,6 +1080,7 @@ export function createSessionStore(
               await enterRecoveryLockdown(
                 api.apiOrigin,
                 error.details?.portal_url ?? null,
+                api,
               );
               return;
             }
@@ -1450,7 +1509,16 @@ export function createSessionStore(
 
       enterAccountRecoveryLockdown: enterRecoveryLockdown,
 
-      adoptContinuationSession: async pair => {
+      applyProfileRecoveryMetadata: applyRecoveryMetadata,
+
+      adoptContinuationSession: async (pair, initiatingApi) => {
+        if (
+          initiatingApi !== undefined &&
+          initiatingApi !== null &&
+          get().api !== initiatingApi
+        ) {
+          return false;
+        }
         const { api } = get();
         const at = origin;
         if (!api || !at) return false;
@@ -1472,7 +1540,15 @@ export function createSessionStore(
         }
       },
 
-      failClosedToReauth: async notice => {
+      failClosedToReauth: async (notice, initiatingApi) => {
+        if (get().stage.kind === 'in_recovery') return;
+        if (
+          initiatingApi !== undefined &&
+          initiatingApi !== null &&
+          get().api !== initiatingApi
+        ) {
+          return;
+        }
         await get().signOut();
         if (notice) {
           useAccountRecoveryStore
@@ -1481,27 +1557,42 @@ export function createSessionStore(
         }
       },
 
-      completePasswordChange: async accepted => {
+      completePasswordChange: async (accepted, initiatingApi) => {
         releaseBestEffort(accepted.wrapKeyHandle);
-        const { api, stage, identity, preferencesKeyHandle: prevPrefs } = get();
+        const targetApi = initiatingApi ?? get().api;
+        if (!targetApi || !isSessionActiveAndUnlocked(targetApi)) {
+          releaseBestEffort(accepted.preferencesKeyHandle);
+          return false;
+        }
+        const { identity, preferencesKeyHandle: prevPrefs } = get();
         if (
-          !api ||
-          stage.kind !== 'signed_in' ||
           !identity ||
           !accepted.continuation ||
-          !(await get().adoptContinuationSession(accepted.continuation))
+          !(await get().adoptContinuationSession(
+            accepted.continuation,
+            targetApi,
+          ))
         ) {
           releaseBestEffort(accepted.preferencesKeyHandle);
           await get().failClosedToReauth(
             'Your password was updated. Please sign in again to continue.',
+            targetApi,
           );
+          return false;
+        }
+        if (!isSessionActiveAndUnlocked(targetApi)) {
+          releaseBestEffort(accepted.preferencesKeyHandle);
           return false;
         }
         passwordUnlock = {
           descriptor: accepted.descriptor,
           wrapped: accepted.wrapped,
         };
-        e2eeService.initialize(api, identity, accepted.preferencesKeyHandle);
+        e2eeService.initialize(
+          targetApi,
+          identity,
+          accepted.preferencesKeyHandle,
+        );
         set({
           preferencesKeyHandle: accepted.preferencesKeyHandle,
           canUnlockWithPassword: true,
@@ -1509,23 +1600,28 @@ export function createSessionStore(
         if (prevPrefs && prevPrefs !== accepted.preferencesKeyHandle) {
           releaseBestEffort(prevPrefs);
         }
-        await remember(api, identity, accepted.preferencesKeyHandle);
+        await remember(targetApi, identity, accepted.preferencesKeyHandle);
         return true;
       },
 
-      completeForgotPasswordReset: async accepted => {
+      completeForgotPasswordReset: async (accepted, initiatingApi) => {
         releaseBestEffort(accepted.wrapKeyHandle);
-        const {
-          api,
-          stage,
-          identity: prevIdentity,
-          preferencesKeyHandle: prevPrefs,
-        } = get();
+        const targetApi = initiatingApi ?? get().api;
+        if (!targetApi || !isSessionActiveAndUnlocked(targetApi)) {
+          releaseBestEffort(
+            accepted.privateKeyHandle,
+            accepted.preferencesKeyHandle,
+          );
+          return false;
+        }
+        const { identity: prevIdentity, preferencesKeyHandle: prevPrefs } =
+          get();
         if (
-          !api ||
-          stage.kind !== 'signed_in' ||
           !accepted.continuation ||
-          !(await get().adoptContinuationSession(accepted.continuation))
+          !(await get().adoptContinuationSession(
+            accepted.continuation,
+            targetApi,
+          ))
         ) {
           releaseBestEffort(
             accepted.privateKeyHandle,
@@ -1533,6 +1629,14 @@ export function createSessionStore(
           );
           await get().failClosedToReauth(
             'Your password and encryption key were reset. Please sign in with your new password.',
+            targetApi,
+          );
+          return false;
+        }
+        if (!isSessionActiveAndUnlocked(targetApi)) {
+          releaseBestEffort(
+            accepted.privateKeyHandle,
+            accepted.preferencesKeyHandle,
           );
           return false;
         }
@@ -1541,7 +1645,7 @@ export function createSessionStore(
           wrapped: accepted.wrapped,
         };
         e2eeService.initialize(
-          api,
+          targetApi,
           accepted.privateKeyHandle,
           accepted.preferencesKeyHandle,
         );
@@ -1557,7 +1661,7 @@ export function createSessionStore(
           releaseBestEffort(prevPrefs);
         }
         await remember(
-          api,
+          targetApi,
           accepted.privateKeyHandle,
           accepted.preferencesKeyHandle,
         );
@@ -1612,8 +1716,16 @@ export const useSession = createSessionStore();
 export function enterAccountRecoveryLockdown(
   apiBase: string,
   serverPortalUrl?: string | null,
+  initiatingApi?: ConcordApi | null,
 ): Promise<void> {
   return useSession
     .getState()
-    .enterAccountRecoveryLockdown(apiBase, serverPortalUrl);
+    .enterAccountRecoveryLockdown(apiBase, serverPortalUrl, initiatingApi);
+}
+
+export function applyProfileRecoveryMetadata(
+  api: ConcordApi,
+  profile: CurrentUserProfile,
+): void {
+  useSession.getState().applyProfileRecoveryMetadata(api, profile);
 }

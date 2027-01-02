@@ -4,6 +4,7 @@ import { e2eeService } from '../e2ee/e2eeService';
 import { createSessionStore } from '../state/session';
 import { useAccountRecoveryStore } from '../stores/accountRecoveryStore';
 import { useChatStore } from '../stores/chatStore';
+import { useSecurityStore } from '../stores/securityStore';
 import * as resetAllModule from '../stores/resetAll';
 import { device, live, native } from './support/splitCrypto';
 
@@ -452,14 +453,18 @@ describe('session lockdown, continuation adoption, and fail-closed reauth', () =
       apiOrigin: API_ORIGIN,
       apiBase: API_BASE,
       wsReconnect: { retire: retireSpy, active: true },
+      invalidateLocalSession: jest.fn(() => {
+        order.push('invalidate_local');
+        retireSpy();
+      }),
       onAccountInRecovery: undefined as
         | ((apiBase: string, portalUrl: string | null) => void)
         | undefined,
       onExpired: undefined as (() => void) | undefined,
       onRotated: undefined as (() => void) | undefined,
       resume: jest.fn(async () => {}),
-      me: jest.fn(async () => ({
-        userId: 'user-42',
+      getMe: jest.fn(async () => ({
+        id: 'user-42',
         username: 'alice',
         displayName: 'Alice',
       })),
@@ -483,44 +488,49 @@ describe('session lockdown, continuation adoption, and fail-closed reauth', () =
     );
 
     const useSession = createSessionStore(() => mockApi);
-    await useSession.getState().restore();
-    useSession.setState({
-      api: mockApi,
-      stage: {
-        kind: 'signed_in',
-        userId: 'user-42',
-        username: 'alice',
-      } as never,
-    });
+    try {
+      await useSession.getState().restore();
+      useSession.setState({
+        api: mockApi,
+        stage: {
+          kind: 'signed_in',
+          userId: 'user-42',
+          username: 'alice',
+        } as never,
+      });
 
-    await useSession
-      .getState()
-      .enterAccountRecoveryLockdown(
-        API_BASE,
-        'https://portal.example.test/api',
-      );
+      await useSession
+        .getState()
+        .enterAccountRecoveryLockdown(
+          API_BASE,
+          'https://portal.example.test/api',
+        );
 
-    expect(order).toEqual([
-      'ws_retire',
-      'clear_keys',
-      'reset_all_stores',
-      'enter_recovery',
-      'delete_identity',
-    ]);
-    expect(useAccountRecoveryStore.getState()).toMatchObject({
-      inRecovery: true,
-      hasActiveSession: true,
-      recoveryPortalUrl: 'https://portal.example.test/recovery/',
-    });
-    expect(useSession.getState().stage).toEqual({
-      kind: 'in_recovery',
-      hasActiveSession: true,
-      portalUrl: 'https://portal.example.test/recovery/',
-    });
-
-    clearKeysSpy.mockRestore();
-    resetAllSpy.mockRestore();
-    enterRecoverySpy.mockRestore();
+      expect(order).toEqual([
+        'invalidate_local',
+        'ws_retire',
+        'clear_keys',
+        'reset_all_stores',
+        'enter_recovery',
+        'delete_identity',
+      ]);
+      expect(useAccountRecoveryStore.getState()).toMatchObject({
+        inRecovery: true,
+        hasActiveSession: true,
+        recoveryPortalUrl: 'https://portal.example.test/recovery/',
+      });
+      expect(useSession.getState().stage).toEqual({
+        kind: 'in_recovery',
+        hasActiveSession: true,
+        portalUrl: 'https://portal.example.test/recovery/',
+      });
+    } finally {
+      clearKeysSpy.mockRestore();
+      resetAllSpy.mockRestore();
+      enterRecoverySpy.mockRestore();
+      useAccountRecoveryStore.setState({ enterRecovery: enterRecoveryOrig });
+      e2eeService.clearKeys();
+    }
   });
 
   it('adoptContinuationSession returns false when origin or api is unavailable', async () => {
@@ -560,5 +570,330 @@ describe('session lockdown, continuation adoption, and fail-closed reauth', () =
     expect(useAccountRecoveryStore.getState().postRecoveryReloginNotice).toBe(
       'Please sign in again after password change.',
     );
+  });
+
+  it('invalidateLocalSession clears tokens, retires wsReconnect, deletes binding key, and discards in-flight refresh', async () => {
+    let resolveRefresh!: (res: Response) => void;
+    const refreshPromise = new Promise<Response>(resolve => {
+      resolveRefresh = resolve;
+    });
+    const fetchMock = jest.fn(() => refreshPromise);
+    const api = new ConcordApi(API_ORIGIN, 'machine-1', fetchMock);
+    const deleteKey = jest.fn(async () => {});
+    api.sessionBinder = {
+      createKey: jest.fn(),
+      signProof: jest.fn(async () => 'proof'),
+      deleteKey,
+      deleteAllKeys: jest.fn(async () => {}),
+    };
+    (
+      api as unknown as {
+        session: {
+          accessToken: string;
+          refreshToken: string;
+          sessionId: string;
+          userId: string;
+          bindingKeyId: string;
+        };
+      }
+    ).session = {
+      accessToken: 'acc-1',
+      refreshToken: 'ref-1',
+      sessionId: 'sess-1',
+      userId: 'user-1',
+      bindingKeyId: '00000000-0000-0000-0000-000000000001',
+    };
+
+    const prevGen = api.authGeneration;
+    const inFlight = api.refresh();
+    api.invalidateLocalSession();
+
+    expect(api.authGeneration).toBe(prevGen + 1);
+    expect(api.saved()).toBeNull();
+    expect(api.accessToken).toBeNull();
+    expect(api.wsReconnect.active).toBe(false);
+    expect(deleteKey).toHaveBeenCalledWith(
+      '00000000-0000-0000-0000-000000000001',
+    );
+
+    resolveRefresh(
+      makeJsonResponse(200, {
+        access_token: 'acc-late',
+        refresh_token: 'ref-late',
+        session_id: 'sess-1',
+        user: { id: 'user-1' },
+      }),
+    );
+    await inFlight;
+    expect(api.saved()).toBeNull();
+    expect(api.accessToken).toBeNull();
+  });
+
+  it('fences stale api.onAccountInRecovery and enterAccountRecoveryLockdown(initiatingApi)', async () => {
+    const staleApi = {
+      apiOrigin: API_ORIGIN,
+      apiBase: API_BASE,
+      wsReconnect: { retire: jest.fn() },
+      invalidateLocalSession: jest.fn(),
+      onAccountInRecovery: undefined as
+        | ((apiBase: string, portalUrl: string | null) => void)
+        | undefined,
+      onExpired: undefined as (() => void) | undefined,
+      resume: jest.fn(async () => {}),
+      getMe: jest.fn(async () => ({ id: 'u1', username: 'u1' })),
+    } as unknown as ConcordApi;
+    const liveApi = {
+      apiOrigin: API_ORIGIN,
+      apiBase: API_BASE,
+      wsReconnect: { retire: jest.fn() },
+      invalidateLocalSession: jest.fn(),
+      onAccountInRecovery: undefined as
+        | ((apiBase: string, portalUrl: string | null) => void)
+        | undefined,
+      onExpired: undefined as (() => void) | undefined,
+      resume: jest.fn(async () => {}),
+      getMe: jest.fn(async () => ({ id: 'u2', username: 'u2' })),
+    } as unknown as ConcordApi;
+
+    let next = staleApi;
+    const useSession = createSessionStore(() => next);
+    native.loadSession
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          server: API_ORIGIN,
+          machineId: 'machine-1',
+          refreshToken: 'r1',
+          sessionId: 's1',
+          userId: 'u1',
+        }),
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          server: API_ORIGIN,
+          machineId: 'machine-1',
+          refreshToken: 'r2',
+          sessionId: 's2',
+          userId: 'u2',
+        }),
+      );
+
+    await useSession.getState().restore();
+    next = liveApi;
+    useSession.setState({ stage: { kind: 'signed_out' } });
+    await useSession.getState().restore();
+
+    staleApi.onAccountInRecovery?.(API_BASE, 'https://stale.example.test/api');
+    await useSession
+      .getState()
+      .enterAccountRecoveryLockdown(
+        API_BASE,
+        'https://stale.example.test/api',
+        staleApi,
+      );
+
+    expect(useSession.getState().api).toBe(liveApi);
+    expect(useAccountRecoveryStore.getState().inRecovery).toBe(false);
+    expect(liveApi.invalidateLocalSession).not.toHaveBeenCalled();
+  });
+
+  it('applyProfileRecoveryMetadata enforces API scoping, cooldown, and recovery lockdown', async () => {
+    const mockApi = {
+      apiOrigin: API_ORIGIN,
+      apiBase: API_BASE,
+      wsReconnect: { retire: jest.fn() },
+      invalidateLocalSession: jest.fn(),
+    } as unknown as ConcordApi;
+    const staleApi = {
+      apiOrigin: API_ORIGIN,
+      apiBase: API_BASE,
+      wsReconnect: { retire: jest.fn() },
+      invalidateLocalSession: jest.fn(),
+    } as unknown as ConcordApi;
+
+    const useSession = createSessionStore(() => mockApi);
+    useSession.setState({
+      api: mockApi,
+      stage: { kind: 'signed_in', userId: 'u1' },
+    });
+
+    useSession.getState().applyProfileRecoveryMetadata(staleApi, {
+      id: 'u1',
+      username: 'alice',
+      accountInRecovery: true,
+    });
+    expect(useAccountRecoveryStore.getState().inRecovery).toBe(false);
+
+    useSession.getState().applyProfileRecoveryMetadata(mockApi, {
+      id: 'u1',
+      username: 'alice',
+      postRecoveryCooldownUntil: '2027-02-01T00:00:00Z',
+    });
+    expect(useAccountRecoveryStore.getState().cooldownUntil).toBe(
+      '2027-02-01T00:00:00Z',
+    );
+
+    useSession.getState().applyProfileRecoveryMetadata(mockApi, {
+      id: 'u1',
+      username: 'alice',
+      accountInRecovery: true,
+    });
+    await Promise.resolve();
+    expect(useAccountRecoveryStore.getState().inRecovery).toBe(true);
+    expect(useSession.getState().stage.kind).toBe('in_recovery');
+  });
+
+  it('failClosedToReauth is a no-op during in_recovery or for a stale initiatingApi', async () => {
+    const staleApi = {
+      apiOrigin: API_ORIGIN,
+      apiBase: API_BASE,
+      wsReconnect: { retire: jest.fn() },
+      logout: jest.fn(async () => {}),
+    } as unknown as ConcordApi;
+    const liveApi = {
+      apiOrigin: API_ORIGIN,
+      apiBase: API_BASE,
+      wsReconnect: { retire: jest.fn() },
+      logout: jest.fn(async () => {}),
+    } as unknown as ConcordApi;
+
+    const useSession = createSessionStore(() => liveApi);
+    useSession.setState({
+      api: liveApi,
+      stage: { kind: 'signed_in', userId: 'u2' },
+    });
+
+    await useSession.getState().failClosedToReauth('stale notice', staleApi);
+    expect(useSession.getState().api).toBe(liveApi);
+    expect(liveApi.logout).not.toHaveBeenCalled();
+
+    useSession.setState({
+      stage: {
+        kind: 'in_recovery',
+        hasActiveSession: true,
+        portalUrl: null,
+      },
+    });
+    await useSession.getState().failClosedToReauth('should ignore', liveApi);
+    expect(useSession.getState().stage.kind).toBe('in_recovery');
+    expect(liveApi.logout).not.toHaveBeenCalled();
+  });
+
+  it('completePasswordChange and completeForgotPasswordReset guard stale API, locked state, and post-await revalidation', async () => {
+    const initSpy = jest
+      .spyOn(e2eeService, 'initialize')
+      .mockImplementation(() => {});
+    const staleApi = {
+      apiOrigin: API_ORIGIN,
+      apiBase: API_BASE,
+      wsReconnect: { retire: jest.fn() },
+      adoptContinuationTokens: jest.fn(),
+      saved: () => null,
+      logout: jest.fn(async () => {}),
+    } as unknown as ConcordApi;
+    const liveApi = {
+      apiOrigin: API_ORIGIN,
+      apiBase: API_BASE,
+      wsReconnect: { retire: jest.fn() },
+      adoptContinuationTokens: jest.fn(),
+      saved: () => ({ refreshToken: 'r2', sessionId: 's2', userId: 'u2' }),
+      logout: jest.fn(async () => {}),
+    } as unknown as ConcordApi;
+
+    const useSession = createSessionStore(() => liveApi);
+    useSession.setState({
+      api: liveApi,
+      identity: 'id-1' as never,
+      stage: { kind: 'signed_in', userId: 'u2' },
+    });
+    useSecurityStore.getState().setLocked(false);
+
+    // Stale initiatingApi: releases handles and leaves live session untouched.
+    const okStale = await useSession.getState().completePasswordChange(
+      {
+        continuation: { access_token: 'a', refresh_token: 'r' },
+        descriptor: { text: 'd', realm: 'r' } as never,
+        wrapped: 'w',
+        wrapKeyHandle: 'wrap-stale' as never,
+        preferencesKeyHandle: 'prefs-stale' as never,
+      },
+      staleApi,
+    );
+    expect(okStale).toBe(false);
+    expect(useSession.getState().api).toBe(liveApi);
+    expect(initSpy).not.toHaveBeenCalled();
+
+    // Locked state: rejects immediately without calling adoptContinuationTokens.
+    useSecurityStore.getState().setLocked(true);
+    const okLocked = await useSession.getState().completeForgotPasswordReset(
+      {
+        continuation: { access_token: 'a', refresh_token: 'r' },
+        privateKeyHandle: 'priv-locked' as never,
+        publicKey: 'pub',
+        descriptor: { text: 'd', realm: 'r' } as never,
+        wrapped: 'w',
+        wrapKeyHandle: 'wrap-locked' as never,
+        preferencesKeyHandle: 'prefs-locked' as never,
+      },
+      liveApi,
+    );
+    expect(okLocked).toBe(false);
+    expect(liveApi.adoptContinuationTokens).not.toHaveBeenCalled();
+    expect(initSpy).not.toHaveBeenCalled();
+
+    // Revalidation after await adoptContinuationSession: lock flips mid-await.
+    useSecurityStore.getState().setLocked(false);
+    const origAdopt = useSession.getState().adoptContinuationSession;
+    useSession.setState({
+      adoptContinuationSession: async (pair, initApi) => {
+        const res = await origAdopt(pair, initApi);
+        useSecurityStore.getState().setLocked(true);
+        return res;
+      },
+    });
+    const okPostAwait = await useSession.getState().completePasswordChange(
+      {
+        continuation: { access_token: 'a', refresh_token: 'r' },
+        descriptor: { text: 'd', realm: 'r' } as never,
+        wrapped: 'w',
+        wrapKeyHandle: 'wrap-mid' as never,
+        preferencesKeyHandle: 'prefs-mid' as never,
+      },
+      liveApi,
+    );
+    expect(okPostAwait).toBe(false);
+    expect(initSpy).not.toHaveBeenCalled();
+
+    useSecurityStore.getState().setLocked(false);
+    initSpy.mockRestore();
+  });
+
+  it('wipes biometric identity when /auth/refresh returns account_in_recovery during restore', async () => {
+    const deleteIdSpy = native.deleteIdentity.mockResolvedValueOnce(undefined);
+    const api = new ConcordApi(
+      API_ORIGIN,
+      'machine-1',
+      jest.fn(async () =>
+        makeJsonResponse(403, {
+          code: 'account_in_recovery',
+          portal_url: 'https://api.example.test/recovery/',
+        }),
+      ),
+    );
+    native.loadSession.mockResolvedValueOnce(
+      JSON.stringify({
+        server: API_ORIGIN,
+        machineId: 'machine-1',
+        refreshToken: 'ref-1',
+        sessionId: 'sess-1',
+        userId: 'user-restore-99',
+      }),
+    );
+
+    const useSession = createSessionStore(() => api);
+    await useSession.getState().restore();
+    await Promise.resolve();
+
+    expect(useSession.getState().stage.kind).toBe('in_recovery');
+    expect(deleteIdSpy).toHaveBeenCalledWith(`user-restore-99@${API_ORIGIN}`);
   });
 });

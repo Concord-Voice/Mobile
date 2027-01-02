@@ -33,6 +33,7 @@ import { AccountFormInput } from './components/AccountFormInput';
 import {
   extractSecondaryChallenge,
   getSsoReauthGuidance,
+  isSsoOnlyAccount,
   type SecondaryChallengeState,
   toSendSecondaryMfaRequest,
 } from './components/accountSettingsShared';
@@ -293,6 +294,11 @@ function AccountSettingsForm({
     if (!api || busyRef.current || cooldown.active) {
       return { ok: false, error: 'Cannot update email right now.' };
     }
+    if (isSsoOnlyAccount(profile)) {
+      const msg = getSsoReauthGuidance('change your primary email');
+      setError(msg);
+      return { ok: false, code: 'sso_reauth_required', error: msg };
+    }
     const validated = validateBeginEmailInputs(
       newEmail,
       currentPassword,
@@ -368,17 +374,17 @@ function AccountSettingsForm({
         clearSensitiveState();
         await useSession
           .getState()
-          .failClosedToReauth(EMAIL_UPDATED_RELOGIN_NOTICE);
+          .failClosedToReauth(EMAIL_UPDATED_RELOGIN_NOTICE, api);
         return;
       }
       const adopted = await useSession
         .getState()
-        .adoptContinuationSession(pair);
+        .adoptContinuationSession(pair, api);
       if (!adopted) {
         clearSensitiveState();
         await useSession
           .getState()
-          .failClosedToReauth(EMAIL_UPDATED_RELOGIN_NOTICE);
+          .failClosedToReauth(EMAIL_UPDATED_RELOGIN_NOTICE, api);
         return;
       }
       clearSensitiveState();
@@ -388,14 +394,24 @@ function AccountSettingsForm({
       setNotice('Primary email updated.');
       try {
         const refreshed = await api.getMe();
-        if (mountedRef.current) setProfile(refreshed);
+        if (mountedRef.current) {
+          setProfile(refreshed);
+          useSession.getState().applyProfileRecoveryMetadata(api, refreshed);
+        }
       } catch {
         // Keep session active; profile refresh can retry later.
       }
     } catch (err: unknown) {
-      if (mountedRef.current) {
-        setError(describeError(err));
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        if (mountedRef.current) {
+          setError(describeError(err));
+        }
+        return;
       }
+      clearSensitiveState();
+      await useSession
+        .getState()
+        .failClosedToReauth(EMAIL_UPDATED_RELOGIN_NOTICE, api);
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setWorking(false);
@@ -414,6 +430,7 @@ function AccountSettingsForm({
     return { retry_after: resp.retry_after };
   };
 
+  const ssoOnly = isSsoOnlyAccount(profile);
   const disabled = working || cooldown.active || !api;
 
   return (
@@ -455,7 +472,18 @@ function AccountSettingsForm({
           <Text style={[bodyFontStyle(15, true), { color: theme.text }]}>
             Update Primary Email
           </Text>
-          {secondaryChallenge ? (
+          {ssoOnly ? (
+            <Text
+              style={[
+                bodyFontStyle(13.5),
+                styles.lineHeight,
+                { color: theme.textSecondary },
+              ]}
+            >
+              {getSsoReauthGuidance('change your primary email')}
+            </Text>
+          ) : null}
+          {!ssoOnly && secondaryChallenge ? (
             <SecondaryMfaStep
               challengeId={secondaryChallenge.challengeId}
               methods={secondaryChallenge.methods}
@@ -470,7 +498,7 @@ function AccountSettingsForm({
               busy={working}
             />
           ) : null}
-          {!secondaryChallenge && step === 'begin' ? (
+          {!ssoOnly && !secondaryChallenge && step === 'begin' ? (
             <View style={styles.form}>
               <AccountFormInput
                 label="New email address"
@@ -521,7 +549,7 @@ function AccountSettingsForm({
               </Pressable>
             </View>
           ) : null}
-          {!secondaryChallenge && step === 'confirm' ? (
+          {!ssoOnly && !secondaryChallenge && step === 'confirm' ? (
             <View style={styles.form}>
               <Text
                 style={[

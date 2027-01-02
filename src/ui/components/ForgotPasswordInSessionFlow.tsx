@@ -241,7 +241,13 @@ function ForgotPasswordInSessionForm({
       clearSensitive: clearSensitiveState,
       setError,
       failClosedToReauth: message =>
-        useSession.getState().failClosedToReauth(message),
+        useSession.getState().failClosedToReauth(message, api),
+      onEnterRecovery: api
+        ? () =>
+            useSession
+              .getState()
+              .enterAccountRecoveryLockdown(api.apiOrigin, null, api)
+        : undefined,
     });
     if (handled) return handled;
     const message =
@@ -304,7 +310,7 @@ function ForgotPasswordInSessionForm({
       if (result.kind === 'accepted') {
         const ok = await useSession
           .getState()
-          .completeForgotPasswordReset(result);
+          .completeForgotPasswordReset(result, api);
         if (mountedRef.current) {
           clearSensitiveState();
           if (ok) {

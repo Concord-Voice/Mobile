@@ -85,7 +85,9 @@ export function YouTab() {
     api
       .getMe()
       .then(p => {
-        if (live) setProfile(p);
+        if (!live) return;
+        setProfile(p);
+        useSession.getState().applyProfileRecoveryMetadata(api, p);
       })
       .catch(() => {
         // Keep graceful fallback display when offline or mocked.

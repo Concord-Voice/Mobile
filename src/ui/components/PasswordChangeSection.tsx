@@ -15,6 +15,7 @@ import {
 import { publicKeySpki } from '../../ConcordCrypto';
 import { isRegistrationPasswordValid } from '../../core/registration';
 import { isSsoSupported } from '../../core/sso';
+import { e2eeService } from '../../e2ee/e2eeService';
 import {
   performPasswordChange,
   type SecondaryMFACredential,
@@ -249,7 +250,13 @@ function PasswordChangeForm({
       clearSensitive: clearSensitiveInputs,
       setError,
       failClosedToReauth: message =>
-        useSession.getState().failClosedToReauth(message),
+        useSession.getState().failClosedToReauth(message, api),
+      onEnterRecovery: api
+        ? () =>
+            useSession
+              .getState()
+              .enterAccountRecoveryLockdown(api.apiOrigin, null, api)
+        : undefined,
     });
     if (handled) return handled;
     if (result.kind !== 'refused') {
@@ -305,12 +312,13 @@ function PasswordChangeForm({
         newPassword,
         privateKeyHandle: identity,
         publicKeySpki: spki,
+        e2ee: e2eeService,
         ...buildOptionalMfaArgs(mfaCode, secondary),
       });
       if (result.kind === 'accepted') {
         const completed = await useSession
           .getState()
-          .completePasswordChange(result);
+          .completePasswordChange(result, api);
         if (mountedRef.current) {
           clearSensitiveInputs();
           if (completed) {

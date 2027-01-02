@@ -129,6 +129,7 @@ export async function handlePasswordFailureOutcome(
     clearSensitive: () => void;
     setError: (message: string) => void;
     failClosedToReauth: (message: string) => Promise<void>;
+    onEnterRecovery?: () => void | Promise<void>;
   }>,
 ): Promise<SecondaryMfaResult | null> {
   if (result.kind === 'secondary_mfa_required') {
@@ -156,6 +157,7 @@ export async function handlePasswordFailureOutcome(
   }
   if (result.kind === 'in_recovery') {
     handlers.clearSensitive();
+    await handlers.onEnterRecovery?.();
     return { ok: false, code: 'account_in_recovery' };
   }
   if (result.kind === 'sso_reauth_required') {

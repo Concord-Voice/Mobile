@@ -8,11 +8,18 @@
 import {
   type AuthText,
   deriveSplitCredential,
+  encryptBlob,
   type KeyHandle,
 } from '../ConcordCrypto';
 import { ApiError, type ConcordApi } from '../core/ConcordApi';
 import { isRegistrationPasswordValid } from '../core/registration';
 import { type SavedServer, SignInStoppedError } from './accountMemory';
+import {
+  type BlobDomain,
+  fetchBlobRowForRotation,
+  type RotationFetchResult,
+} from './blobTransport';
+import type { E2EEService } from './e2eeService';
 import {
   type Descriptor,
   fetchCredentialSettings,
@@ -63,12 +70,26 @@ interface OptionalMfaFields {
   readonly secondary_mfa?: SecondaryMFACredential;
 }
 
+export interface SyncDomainRotationEntry {
+  readonly expected_version: number;
+  readonly encrypted_data?: string;
+}
+
+export interface SyncDomainsRotationPayload {
+  readonly preferences: SyncDomainRotationEntry;
+  readonly saved_gifs: SyncDomainRotationEntry;
+  readonly friend_organization: SyncDomainRotationEntry;
+  readonly link_preview_policy: SyncDomainRotationEntry;
+}
+
 export type PasswordChangeRequestBody = OptionalMfaFields &
   Readonly<Record<'current_password' | 'new_password', AuthText>> & {
     readonly wrapped_private_key: string;
     readonly key_derivation_salt: string;
     readonly key_derivation_alg: typeof SPLIT_PROTOCOL;
     readonly credential_descriptor: string;
+    readonly sync_domains?: SyncDomainsRotationPayload;
+    readonly presence_override?: SyncDomainRotationEntry;
   };
 
 export type ForgotPasswordResetRequestBody = OptionalMfaFields &
@@ -153,6 +174,7 @@ export interface PerformPasswordChangeInput {
   readonly newPassword: string;
   readonly privateKeyHandle: KeyHandle;
   readonly publicKeySpki: string;
+  readonly e2ee?: E2EEService;
   readonly mfaCode?: string;
   readonly secondaryChallengeId?: string;
   readonly secondaryMfa?: SecondaryMFACredential;
@@ -179,6 +201,17 @@ const DATA_LOSS_ACK_MESSAGE =
 
 const AMBIGUOUS_FAILURE_MESSAGE =
   'Could not confirm whether your password was updated. Please sign in again to continue.';
+
+const SYNC_DOMAIN_FETCH_FAILED_MESSAGE =
+  'Could not fetch encrypted settings for rotation. Check your connection and retry.';
+
+const ROTATION_DOMAINS: readonly BlobDomain[] = [
+  'user_preferences',
+  'saved_gifs',
+  'friend_organization',
+  'presence_override_preferences',
+  'link_preview_policy',
+];
 
 const SECONDARY_MFA_METHODS = new Set<string>([
   'totp',
@@ -387,6 +420,69 @@ async function deriveCurrentAuthProof(
   }
 }
 
+async function toSyncDomainEntry(
+  row: RotationFetchResult,
+  preferencesKeyHandle: KeyHandle,
+): Promise<SyncDomainRotationEntry> {
+  if (row.kind === 'absent') {
+    return { expected_version: 0 };
+  }
+  if (row.kind === 'present') {
+    const encryptedData = await encryptBlob(
+      JSON.stringify(row.plaintext),
+      preferencesKeyHandle,
+    );
+    return { expected_version: row.version, encrypted_data: encryptedData };
+  }
+  return { expected_version: row.kind === 'undecryptable' ? row.version : 0 };
+}
+
+type SyncDomainRotationResult =
+  | {
+      readonly ok: true;
+      readonly sync_domains: SyncDomainsRotationPayload;
+      readonly presence_override?: SyncDomainRotationEntry;
+    }
+  | {
+      readonly ok: false;
+    };
+
+async function collectSyncDomainRotations(
+  api: ConcordApi,
+  e2ee: E2EEService,
+  preferencesKeyHandle: KeyHandle,
+): Promise<SyncDomainRotationResult> {
+  const [prefsRow, gifsRow, friendOrgRow, presenceRow, linkPreviewRow] =
+    await Promise.all(
+      ROTATION_DOMAINS.map(domain => fetchBlobRowForRotation(api, e2ee, domain)),
+    );
+  const rows = [prefsRow, gifsRow, friendOrgRow, presenceRow, linkPreviewRow];
+  if (rows.some(row => row.kind === 'error')) {
+    return { ok: false };
+  }
+  const [preferences, saved_gifs, friend_organization, link_preview_policy] =
+    await Promise.all([
+      toSyncDomainEntry(prefsRow, preferencesKeyHandle),
+      toSyncDomainEntry(gifsRow, preferencesKeyHandle),
+      toSyncDomainEntry(friendOrgRow, preferencesKeyHandle),
+      toSyncDomainEntry(linkPreviewRow, preferencesKeyHandle),
+    ]);
+  const presence_override =
+    presenceRow.kind === 'absent'
+      ? undefined
+      : await toSyncDomainEntry(presenceRow, preferencesKeyHandle);
+  return {
+    ok: true,
+    sync_domains: {
+      preferences,
+      saved_gifs,
+      friend_organization,
+      link_preview_policy,
+    },
+    ...(presence_override ? { presence_override } : {}),
+  };
+}
+
 export async function performPasswordChange(
   input: PerformPasswordChangeInput,
 ): Promise<PasswordChangeResult> {
@@ -423,6 +519,32 @@ export async function performPasswordChange(
 
   try {
     const current = { auth: currentProof };
+    let rotationFields: {
+      sync_domains?: SyncDomainsRotationPayload;
+      presence_override?: SyncDomainRotationEntry;
+    } = {};
+    if (input.e2ee?.isInitialized && input.e2ee.hasPreferencesKey) {
+      const rotation = await collectSyncDomainRotations(
+        input.api as unknown as ConcordApi,
+        input.e2ee,
+        wrapped.preferencesKeyHandle,
+      );
+      if (!rotation.ok) {
+        return {
+          kind: 'refused',
+          status: 0,
+          code: 'sync_domain_fetch_failed',
+          message: SYNC_DOMAIN_FETCH_FAILED_MESSAGE,
+        };
+      }
+      rotationFields = {
+        sync_domains: rotation.sync_domains,
+        ...(rotation.presence_override
+          ? { presence_override: rotation.presence_override }
+          : {}),
+      };
+      input.assertCurrent();
+    }
     const body: PasswordChangeRequestBody = {
       current_password: current.auth,
       new_password: wrapped.auth,
@@ -430,6 +552,7 @@ export async function performPasswordChange(
       key_derivation_salt: wrapped.fields.key_derivation_salt,
       key_derivation_alg: wrapped.fields.key_derivation_alg,
       credential_descriptor: wrapped.fields.credential_descriptor,
+      ...rotationFields,
       ...optionalMfaFields(input),
     };
     const response = await input.api.changePassword(body);
@@ -443,6 +566,9 @@ export async function performPasswordChange(
       preferencesKeyHandle: wrapped.preferencesKeyHandle,
     };
   } catch (error) {
+    if (error instanceof SignInStoppedError) {
+      throw error;
+    }
     return classifyPasswordChangeError(error);
   } finally {
     if (!transferred) {

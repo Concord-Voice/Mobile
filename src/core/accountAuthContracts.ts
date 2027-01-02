@@ -210,7 +210,12 @@ export function extractRefusalCode(body: unknown): string | null {
 }
 
 export function isAccountInRecoveryBody(body: unknown): boolean {
-  return AccountInRecoveryErrorBodySchema.safeParse(body).success;
+  const rec = asRecord(body);
+  if (!rec) return false;
+  return (
+    rec.code === 'account_in_recovery' ||
+    rec.error_code === 'account_in_recovery'
+  );
 }
 
 export function isAccountRecoveryInProgressBody(body: unknown): boolean {

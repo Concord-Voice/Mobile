@@ -1665,6 +1665,31 @@ export class ConcordApi {
     this.onExpired?.();
   }
 
+  /**
+   * Synchronously clears local session tokens, retires reconnects, advances the
+   * auth generation so in-flight refreshes discard their results, and drops any
+   * in-memory session-binding key reference.
+   */
+  invalidateLocalSession(): void {
+    const sessionBindingKeyId = this.session?.bindingKeyId;
+    const pendingKeyId = this.pendingBindingKeyId;
+    this.advanceAuthGeneration();
+    this.refreshing = null;
+    this.attesting = null;
+    this.session = null;
+    this.attestation = null;
+    this.pendingBindingKeyId = null;
+    this.wsReconnect.retire();
+    if (this.sessionBinder) {
+      if (sessionBindingKeyId) {
+        this.sessionBinder.deleteKey(sessionBindingKeyId).catch(() => {});
+      }
+      if (pendingKeyId && pendingKeyId !== sessionBindingKeyId) {
+        this.sessionBinder.deleteKey(pendingKeyId).catch(() => {});
+      }
+    }
+  }
+
   private async ensureBindingKey(): Promise<KeyHandle | undefined> {
     if (!this.sessionBinder) return undefined;
     if (this.pendingBindingKeyId) return this.pendingBindingKeyId;

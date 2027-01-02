@@ -107,6 +107,7 @@ describe('AccountSettingsScreen', () => {
   let api: ReturnType<typeof makeMockApi>;
   let adoptContinuationSession: jest.Mock;
   let failClosedToReauth: jest.Mock;
+  let applyProfileRecoveryMetadata: jest.Mock;
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -116,6 +117,7 @@ describe('AccountSettingsScreen', () => {
     api = makeMockApi();
     adoptContinuationSession = jest.fn(async () => true);
     failClosedToReauth = jest.fn(async () => undefined);
+    applyProfileRecoveryMetadata = jest.fn();
     mockedIsSsoSupported.mockReturnValue(false);
 
     useSession.setState({
@@ -129,6 +131,7 @@ describe('AccountSettingsScreen', () => {
       >['stage'],
       adoptContinuationSession,
       failClosedToReauth,
+      applyProfileRecoveryMetadata,
     } as Partial<ReturnType<typeof useSession.getState>>);
 
     useProfileStore.setState({
@@ -260,11 +263,18 @@ describe('AccountSettingsScreen', () => {
       change_id: 'chg-1',
       code: '123456',
     });
-    expect(adoptContinuationSession).toHaveBeenCalledWith({
-      access_token: 'new-access',
-      refresh_token: 'new-refresh',
-    });
+    expect(adoptContinuationSession).toHaveBeenCalledWith(
+      {
+        access_token: 'new-access',
+        refresh_token: 'new-refresh',
+      },
+      api,
+    );
     expect(api.getMe).toHaveBeenCalledTimes(1);
+    expect(applyProfileRecoveryMetadata).toHaveBeenCalledWith(
+      api,
+      expect.objectContaining({ email: 'new@example.com' }),
+    );
     expect(useProfileStore.getState().profile?.email).toBe('new@example.com');
     expect(hasText(tree, 'Primary email updated.')).toBe(true);
 
@@ -312,6 +322,7 @@ describe('AccountSettingsScreen', () => {
     expect(adoptContinuationSession).not.toHaveBeenCalled();
     expect(failClosedToReauth).toHaveBeenCalledWith(
       'Your email was updated. Please sign in again.',
+      api,
     );
 
     // Second run: valid tokens, but adoption returns false
@@ -330,6 +341,7 @@ describe('AccountSettingsScreen', () => {
     expect(adoptContinuationSession).toHaveBeenCalledTimes(1);
     expect(failClosedToReauth).toHaveBeenCalledWith(
       'Your email was updated. Please sign in again.',
+      api,
     );
 
     await act(async () => {
@@ -607,9 +619,9 @@ describe('AccountSettingsScreen', () => {
       hasText(tree, 'Enter the 6-digit verification code sent to your new email.'),
     ).toBe(true);
 
-    // Confirm API rejection
+    // Definite 4xx confirm API rejection remains retryable with inline error
     api.confirmPrimaryEmailChange.mockRejectedValueOnce(
-      new Error('Code expired'),
+      apiErrorWithDetails(400, 'invalid_code'),
     );
     await act(async () => {
       tree.root
@@ -621,9 +633,22 @@ describe('AccountSettingsScreen', () => {
         .findByProps({ accessibilityLabel: 'Confirm email change' })
         .props.onPress();
     });
-    expect(
-      hasText(tree, 'Could not reach the server. Check your connection.'),
-    ).toBe(true);
+    expect(failClosedToReauth).not.toHaveBeenCalled();
+    expect(hasText(tree, 'Confirm email change')).toBe(true);
+
+    // Ambiguous transport error during confirm fails closed to re-auth
+    api.confirmPrimaryEmailChange.mockRejectedValueOnce(
+      new Error('Network dropped'),
+    );
+    await act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Confirm email change' })
+        .props.onPress();
+    });
+    expect(failClosedToReauth).toHaveBeenCalledWith(
+      'Your email was updated. Please sign in again.',
+      api,
+    );
 
     // Cancel returns to begin step
     await act(async () => {
@@ -650,5 +675,88 @@ describe('AccountSettingsScreen', () => {
     await act(async () => {
       tree.unmount();
     });
+  });
+
+  it('shows SSO guidance instead of password form for SSO-only accounts', async () => {
+    useProfileStore.setState({
+      profile: {
+        id: 'user-sso',
+        email: 'sso@example.com',
+        username: 'sso_user',
+        authProvider: 'google',
+        hasPassword: false,
+      },
+      loading: false,
+      error: null,
+    });
+
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <AccountSettingsScreen onBack={jest.fn()} />,
+      );
+    });
+
+    expect(
+      hasText(tree, 'Native SSO re-authentication is not yet available'),
+    ).toBe(true);
+    expect(hasText(tree, 'Send verification code')).toBe(false);
+
+    await act(async () => {
+      tree.unmount();
+    });
+  });
+
+  it('calls failClosedToReauth on ambiguous confirm 5xx even after unmount', async () => {
+    let rejectConfirm!: (err: unknown) => void;
+    api.confirmPrimaryEmailChange.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectConfirm = reject;
+        }),
+    );
+
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <AccountSettingsScreen onBack={jest.fn()} />,
+      );
+    });
+
+    await act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'New email address' })
+        .props.onChangeText('new@example.com');
+      tree.root
+        .findByProps({ accessibilityLabel: 'Current password' })
+        .props.onChangeText('CorrectHorse!12');
+    });
+    await act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Send verification code' })
+        .props.onPress();
+    });
+    await act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Verification code' })
+        .props.onChangeText('123456');
+    });
+    await act(async () => {
+      tree.root
+        .findByProps({ accessibilityLabel: 'Confirm email change' })
+        .props.onPress();
+    });
+    await act(async () => {
+      tree.unmount();
+    });
+    await act(async () => {
+      rejectConfirm(apiErrorWithDetails(503, 'upstream_timeout'));
+      await Promise.resolve();
+    });
+
+    expect(failClosedToReauth).toHaveBeenCalledWith(
+      'Your email was updated. Please sign in again.',
+      api,
+    );
   });
 });
