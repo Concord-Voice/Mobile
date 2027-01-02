@@ -560,4 +560,41 @@ describe('remoteVideoLayerPolicy', () => {
     });
     expect(result.success).toBe(false);
   });
+
+  it.each([
+    [
+      'channel_permissions_updated missing channel_ids',
+      { type: 'channel_permissions_updated', data: { server_id: UUID1 } },
+    ],
+    [
+      'channel_permissions_updated non-UUID server_id',
+      { type: 'channel_permissions_updated', data: { server_id: 'not-a-uuid', channel_ids: [UUID2] } },
+    ],
+    [
+      'channel_permissions_updated non-UUID channel_ids element',
+      { type: 'channel_permissions_updated', data: { server_id: UUID1, channel_ids: ['bad'] } },
+    ],
+    [
+      'ownership_transferred missing new_owner_id',
+      { type: 'ownership_transferred', data: { server_id: UUID1, old_owner_id: UUID2 } },
+    ],
+    [
+      'ownership_transferred non-UUID old_owner_id',
+      {
+        type: 'ownership_transferred',
+        data: { server_id: UUID1, old_owner_id: 'bad', new_owner_id: UUID3 },
+      },
+    ],
+    [
+      'ownership_transfer_reversed missing owner_id',
+      { type: 'ownership_transfer_reversed', data: { server_id: UUID1 } },
+    ],
+    [
+      'ownership_transfer_reversed non-UUID server_id',
+      { type: 'ownership_transfer_reversed', data: { server_id: 'bad', owner_id: UUID2 } },
+    ],
+  ])('rejects malformed RBAC/ownership payload: %s', (_label, payload) => {
+    const result = WebSocketEventSchema.safeParse(payload);
+    expect(result.success).toBe(false);
+  });
 });

@@ -10,6 +10,7 @@ import { attachRealtimeBridge } from '../services/realtimeBridge';
 import { useChatStore } from '../stores/chatStore';
 import { useDMStore } from '../stores/dmStore';
 import { useFriendStore } from '../stores/friendStore';
+import { usePermissionStore } from '../stores/permissionStore';
 import { useUIStore } from '../stores/uiStore';
 
 type Handler = (event: unknown) => void;
@@ -96,6 +97,7 @@ describe('realtimeBridge', () => {
     useDMStore.getState().reset();
     useFriendStore.getState().reset();
     useChatStore.getState().reset();
+    usePermissionStore.getState().reset();
     useUIStore.getState().reset();
     dmPreviewCache.clear();
   });
@@ -633,5 +635,70 @@ describe('realtimeBridge', () => {
     fake.emit('connection_ready', { client_id: 'c1', user_id: 'self' });
     expect(api.listDmConversations).toHaveBeenCalledTimes(1);
     expect(api.listFriends).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates cached permissions on RBAC, SBAC, and ownership events', () => {
+    const fake = createFakeWs();
+    attachRealtimeBridge(fake.ws, mockApi());
+
+    const seed = () => {
+      const store = usePermissionStore.getState();
+      store.setServerPermissions('s-1', '8');
+      store.setChannelPermissions('ch-1', '1', 's-1');
+      store.setChannelPermissions('ch-2', '1', 's-1');
+      store.setServerPermissions('s-2', '8');
+      store.setChannelPermissions('ch-other', '1', 's-2');
+    };
+
+    // role_updated clears only target server + its mapped channels.
+    seed();
+    fake.emit('role_updated', { server_id: 's-1', role_id: 'r-1' });
+    expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
+    expect(usePermissionStore.getState().channelPermissions.has('ch-1')).toBe(false);
+    expect(usePermissionStore.getState().serverPermissions.has('s-2')).toBe(true);
+    expect(usePermissionStore.getState().channelPermissions.has('ch-other')).toBe(true);
+
+    // role_deleted clears target server.
+    seed();
+    fake.emit('role_deleted', { server_id: 's-1', role_id: 'r-1' });
+    expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
+    expect(usePermissionStore.getState().serverPermissions.has('s-2')).toBe(true);
+
+    // role_assigned ignores other users and clears for self.
+    seed();
+    fake.emit('role_assigned', { server_id: 's-1', user_id: 'u-other', role_id: 'r-1' });
+    expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(true);
+    fake.emit('role_assigned', { server_id: 's-1', user_id: 'self', role_id: 'r-1' });
+    expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
+
+    // role_unassigned ignores other users and clears for self.
+    seed();
+    fake.emit('role_unassigned', { server_id: 's-1', user_id: 'u-other', role_id: 'r-1' });
+    expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(true);
+    fake.emit('role_unassigned', { server_id: 's-1', user_id: 'self', role_id: 'r-1' });
+    expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
+
+    // channel_permissions_updated clears only listed channels.
+    seed();
+    fake.emit('channel_permissions_updated', { server_id: 's-1', channel_ids: ['ch-1'] });
+    expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(true);
+    expect(usePermissionStore.getState().channelPermissions.has('ch-1')).toBe(false);
+    expect(usePermissionStore.getState().channelPermissions.has('ch-2')).toBe(true);
+
+    // ownership_transferred clears target server.
+    seed();
+    fake.emit('ownership_transferred', {
+      server_id: 's-1',
+      old_owner_id: 'u-1',
+      new_owner_id: 'self',
+    });
+    expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
+    expect(usePermissionStore.getState().serverPermissions.has('s-2')).toBe(true);
+
+    // ownership_transfer_reversed clears target server.
+    seed();
+    fake.emit('ownership_transfer_reversed', { server_id: 's-1', owner_id: 'u-1' });
+    expect(usePermissionStore.getState().serverPermissions.has('s-1')).toBe(false);
+    expect(usePermissionStore.getState().serverPermissions.has('s-2')).toBe(true);
   });
 });
