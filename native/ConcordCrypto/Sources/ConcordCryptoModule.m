@@ -279,6 +279,10 @@ RCT_EXTERN_METHOD(verifyP384Signature:(NSString *)pointBase64
                   signatureBase64:(NSString *)signatureBase64
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(signRsaPssSha256:(NSString *)privateKeyHandle
+                  messageBase64:(NSString *)messageBase64
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(verifyRsaPssSha256:(NSString *)spkiBase64
                   messageBase64:(NSString *)messageBase64
                   signatureBase64:(NSString *)signatureBase64

@@ -317,4 +317,16 @@ class ConcordAuthorityTest {
     // Still fails closed (never deleted).
     assertFailure(Failure.HEADTAMPERED) { store.loadHead(realmId, accountId) }
   }
+
+  @Test
+  fun rsaPssSha256SignAndVerifyRoundTrip() {
+    val pair = java.security.KeyPairGenerator.getInstance("RSA").apply { initialize(4096) }.generateKeyPair()
+    val spki = pair.public.encoded
+    val message = "report/v1\ncanonical_version=1".toByteArray(Charsets.UTF_8)
+    val signature = ConcordAuthorityCrypto.signRsaPssSha256(pair.private, message)
+    assertEquals(ConcordAuthorityCrypto.RSA_PSS_SIG_LENGTH, signature.size)
+    assertTrue(ConcordAuthorityCrypto.verifyRsaPssSha256(spki, message, signature))
+    val tampered = message.copyOf().also { it[0] = (it[0].toInt() xor 0x01).toByte() }
+    assertFalse(ConcordAuthorityCrypto.verifyRsaPssSha256(spki, tampered, signature))
+  }
 }

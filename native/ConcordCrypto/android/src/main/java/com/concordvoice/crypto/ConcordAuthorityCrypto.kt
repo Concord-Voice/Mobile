@@ -174,6 +174,17 @@ object ConcordAuthorityCrypto {
       Signature.getInstance("SHA256withRSA/PSS")
     }
 
+  /** Legacy RSA-PSS (SHA-256, MGF1-SHA-256, saltLen=32, trailer=1) signing with a 4096-bit EK private key. */
+  fun signRsaPssSha256(privateKey: PrivateKey, message: ByteArray): ByteArray {
+    val sig = pssSignature()
+    sig.setParameter(PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1))
+    sig.initSign(privateKey)
+    sig.update(message)
+    val out = sig.sign()
+    if (out.size != RSA_PSS_SIG_LENGTH) fail(Failure.INVALIDINPUT)
+    return out
+  }
+
   /** Legacy RSA-PSS (SHA-256, MGF1-SHA-256, saltLen=32, trailer=1) against canonical 550B EK SPKI. */
   fun verifyRsaPssSha256(spki: ByteArray, message: ByteArray, signature: ByteArray): Boolean {
     if (!validateRsa4096EkSpki(spki) || signature.size != RSA_PSS_SIG_LENGTH) return false

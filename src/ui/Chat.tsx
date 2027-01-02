@@ -48,6 +48,7 @@ import { useDraftMessageStore } from '../stores/draftMessageStore';
 import { useSecurityStore } from '../stores/securityStore';
 import { useUIStore } from '../stores/uiStore';
 import { type DMConversation, useDMStore } from '../stores/dmStore';
+import { useContentReportStore } from '../stores/contentReportStore';
 import type { MentionResolveContext } from '../utils/mentions';
 import { describeDeleteRefusal } from '../utils/deleteRefusal';
 import { Avatar } from './components/Avatar';
@@ -1715,6 +1716,21 @@ export function Chat({
       setError("Couldn't copy message to clipboard.");
     });
   }, []);
+  const contentReportingSupported = useContentReportStore(
+    s => s.contentReportingSupported,
+  );
+  const handleReportMessage = useCallback(
+    (msg: ChatLine) => {
+      useContentReportStore.getState().openReport(api, {
+        contextType: 'dm',
+        contextId: dm.id,
+        targetUserId: msg.userId,
+        initialMessageId: msg.id,
+        label: dm.title,
+      });
+    },
+    [api, dm.id, dm.title],
+  );
 
   const uploadScope = useMemo(
     () => ({ kind: 'dm' as const, id: dm.id }),
@@ -1827,6 +1843,7 @@ export function Chat({
         onEdit={handleStartEdit}
         onDelete={handleConfirmDelete}
         onBlockUser={handleBlockUser}
+        onReport={contentReportingSupported ? handleReportMessage : undefined}
         onCopy={handleCopyMessage}
       />
       <PinnedMessagesModal

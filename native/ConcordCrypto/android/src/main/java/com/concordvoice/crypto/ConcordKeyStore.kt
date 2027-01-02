@@ -569,6 +569,14 @@ class ConcordCryptoService(
       ConcordAuthorityCrypto.decodeCanonicalBase64(signatureBase64),
     )
 
+  fun signRsaPssSha256(privateKeyHandle: String, messageBase64: String): String =
+    encode(
+      ConcordAuthorityCrypto.signRsaPssSha256(
+        store.rsaPrivate(privateKeyHandle),
+        ConcordAuthorityCrypto.decodeCanonicalBase64(messageBase64, allowEmpty = true),
+      )
+    )
+
   fun verifyRsaPssSha256(spkiBase64: String, messageBase64: String, signatureBase64: String): Boolean =
     ConcordAuthorityCrypto.verifyRsaPssSha256(
       ConcordAuthorityCrypto.decodeCanonicalBase64(spkiBase64),

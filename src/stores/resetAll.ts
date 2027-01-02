@@ -8,6 +8,7 @@ import { clearIdentityImageSourceCache } from '../ui/components/useIdentityImage
 import { clearImageBackdropCache } from '../ui/components/useImageBackdrop';
 import { useChannelStore } from './channelStore';
 import { useChatStore } from './chatStore';
+import { useContentReportStore } from './contentReportStore';
 import { useDMStore } from './dmStore';
 import { useDraftMessageStore } from './draftMessageStore';
 import { useFriendStore } from './friendStore';
@@ -28,6 +29,7 @@ export function resetAllStores(): void {
   clearIdentityImageSourceCache();
   clearImageBackdropCache();
   useChatStore.getState().reset();
+  useContentReportStore.getState().reset();
   useDMStore.getState().reset();
   useFriendStore.getState().reset();
   useServerStore.getState().reset();
