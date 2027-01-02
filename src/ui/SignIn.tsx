@@ -25,6 +25,7 @@ import { isPasskeyMfaSupported } from '../core/passkey';
 import { isSsoSupported, type SsoProvider } from '../core/sso';
 import { forgetServer } from '../e2ee/accountMemory';
 import { biometricName, describeError, useSession } from '../state/session';
+import { useAccountRecoveryStore } from '../stores/accountRecoveryStore';
 import { BrandMark, ConcordWordmark } from './components/BrandMark';
 import {
   bodyFontStyle,
@@ -222,6 +223,48 @@ export function AuthNoticeLine() {
   ) : null;
 }
 
+function PostRecoveryNoticeBanner() {
+  const theme = useTheme();
+  const notice = useAccountRecoveryStore(s => s.postRecoveryReloginNotice);
+  const clearNotice = () =>
+    useAccountRecoveryStore.getState().setPostRecoveryReloginNotice(null);
+  if (!notice) return null;
+  return (
+    <View
+      accessibilityRole="alert"
+      accessibilityLiveRegion="polite"
+      style={[
+        styles.recoveryBanner,
+        {
+          backgroundColor: theme.bgSecondary,
+          borderColor: theme.border,
+          borderLeftColor: theme.accent,
+        },
+      ]}
+    >
+      <Text
+        style={[
+          bodyFontStyle(13.5),
+          styles.recoveryBannerText,
+          { color: theme.text },
+        ]}
+      >
+        {notice}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Dismiss notice"
+        onPress={clearNotice}
+        hitSlop={8}
+      >
+        <Text style={[bodyFontStyle(12.5, true), { color: theme.linkColor }]}>
+          Dismiss
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function SsoButtons({
   onUnavailable,
 }: Readonly<{ onUnavailable: (provider: SsoProvider) => void }>) {
@@ -332,6 +375,7 @@ function ConnectionSelectorView({
         />
       ) : null}
       <AuthNoticeLine />
+      <PostRecoveryNoticeBanner />
       <AuthErrorLine />
 
       <View style={styles.optionList}>
@@ -937,6 +981,7 @@ export function SignIn() {
   const submitLogin = () => {
     const pw = password;
     setPassword('');
+    useAccountRecoveryStore.getState().setPostRecoveryReloginNotice(null);
     signIn(activeServer, email, pw).catch(() => {});
   };
 
@@ -1089,6 +1134,7 @@ export function SignIn() {
               </Text>
             </Pressable>
             <AuthNoticeLine />
+            <PostRecoveryNoticeBanner />
             <AuthErrorLine />
             {ssoNote ? (
               <Text style={[bodyFontStyle(13), { color: theme.textSecondary }]}>
@@ -1438,6 +1484,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   documentLink: { paddingLeft: 32, minHeight: 44, justifyContent: 'center' },
+  recoveryBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    borderWidth: 1,
+    borderLeftWidth: 3,
+    borderRadius: radii.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  recoveryBannerText: { flex: 1, lineHeight: 19 },
   centerLink: { textAlign: 'center', padding: 8 },
   methods: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {

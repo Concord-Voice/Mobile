@@ -60,7 +60,10 @@ import { Platform } from 'react-native';
 import { version as appVersion } from '../../package.json';
 import { nativeAttester } from '../ConcordAttest';
 import { resetAllStores } from '../stores/resetAll';
+import { useAccountRecoveryStore } from '../stores/accountRecoveryStore';
 import { useSecurityStore } from '../stores/securityStore';
+import { buildRecoveryPortalUrl } from '../utils/recoveryPortalUrl';
+import type { ContinuationTokenPair } from '../core/accountAuthContracts';
 import {
   MessageStorageCapacityError,
   WsRateLimitedError,
@@ -94,6 +97,11 @@ export type Stage =
       account: RecoveredAccount;
     }
   | { kind: 'mfa'; challengeToken: string; methods: string[] }
+  | {
+      kind: 'in_recovery';
+      hasActiveSession: boolean;
+      portalUrl: string | null;
+    }
   | { kind: 'signed_in'; userId: string };
 
 export type SessionState = {
@@ -142,6 +150,28 @@ export type SessionState = {
   lockSessionKeys(): Promise<void>;
   reunlockWithBiometrics(): Promise<boolean>;
   reunlockWithPassword(password: string): Promise<void>;
+  enterAccountRecoveryLockdown(
+    apiBase: string,
+    serverPortalUrl?: string | null,
+  ): Promise<void>;
+  adoptContinuationSession(pair: ContinuationTokenPair): Promise<boolean>;
+  completePasswordChange(accepted: {
+    continuation: ContinuationTokenPair | null;
+    descriptor: Descriptor;
+    wrapped: string;
+    wrapKeyHandle: KeyHandle;
+    preferencesKeyHandle: KeyHandle;
+  }): Promise<boolean>;
+  completeForgotPasswordReset(accepted: {
+    continuation: ContinuationTokenPair | null;
+    privateKeyHandle: KeyHandle;
+    publicKey: string;
+    descriptor: Descriptor;
+    wrapped: string;
+    wrapKeyHandle: KeyHandle;
+    preferencesKeyHandle: KeyHandle;
+  }): Promise<boolean>;
+  failClosedToReauth(notice?: string): Promise<void>;
   signOut(): Promise<void>;
 };
 
@@ -269,6 +299,22 @@ const API_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   // The refresh refusal for a session that is older than the account's MFA.
   mfa_upgrade_required:
     'Two-step verification is now on for this account. Log out here and log in again.',
+  account_in_recovery:
+    'This account is in recovery mode. Complete recovery in your browser before signing in again.',
+  post_recovery_cooldown:
+    'This account is in a post-recovery security cooldown. Try again after the cooldown ends.',
+  account_recovery_in_progress:
+    'Account recovery is currently in progress. Complete it before making this change.',
+  secondary_mfa_required:
+    'An additional verification step is required to complete this change.',
+  secondary_mfa_not_ready:
+    'This secondary verification method is not ready yet. Choose another method or try again shortly.',
+  secondary_mfa_invalid:
+    'That secondary verification code is not valid. Check it and try again.',
+  sso_reauth_required:
+    'Re-authenticate with your single sign-on provider before continuing.',
+  sso_reauth_not_allowed:
+    'Single sign-on re-authentication is not allowed for this request.',
 };
 
 /** Maps HTTP failures without exposing server text or changing auth state. */
@@ -355,6 +401,17 @@ function nativeSessionBinder(): SessionBinder {
     deleteKey: deleteSessionBindingKey,
     deleteAllKeys: deleteAllSessionBindingKeys,
   };
+}
+
+function resolveRecoveryPortalUrl(
+  apiBase: string,
+  serverPortalUrl?: string | null,
+): string | null {
+  if (serverPortalUrl) {
+    const fromServer = buildRecoveryPortalUrl(serverPortalUrl);
+    if (fromServer) return fromServer;
+  }
+  return buildRecoveryPortalUrl(apiBase);
 }
 
 function toRecoveryResetStage(
@@ -482,10 +539,61 @@ export function createSessionStore(
       };
     };
 
+    const enterRecoveryLockdown = async (
+      apiBase: string,
+      serverPortalUrl?: string | null,
+    ) => {
+      const { api, stage } = get();
+      const portalUrl = resolveRecoveryPortalUrl(apiBase, serverPortalUrl);
+      if (stage.kind === 'in_recovery' && stage.portalUrl === portalUrl) {
+        return;
+      }
+      const hasActiveSession = stage.kind === 'signed_in';
+      const at = origin;
+      const userId = stage.kind === 'signed_in' ? stage.userId : null;
+      const capturedAccount =
+        at && userId ? { server: at.server, userId } : null;
+
+      dropAttempt();
+      passwordUnlock = null;
+      releasePendingRegistration();
+      origin = null;
+
+      api?.wsReconnect.retire();
+      e2eeService.clearKeys();
+      resetAllStores();
+      useAccountRecoveryStore.getState().enterRecovery({
+        hasActiveSession,
+        portalUrl,
+      });
+      set({
+        stage: { kind: 'in_recovery', hasActiveSession, portalUrl },
+        api: null,
+        identity: null,
+        preferencesKeyHandle: null,
+        canResume: false,
+        canUnlockWithPassword: false,
+        error: null,
+        notice: null,
+      });
+
+      await Promise.allSettled([
+        releaseAll().catch(ignoreCleanupError),
+        clearAttachments().catch(ignoreCleanupError),
+        deleteSession().catch(ignoreCleanupError),
+        capturedAccount
+          ? deleteIdentity(account(capturedAccount)).catch(ignoreCleanupError)
+          : Promise.resolve(),
+      ]);
+    };
+
     /** knownUserId: the account a resumed session belongs to, before any stage says so. */
     const connect = (at: Origin, knownUserId?: string): ConcordApi => {
       const api = makeApi(at.server, at.machineId);
       get().api?.wsReconnect.retire();
+      api.onAccountInRecovery = (apiBase, portalUrl) => {
+        enterRecoveryLockdown(apiBase, portalUrl).catch(ignoreCleanupError);
+      };
       api.onExpired = () => {
         if (get().api !== api) return;
         api.wsReconnect.retire();
@@ -741,6 +849,15 @@ export function createSessionStore(
       identity: KeyHandle,
     ) => {
       const me = await api.getMe();
+      if (me.accountInRecovery) {
+        await enterRecoveryLockdown(api.apiOrigin, null);
+        return;
+      }
+      if (me.postRecoveryCooldownUntil) {
+        useAccountRecoveryStore
+          .getState()
+          .setCooldown(me.postRecoveryCooldownUntil);
+      }
       if (!(await knowsRealm(api.apiOrigin)))
         await fetchCredentialSettings(
           me.email || me.username,
@@ -748,7 +865,7 @@ export function createSessionStore(
         ).catch(ignoreCleanupError);
       await noteSavedKey(
         api.apiOrigin,
-        [me.id, me.email, me.username],
+        [me.id, ...(me.email ? [me.email] : []), me.username],
         identity,
       );
     };
@@ -897,6 +1014,17 @@ export function createSessionStore(
             releaseAttempt(attempt);
             // Removes the device key of the attempt.
             await api.logout().catch(ignoreCleanupError);
+            if (
+              error instanceof ApiError &&
+              error.status === 403 &&
+              error.code === 'account_in_recovery'
+            ) {
+              await enterRecoveryLockdown(
+                api.apiOrigin,
+                error.details?.portal_url ?? null,
+              );
+              return;
+            }
             // A random proof went out, so a legacy account is refused even with the right
             // password. That happens when a username moved from a split account to it.
             if (
@@ -1320,6 +1448,122 @@ export function createSessionStore(
         useSecurityStore.getState().setUnlockError(null);
       },
 
+      enterAccountRecoveryLockdown: enterRecoveryLockdown,
+
+      adoptContinuationSession: async pair => {
+        const { api } = get();
+        const at = origin;
+        if (!api || !at) return false;
+        try {
+          api.adoptContinuationTokens(pair);
+          const saved = api.saved();
+          if (saved) {
+            await saveSession(
+              JSON.stringify({
+                server: at.server,
+                machineId: at.machineId,
+                ...saved,
+              }),
+            );
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      },
+
+      failClosedToReauth: async notice => {
+        await get().signOut();
+        if (notice) {
+          useAccountRecoveryStore
+            .getState()
+            .setPostRecoveryReloginNotice(notice);
+        }
+      },
+
+      completePasswordChange: async accepted => {
+        releaseBestEffort(accepted.wrapKeyHandle);
+        const { api, stage, identity, preferencesKeyHandle: prevPrefs } = get();
+        if (
+          !api ||
+          stage.kind !== 'signed_in' ||
+          !identity ||
+          !accepted.continuation ||
+          !(await get().adoptContinuationSession(accepted.continuation))
+        ) {
+          releaseBestEffort(accepted.preferencesKeyHandle);
+          await get().failClosedToReauth(
+            'Your password was updated. Please sign in again to continue.',
+          );
+          return false;
+        }
+        passwordUnlock = {
+          descriptor: accepted.descriptor,
+          wrapped: accepted.wrapped,
+        };
+        e2eeService.initialize(api, identity, accepted.preferencesKeyHandle);
+        set({
+          preferencesKeyHandle: accepted.preferencesKeyHandle,
+          canUnlockWithPassword: true,
+        });
+        if (prevPrefs && prevPrefs !== accepted.preferencesKeyHandle) {
+          releaseBestEffort(prevPrefs);
+        }
+        await remember(api, identity, accepted.preferencesKeyHandle);
+        return true;
+      },
+
+      completeForgotPasswordReset: async accepted => {
+        releaseBestEffort(accepted.wrapKeyHandle);
+        const {
+          api,
+          stage,
+          identity: prevIdentity,
+          preferencesKeyHandle: prevPrefs,
+        } = get();
+        if (
+          !api ||
+          stage.kind !== 'signed_in' ||
+          !accepted.continuation ||
+          !(await get().adoptContinuationSession(accepted.continuation))
+        ) {
+          releaseBestEffort(
+            accepted.privateKeyHandle,
+            accepted.preferencesKeyHandle,
+          );
+          await get().failClosedToReauth(
+            'Your password and encryption key were reset. Please sign in with your new password.',
+          );
+          return false;
+        }
+        passwordUnlock = {
+          descriptor: accepted.descriptor,
+          wrapped: accepted.wrapped,
+        };
+        e2eeService.initialize(
+          api,
+          accepted.privateKeyHandle,
+          accepted.preferencesKeyHandle,
+        );
+        set({
+          identity: accepted.privateKeyHandle,
+          preferencesKeyHandle: accepted.preferencesKeyHandle,
+          canUnlockWithPassword: true,
+        });
+        if (prevIdentity && prevIdentity !== accepted.privateKeyHandle) {
+          releaseBestEffort(prevIdentity);
+        }
+        if (prevPrefs && prevPrefs !== accepted.preferencesKeyHandle) {
+          releaseBestEffort(prevPrefs);
+        }
+        await remember(
+          api,
+          accepted.privateKeyHandle,
+          accepted.preferencesKeyHandle,
+        );
+        return true;
+      },
+
       signOut: async () => {
         const { api, stage } = get();
         api?.wsReconnect.retire();
@@ -1364,3 +1608,12 @@ export function createSessionStore(
 }
 
 export const useSession = createSessionStore();
+
+export function enterAccountRecoveryLockdown(
+  apiBase: string,
+  serverPortalUrl?: string | null,
+): Promise<void> {
+  return useSession
+    .getState()
+    .enterAccountRecoveryLockdown(apiBase, serverPortalUrl);
+}

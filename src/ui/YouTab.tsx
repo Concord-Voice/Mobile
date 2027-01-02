@@ -11,16 +11,20 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useActivePostRecoveryCooldown } from '../hooks/useActivePostRecoveryCooldown';
 import { useSession } from '../state/session';
 import { useProfileStore } from '../stores/profileStore';
 import { useUIStore } from '../stores/uiStore';
 import type { PresenceStatus } from '../types/auth';
+import { AccountSettingsScreen } from './AccountSettingsScreen';
 import { AppearanceScreen } from './AppearanceScreen';
 import { Avatar } from './components/Avatar';
 import { Icon } from './components/Icon';
+import { PostRecoveryCooldownBanner } from './components/PostRecoveryCooldownBanner';
 import { useIdentityImageSource } from './components/useIdentityImageSource';
 import { EncryptionKeysScreen } from './EncryptionKeysScreen';
 import { PrivacySafetyScreen } from './PrivacySafetyScreen';
+import { SecuritySettingsScreen } from './SecuritySettingsScreen';
 import {
   bodyFontStyle,
   displayFontStyle,
@@ -40,12 +44,15 @@ const STATUS_OPTIONS: ReadonlyArray<{
 
 const SETTINGS_ROWS = [
   'Account',
+  'Security',
   'Appearance',
   'Privacy & Safety',
   'Encryption Keys',
   'Notifications',
   'About Concord',
 ] as const;
+
+type SettingsRowLabel = (typeof SETTINGS_ROWS)[number];
 
 export function YouTab() {
   const theme = useTheme();
@@ -56,6 +63,9 @@ export function YouTab() {
   const setProfile = useProfileStore(s => s.setProfile);
   const presenceStatus = useUIStore(s => s.presenceStatus);
   const setPresenceStatus = useUIStore(s => s.setPresenceStatus);
+  const cooldown = useActivePostRecoveryCooldown();
+  const [showAccount, setShowAccount] = useState(false);
+  const [showSecurity, setShowSecurity] = useState(false);
   const [showAppearance, setShowAppearance] = useState(false);
   const [showEncryptionKeys, setShowEncryptionKeys] = useState(false);
   const [showPrivacySafety, setShowPrivacySafety] = useState(false);
@@ -84,6 +94,14 @@ export function YouTab() {
       live = false;
     };
   }, [api, setProfile]);
+
+  if (showAccount) {
+    return <AccountSettingsScreen onBack={() => setShowAccount(false)} />;
+  }
+
+  if (showSecurity) {
+    return <SecuritySettingsScreen onBack={() => setShowSecurity(false)} />;
+  }
 
   if (showAppearance) {
     return <AppearanceScreen onBack={() => setShowAppearance(false)} />;
@@ -190,6 +208,15 @@ export function YouTab() {
           })}
         </View>
 
+        {cooldown.active ? (
+          <View style={styles.cooldownWrap}>
+            <PostRecoveryCooldownBanner
+              compact
+              cooldownUntil={cooldown.cooldownUntil}
+            />
+          </View>
+        ) : null}
+
         <View
           style={[
             styles.settingsGroup,
@@ -197,9 +224,14 @@ export function YouTab() {
           ]}
         >
           {SETTINGS_ROWS.map((label, idx) => {
-            const isAppearance = label === 'Appearance';
-            const isKeys = label === 'Encryption Keys';
-            const isPrivacy = label === 'Privacy & Safety';
+            const rowHandlers: Partial<Record<SettingsRowLabel, () => void>> = {
+              Account: () => setShowAccount(true),
+              Security: () => setShowSecurity(true),
+              Appearance: () => setShowAppearance(true),
+              'Encryption Keys': () => setShowEncryptionKeys(true),
+              'Privacy & Safety': () => setShowPrivacySafety(true),
+            };
+            const onPress = rowHandlers[label];
             const rowStyle = [
               styles.settingsRow,
               idx < SETTINGS_ROWS.length - 1 && {
@@ -215,40 +247,14 @@ export function YouTab() {
                 <Icon name="chevron-right" size={18} color={theme.textMuted} />
               </>
             );
-            if (isAppearance) {
+            if (onPress) {
               return (
                 <Pressable
                   key={label}
                   accessibilityRole="button"
-                  accessibilityLabel="Appearance"
+                  accessibilityLabel={label}
                   style={rowStyle}
-                  onPress={() => setShowAppearance(true)}
-                >
-                  {inner}
-                </Pressable>
-              );
-            }
-            if (isKeys) {
-              return (
-                <Pressable
-                  key={label}
-                  accessibilityRole="button"
-                  accessibilityLabel="Encryption Keys"
-                  style={rowStyle}
-                  onPress={() => setShowEncryptionKeys(true)}
-                >
-                  {inner}
-                </Pressable>
-              );
-            }
-            if (isPrivacy) {
-              return (
-                <Pressable
-                  key={label}
-                  accessibilityRole="button"
-                  accessibilityLabel="Privacy & Safety"
-                  style={rowStyle}
-                  onPress={() => setShowPrivacySafety(true)}
+                  onPress={onPress}
                 >
                   {inner}
                 </Pressable>
@@ -315,6 +321,9 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   dot: { width: 9, height: 9, borderRadius: 4.5 },
+  cooldownWrap: {
+    marginTop: 14,
+  },
   settingsGroup: {
     marginTop: 18,
     borderWidth: 1,

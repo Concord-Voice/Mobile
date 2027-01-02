@@ -57,6 +57,7 @@ export interface ConnectionInfo {
 export interface MobileWebSocketOptions {
   createSocket?: (url: string) => SocketLike;
   onClientVersionTooOld?: (error: ApiError) => void;
+  onAccountInRecovery?: (apiBase: string, portalUrl: string | null) => void;
   heartbeatIntervalMs?: number;
   readyTimeoutMs?: number;
   sendTimeoutMs?: number;
@@ -117,6 +118,10 @@ function detachHandlers(socket: SocketLike): void {
 export class MobileWebSocketClient {
   private readonly makeSocket: (url: string) => SocketLike;
   private readonly onClientVersionTooOld?: (error: ApiError) => void;
+  private readonly onAccountInRecovery?: (
+    apiBase: string,
+    portalUrl: string | null,
+  ) => void;
   private readonly heartbeatIntervalMs: number;
   private readonly readyTimeoutMs: number;
   private readonly sendTimeoutMs: number;
@@ -168,6 +173,7 @@ export class MobileWebSocketClient {
   ) {
     this.makeSocket = options.createSocket ?? createSocket;
     this.onClientVersionTooOld = options.onClientVersionTooOld;
+    this.onAccountInRecovery = options.onAccountInRecovery;
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000;
     this.readyTimeoutMs = options.readyTimeoutMs ?? 5_000;
     this.sendTimeoutMs = options.sendTimeoutMs ?? 15_000;
@@ -560,17 +566,25 @@ export class MobileWebSocketClient {
       if (myAttempt !== this.attemptId || this.explicitDisconnect) {
         return;
       }
-      if (
-        err instanceof ApiError &&
-        err.status === 403 &&
-        err.code === 'CLIENT_VERSION_TOO_OLD'
-      ) {
-        this.terminalHalted = true;
-        this.clearReconnectTimer();
-        this.clearOverloadTimer();
-        this.setState('error');
-        this.onClientVersionTooOld?.(err);
-        return;
+      if (err instanceof ApiError && err.status === 403) {
+        if (err.code === 'account_in_recovery') {
+          this.terminalHalted = true;
+          this.clearReconnectTimer();
+          this.clearOverloadTimer();
+          this.setState('error');
+          const callback =
+            this.onAccountInRecovery ?? this.api.onAccountInRecovery;
+          callback?.(this.api.apiBase, err.details?.portal_url ?? null);
+          return;
+        }
+        if (err.code === 'CLIENT_VERSION_TOO_OLD') {
+          this.terminalHalted = true;
+          this.clearReconnectTimer();
+          this.clearOverloadTimer();
+          this.setState('error');
+          this.onClientVersionTooOld?.(err);
+          return;
+        }
       }
       this.scheduleReconnect();
       return;

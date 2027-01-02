@@ -10,6 +10,27 @@ import {
   type KeyHandle,
   nativeErrorCode,
 } from '../ConcordCrypto';
+import {
+  ACCOUNT_AUTH_ENDPOINTS,
+  type ApiErrorDetails,
+  type BeginPrimaryEmailChangeResponse,
+  BeginPrimaryEmailChangeResponseSchema,
+  type ConfirmPrimaryEmailChangeResponse,
+  ConfirmPrimaryEmailChangeResponseSchema,
+  type ContinuationTokenPair,
+  extractApiErrorDetails,
+  type ForgotPasswordSendCodeResponse,
+  ForgotPasswordSendCodeResponseSchema,
+  isAccountInRecoveryBody,
+  type SecondaryMFACredential,
+  type SendSecondaryMFARequest,
+  type SendSecondaryMFAResponse,
+  SendSecondaryMFAResponseSchema,
+} from './accountAuthContracts';
+import type {
+  ForgotPasswordResetRequestBody,
+  PasswordChangeRequestBody,
+} from '../e2ee/passwordChange';
 import type { KeyFields } from '../e2ee/splitCredential';
 import type {
   DMConversation,
@@ -34,7 +55,7 @@ import {
   toDeleteRefusalView,
 } from '../utils/deleteRefusal';
 import { parseEffectivePermissions } from '../utils/permissions';
-import { utf8ByteLength } from '../utils/utf8';
+import { utf8ByteLength, utf8DecodeLossy } from '../utils/utf8';
 import { confirmed, type RegistrationConsent } from './registration';
 import { WsReconnectGate } from './wsEventBudget';
 
@@ -665,6 +686,7 @@ export class ApiError extends Error {
     readonly code: string | undefined,
     readonly serverTime?: number,
     readonly retryAfter: string | null = null,
+    readonly details?: ApiErrorDetails,
   ) {
     // Status and error code only: response bodies may echo user data.
     const suffix = code ? ` ${code}` : '';
@@ -791,6 +813,67 @@ function parseReactionCursor(value: unknown): string | null {
 
 function hasOwn(value: Record<string, unknown>, key: string): boolean {
   return Reflect.apply(Object.prototype.hasOwnProperty, value, [key]);
+}
+
+const MAX_WS_TICKET_ERROR_BYTES = 65_536;
+
+function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
+
+type BoundedStreamReader = {
+  read(): Promise<{ done: boolean; value?: Uint8Array }>;
+  cancel(): Promise<void>;
+};
+
+async function readStreamBounded64K(
+  reader: BoundedStreamReader,
+): Promise<string | null> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > MAX_WS_TICKET_ERROR_BYTES) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return utf8DecodeLossy(concatChunks(chunks, total));
+}
+
+async function readJsonBounded64K(response: Response): Promise<unknown> {
+  try {
+    const body = (
+      response as unknown as {
+        body?: { getReader?: () => BoundedStreamReader } | null;
+      }
+    ).body;
+    if (typeof body?.getReader === 'function') {
+      const textBody = await readStreamBounded64K(body.getReader());
+      return textBody === null ? null : (JSON.parse(textBody) as unknown);
+    }
+    if (typeof response.text === 'function') {
+      const textBody = await response.text();
+      if (utf8ByteLength(textBody) > MAX_WS_TICKET_ERROR_BYTES) return null;
+      return JSON.parse(textBody) as unknown;
+    }
+    if (typeof response.json === 'function') {
+      return (await response.json()) as unknown;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function parseJson(
@@ -937,6 +1020,9 @@ export class ConcordApi {
   /** Called on every token adoption with the current access token and auth generation. */
   onTokenRefreshed:
     ((accessToken: string, authGeneration: number) => void) | null = null;
+  /** Called when any endpoint returns HTTP 403 account_in_recovery. */
+  onAccountInRecovery:
+    ((apiBase: string, portalUrl: string | null) => void) | null = null;
   private _authGeneration = 0;
   /** App Attest, used only when the server asks for attestation. Null: never attest. */
   attester: Attester | null = null;
@@ -1161,10 +1247,13 @@ export class ConcordApi {
         credentials: 'omit',
         signal: abort.signal,
       });
-      const parsed = await response.json().catch((error: unknown) => {
-        if (error instanceof SyntaxError) return {};
-        throw error;
-      });
+      const parsed =
+        path === '/auth/ws-ticket' && response.status === 403
+          ? await readJsonBounded64K(response)
+          : await response.json().catch((error: unknown) => {
+              if (error instanceof SyntaxError) return {};
+              throw error;
+            });
       return { response, parsed };
     } catch (error) {
       if (signal?.aborted) throw error;
@@ -1175,6 +1264,17 @@ export class ConcordApi {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onCallerAbort);
     }
+  }
+
+  private maybeTriggerAccountInRecovery(
+    status: number,
+    body: unknown,
+  ): ApiErrorDetails | undefined {
+    const details = extractApiErrorDetails(body);
+    if (status === 403 && isAccountInRecoveryBody(body)) {
+      this.onAccountInRecovery?.(this.base, details?.portal_url ?? null);
+    }
+    return details;
   }
 
   private async request(
@@ -1208,11 +1308,16 @@ export class ConcordApi {
         Number.isSafeInteger(errBody.server_time)
           ? errBody.server_time
           : undefined;
+      const details = this.maybeTriggerAccountInRecovery(
+        response.status,
+        parsed,
+      );
       throw new ApiError(
         response.status,
         code,
         serverTime,
         response.headers?.get?.('Retry-After') ?? null,
+        details,
       );
     }
     return record(parsed);
@@ -1352,6 +1457,7 @@ export class ConcordApi {
           data: parsed,
         };
       }
+      this.maybeTriggerAccountInRecovery(response.status, parsed);
       const errBody = parsed as { code?: unknown } | null;
       const code = typeof errBody?.code === 'string' ? errBody.code : undefined;
       const canRecover =
@@ -1414,6 +1520,24 @@ export class ConcordApi {
           ? Date.now() + expiresIn * 1000
           : undefined,
       bindingKeyId,
+    };
+    this.onRotated?.();
+    this.onTokenRefreshed?.(this.session.accessToken, this._authGeneration);
+  }
+
+  /** Atomically swaps in-memory access and refresh tokens from a continuation pair. */
+  adoptContinuationTokens(pair: ContinuationTokenPair): void {
+    if (!this.session) {
+      throw new Error('Not signed in');
+    }
+    this.session = {
+      ...this.session,
+      accessToken: pair.access_token,
+      refreshToken: pair.refresh_token,
+      expiresAt:
+        typeof pair.expires_in === 'number' && pair.expires_in > 0
+          ? Date.now() + pair.expires_in * 1000
+          : this.session.expiresAt,
     };
     this.onRotated?.();
     this.onTokenRefreshed?.(this.session.accessToken, this._authGeneration);
@@ -3080,15 +3204,25 @@ export class ConcordApi {
   async getMe(): Promise<CurrentUserProfile> {
     const result = await this.call('GET', '/users/me');
     const u = record(result.user);
+    const authProvider = optionalString(u.auth_provider);
+    const hasPassword =
+      typeof u.has_password === 'boolean' ? u.has_password : undefined;
+    const pendingEmail =
+      u.pending_email === null ? null : optionalString(u.pending_email);
+    const accountInRecovery =
+      typeof u.account_in_recovery === 'boolean'
+        ? u.account_in_recovery
+        : undefined;
+    const postRecoveryCooldownUntil =
+      u.post_recovery_cooldown_until === null
+        ? null
+        : optionalString(u.post_recovery_cooldown_until);
     return {
       id: text(u.id),
       email: typeof u.email === 'string' ? u.email : '',
       username: text(u.username),
-      displayName:
-        typeof u.display_name === 'string' && u.display_name
-          ? u.display_name
-          : undefined,
-      bio: typeof u.bio === 'string' && u.bio ? u.bio : undefined,
+      displayName: optionalString(u.display_name),
+      bio: optionalString(u.bio),
       avatarUrl: sanitizeProfileImageUrl(
         typeof u.avatar_url === 'string' ? u.avatar_url : undefined,
         this.origin,
@@ -3100,8 +3234,67 @@ export class ConcordApi {
       ),
       colorScheme:
         typeof u.color_scheme === 'string' ? u.color_scheme : undefined,
-      emailVerified: u.email_verified === true,
+      emailVerified: Boolean(u.email_verified),
+      ...(authProvider !== undefined ? { authProvider } : {}),
+      ...(hasPassword !== undefined ? { hasPassword } : {}),
+      ...(pendingEmail !== undefined ? { pendingEmail } : {}),
+      ...(accountInRecovery !== undefined ? { accountInRecovery } : {}),
+      ...(postRecoveryCooldownUntil !== undefined
+        ? { postRecoveryCooldownUntil }
+        : {}),
     };
+  }
+
+  async sendSecondaryMfaCode(
+    req: SendSecondaryMFARequest,
+  ): Promise<SendSecondaryMFAResponse> {
+    const result = await this.call(
+      'POST',
+      ACCOUNT_AUTH_ENDPOINTS.sendSecondaryMfaCode,
+      req,
+    );
+    return SendSecondaryMFAResponseSchema.parse(result);
+  }
+
+  async sendForgotPasswordEmailCode(): Promise<ForgotPasswordSendCodeResponse> {
+    const result = await this.call(
+      'POST',
+      ACCOUNT_AUTH_ENDPOINTS.sendForgotPasswordEmailCode,
+    );
+    return ForgotPasswordSendCodeResponseSchema.parse(result);
+  }
+
+  async beginPrimaryEmailChange(body: {
+    new_email: string;
+    password?: string;
+    mfa_code?: string;
+    secondary_challenge_id?: string;
+    secondary_mfa?: SecondaryMFACredential;
+  }): Promise<BeginPrimaryEmailChangeResponse> {
+    const result = await this.call(
+      'POST',
+      ACCOUNT_AUTH_ENDPOINTS.beginPrimaryEmailChange,
+      body,
+    );
+    return BeginPrimaryEmailChangeResponseSchema.parse(result);
+  }
+
+  async confirmPrimaryEmailChange(body: {
+    change_id: string;
+    code: string;
+  }): Promise<ConfirmPrimaryEmailChangeResponse> {
+    const result = await this.call(
+      'POST',
+      ACCOUNT_AUTH_ENDPOINTS.confirmPrimaryEmailChange,
+      body,
+    );
+    return ConfirmPrimaryEmailChangeResponseSchema.parse(result);
+  }
+
+  async changePassword(
+    body: PasswordChangeRequestBody | ForgotPasswordResetRequestBody,
+  ): Promise<unknown> {
+    return this.call('POST', ACCOUNT_AUTH_ENDPOINTS.changePassword, body);
   }
 
   async listServers(): Promise<ServerWithRole[]> {
