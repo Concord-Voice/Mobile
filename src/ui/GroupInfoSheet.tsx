@@ -27,6 +27,7 @@ import {
 import { searchUsers } from '../services/friendService';
 import { describeError, useSession } from '../state/session';
 import type { DMConversation, DMParticipant } from '../stores/dmStore';
+import { useContentReportStore } from '../stores/contentReportStore';
 import { useFriendStore } from '../stores/friendStore';
 import { useSecurityStore } from '../stores/securityStore';
 import { Avatar } from './components/Avatar';
@@ -140,6 +141,9 @@ export function GroupInfoSheet({
   const theme = useTheme();
   const api = useSession(s => s.api);
   const stage = useSession(s => s.stage);
+  const contentReportingSupported = useContentReportStore(
+    s => s.contentReportingSupported,
+  );
   const locked = useSecurityStore(s => s.locked);
   const friends = useFriendStore(s => s.friends);
   const blockedUserIds = useFriendStore(s => s.blockedUserIds);
@@ -458,6 +462,26 @@ export function GroupInfoSheet({
           </ScrollView>
 
           <View style={styles.footer}>
+            {contentReportingSupported ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Report conversation"
+                disabled={busy}
+                onPress={() => {
+                  onClose();
+                  useContentReportStore.getState().openReport(api, {
+                    contextType: 'dm',
+                    contextId: conversation.id,
+                    label: conversation.name ?? 'Group conversation',
+                  });
+                }}
+                style={[styles.footerBtn, { backgroundColor: theme.bgTertiary }]}
+              >
+                <Text style={[bodyFontStyle(14, true), { color: theme.danger }]}>
+                  Report Group
+                </Text>
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               disabled={busy}

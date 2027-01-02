@@ -878,6 +878,10 @@ class ConcordCryptoModule(private val context: ReactApplicationContext) : ReactC
     run(promise, authorityExecutor) { service.verifyP384Signature(pointBase64, messageBase64, signatureBase64) }
 
   @ReactMethod
+  fun signRsaPssSha256(privateKeyHandle: String, messageBase64: String, promise: Promise) =
+    run(promise, authorityExecutor) { service.signRsaPssSha256(privateKeyHandle, messageBase64) }
+
+  @ReactMethod
   fun verifyRsaPssSha256(spkiBase64: String, messageBase64: String, signatureBase64: String, promise: Promise) =
     run(promise, authorityExecutor) { service.verifyRsaPssSha256(spkiBase64, messageBase64, signatureBase64) }
 

@@ -357,6 +357,10 @@ type NativeCrypto = {
     messageBase64: string,
     signatureBase64: string,
   ): Promise<unknown>;
+  signRsaPssSha256(
+    privateKeyHandle: string,
+    messageBase64: string,
+  ): Promise<unknown>;
   verifyRsaPssSha256(
     spkiBase64: string,
     messageBase64: string,
@@ -1400,6 +1404,22 @@ export async function verifyP384Signature(
       signatureBase64,
     ),
   );
+}
+
+export async function signRsaPssSha256(
+  privateKeyHandle: KeyHandle,
+  messageBase64: string,
+): Promise<string> {
+  const sig = text(
+    await native().signRsaPssSha256(
+      handle(privateKeyHandle),
+      messageBase64,
+    ),
+  );
+  if (base64ToBytes(sig).length !== 512) {
+    throw new Error('Invalid RSA-PSS signature length');
+  }
+  return sig;
 }
 
 export async function verifyRsaPssSha256(

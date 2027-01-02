@@ -48,6 +48,7 @@ import type {
   MessageWithStatus,
 } from '../types/chat';
 import type { ServerWithRole } from '../types/server';
+import { useContentReportStore } from '../stores/contentReportStore';
 import { describeDeleteRefusal } from '../utils/deleteRefusal';
 import type { MentionResolveContext } from '../utils/mentions';
 import { SEND_MESSAGES } from '../utils/permissions';
@@ -479,6 +480,9 @@ export function ChannelChatScreen({
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const stage = useSession(s => s.stage);
+  const contentReportingSupported = useContentReportStore(
+    s => s.contentReportingSupported,
+  );
   const myUserId = stage.kind === 'signed_in' ? stage.userId : '';
   const locked = useSecurityStore(s => s.locked);
   const messages = useChatStore(
@@ -1087,6 +1091,19 @@ export function ChannelChatScreen({
         }}
         onDelete={handleDelete}
         onBlockUser={handleBlockUser}
+        onReport={
+          contentReportingSupported
+            ? msg => {
+                useContentReportStore.getState().openReport(api, {
+                  contextType: 'channel',
+                  contextId: channel.id,
+                  targetUserId: msg.userId,
+                  initialMessageId: msg.id,
+                  label: `#${channel.name}`,
+                });
+              }
+            : undefined
+        }
         onCopy={handleCopyMessage}
       />
       <PinnedMessagesModal

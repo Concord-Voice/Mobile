@@ -624,6 +624,14 @@ public struct ConcordCryptoService {
     return ConcordAuthorityCrypto.verifyP384Signature(point: point, message: message, signature: sig)
   }
 
+  public func signRsaPssSha256(privateKeyHandle: String, messageBase64: String) throws -> String {
+    let privateKey = try store.rsaPrivate(privateKeyHandle)
+    let message = try ConcordAuthorityCrypto.decodeCanonicalBase64(messageBase64, allowEmpty: true)
+    let signature = try ConcordAuthorityCrypto.signRsaPssSha256(
+      privateKey: privateKey, message: message)
+    return signature.base64EncodedString()
+  }
+
   public func verifyRsaPssSha256(
     spkiBase64: String, messageBase64: String, signatureBase64: String
   ) throws -> Bool {
@@ -1048,7 +1056,18 @@ public final class ConcordAttachmentFiles {
   }
 
   public func delete(uri: String) throws {
-    let file = try plaintext(uri)
+    guard let url = URL(string: uri), url.isFileURL else { throw ConcordCryptoError.invalidInput }
+    let file = url.resolvingSymlinksInPath().standardizedFileURL
+    let parentPath = file.deletingLastPathComponent().path
+    let cacheDirPath = directory.resolvingSymlinksInPath().standardizedFileURL.path
+    let pickedDirPath = FileManager.default.temporaryDirectory
+      .appendingPathComponent("concord-picked", isDirectory: true)
+      .resolvingSymlinksInPath().standardizedFileURL.path
+    guard file.pathExtension != "enc",
+      parentPath == cacheDirPath || parentPath == pickedDirPath
+    else {
+      throw ConcordCryptoError.invalidInput
+    }
     try? FileManager.default.removeItem(at: file)
   }
 

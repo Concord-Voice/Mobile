@@ -99,6 +99,30 @@ describe('ConcordApi account recovery & account auth methods', () => {
     useAccountRecoveryStore.getState().reset();
   });
 
+  it('triggers recovery for a multipart reporting response', async () => {
+    const fetchMock = jest.fn(async () =>
+      makeJsonResponse(403, {
+        code: 'account_in_recovery',
+        portal_url: 'https://portal.example.test/api',
+      }),
+    );
+    const api = signedInApi(fetchMock);
+    const onRecovery = jest.fn();
+    api.onAccountInRecovery = onRecovery;
+
+    const response = await api.e2eeRawMultipartRequest(
+      '/reports/screenshots',
+      new FormData(),
+    );
+
+    expect(response.ok).toBe(false);
+    expect(response.status).toBe(403);
+    expect(onRecovery).toHaveBeenCalledWith(
+      API_BASE,
+      'https://portal.example.test/api',
+    );
+  });
+
   it('allowlists ApiError.details and triggers onAccountInRecovery in request()', async () => {
     const fetchMock = jest.fn(async () =>
       makeJsonResponse(403, {
