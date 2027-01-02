@@ -14,6 +14,7 @@ import { useChatStore } from '../stores/chatStore';
 import { useDMStore } from '../stores/dmStore';
 import { type Friend, useFriendStore } from '../stores/friendStore';
 import { useMemberStore } from '../stores/memberStore';
+import { usePermissionStore } from '../stores/permissionStore';
 import { sanitizeProfileImageUrl } from '../stores/profileStore';
 import { type ShellConnectionState, useUIStore } from '../stores/uiStore';
 import type { PresenceStatus } from '../types/auth';
@@ -448,6 +449,62 @@ export function attachRealtimeBridge(
   let detached = false;
   let sawDisconnect = false;
   const isActive = (): boolean => !detached && api.authGeneration === authGen;
+  const serverPermSeq = new Map<string, number>();
+  const channelPermSeq = new Map<string, number>();
+
+  const refreshChannelPermissions = (serverId: string, channelId: string): void => {
+    // Fail closed immediately so a channel-level denial never falls back to server bits.
+    usePermissionStore.getState().setChannelPermissions(channelId, 0n, serverId);
+    const seq = (channelPermSeq.get(channelId) ?? 0) + 1;
+    channelPermSeq.set(channelId, seq);
+    if (typeof api.getChannelPermissions !== 'function') {
+      return;
+    }
+    api
+      .getChannelPermissions(channelId)
+      .then(bits => {
+        if (!isActive() || channelPermSeq.get(channelId) !== seq) {
+          return;
+        }
+        usePermissionStore
+          .getState()
+          .setChannelPermissions(channelId, bits, serverId);
+      })
+      .catch(() => {
+        if (!isActive() || channelPermSeq.get(channelId) !== seq) {
+          return;
+        }
+        // Drop the fail-closed 0n so UI lazy-refetch (.has() guard) can recover.
+        usePermissionStore.getState().clearChannel(channelId);
+      });
+  };
+
+  const refreshServerPermissions = (serverId: string): void => {
+    const affectedChannels: string[] = [];
+    for (const [channelId, mappedServerId] of usePermissionStore.getState()
+      .channelServer) {
+      if (mappedServerId === serverId) {
+        affectedChannels.push(channelId);
+      }
+    }
+    usePermissionStore.getState().clearServer(serverId);
+    const seq = (serverPermSeq.get(serverId) ?? 0) + 1;
+    serverPermSeq.set(serverId, seq);
+    if (typeof api.getServerPermissions === 'function') {
+      api
+        .getServerPermissions(serverId)
+        .then(bits => {
+          if (!isActive() || serverPermSeq.get(serverId) !== seq) {
+            return;
+          }
+          usePermissionStore.getState().setServerPermissions(serverId, bits);
+        })
+        .catch(() => {});
+    }
+    for (const channelId of affectedChannels) {
+      refreshChannelPermissions(serverId, channelId);
+    }
+  };
 
   const unsubs: Array<() => void> = [
     ws.onConnectionState(state => {
@@ -620,6 +677,33 @@ export function attachRealtimeBridge(
       }
     }),
     ws.on('dm_unread_notify', event => handleDmUnreadNotify(event, api)),
+    ws.on('role_updated', event => {
+      refreshServerPermissions(event.data.server_id);
+    }),
+    ws.on('role_deleted', event => {
+      refreshServerPermissions(event.data.server_id);
+    }),
+    ws.on('role_assigned', event => {
+      if (event.data.user_id === safeSelfUserId(api)) {
+        refreshServerPermissions(event.data.server_id);
+      }
+    }),
+    ws.on('role_unassigned', event => {
+      if (event.data.user_id === safeSelfUserId(api)) {
+        refreshServerPermissions(event.data.server_id);
+      }
+    }),
+    ws.on('channel_permissions_updated', event => {
+      for (const channelId of event.data.channel_ids) {
+        refreshChannelPermissions(event.data.server_id, channelId);
+      }
+    }),
+    ws.on('ownership_transferred', event => {
+      refreshServerPermissions(event.data.server_id);
+    }),
+    ws.on('ownership_transfer_reversed', event => {
+      refreshServerPermissions(event.data.server_id);
+    }),
     ws.on('key_needed', () => {
       // Fail closed until a RecipientKeyGate authenticates pending recipients.
       if (!e2eeService.hasRecipientKeyGate()) {

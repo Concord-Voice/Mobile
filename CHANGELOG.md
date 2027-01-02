@@ -36,6 +36,7 @@ encrypted direct messages.
 ### Added
 
 - **Account:** Added Settings › Account primary email update and Settings › Security password update flows (with risky-device secondary MFA, in-session forgot-password reset, capability-gated SSO guidance, 72-hour post-recovery cooldown banners, and fail-closed Account Recovery Mode lockdown with validated recovery portal handoff).
+- **Permissions:** Added WebSocket event schemas for `channel_permissions_updated`, `ownership_transferred`, and `ownership_transfer_reversed`, and wired live permission cache invalidation in `realtimeBridge.ts` on role, channel-permission, and ownership events.
 - **Messages:** Added link previews. By default the app asks before it loads each one. Under Privacy & Safety you can also allow trusted sites or every site. Your phone fetches the page itself, so Concord's servers never see the link, and addresses on private networks are refused.
 - **Messages:** The GIF picker now has Trending, Recent and Categories tabs, and shows KLIPY's logo. Recent appears only when your privacy settings share personalization with the GIF provider.
 - **Appearance:** The app now uses Desktop's icons. Server icons, profile photos and banners load, and a logo with a transparent background sits on a light or dark backdrop that keeps it visible.
