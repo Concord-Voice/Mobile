@@ -470,7 +470,13 @@ export function attachRealtimeBridge(
           .getState()
           .setChannelPermissions(channelId, bits, serverId);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!isActive() || channelPermSeq.get(channelId) !== seq) {
+          return;
+        }
+        // Drop the fail-closed 0n so UI lazy-refetch (.has() guard) can recover.
+        usePermissionStore.getState().clearChannel(channelId);
+      });
   };
 
   const refreshServerPermissions = (serverId: string): void => {

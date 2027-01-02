@@ -743,6 +743,31 @@ describe('realtimeBridge', () => {
     await flush();
     expect(usePermissionStore.getState().channelPermissions.get('ch-1')).toBe(4n);
 
+    // Failed channel refresh drops fail-closed 0n so UI lazy-refetch can recover.
+    let rejectFail!: (err: Error) => void;
+    getChannelPermissions.mockReturnValueOnce(
+      new Promise<bigint>((_r, reject) => { rejectFail = reject; }),
+    );
+    fake.emit('channel_permissions_updated', { server_id: 's-1', channel_ids: ['ch-1'] });
+    expect(usePermissionStore.getState().channelPermissions.get('ch-1')).toBe(0n);
+    rejectFail(new Error('network blip'));
+    await flush();
+    expect(usePermissionStore.getState().channelPermissions.has('ch-1')).toBe(false);
+
+    // Superseded rejection does not clear a newer resolved entry.
+    let rejectStale!: (err: Error) => void;
+    let resolveFresh!: (v: bigint) => void;
+    getChannelPermissions
+      .mockReturnValueOnce(new Promise<bigint>((_r, reject) => { rejectStale = reject; }))
+      .mockReturnValueOnce(new Promise<bigint>(r => { resolveFresh = r; }));
+    fake.emit('channel_permissions_updated', { server_id: 's-1', channel_ids: ['ch-1'] });
+    fake.emit('channel_permissions_updated', { server_id: 's-1', channel_ids: ['ch-1'] });
+    resolveFresh(4n);
+    await flush();
+    rejectStale(new Error('late failure'));
+    await flush();
+    expect(usePermissionStore.getState().channelPermissions.get('ch-1')).toBe(4n);
+
     // Lifecycle guard drops responses after detach.
     let resolveAfterDetach!: (v: bigint) => void;
     getChannelPermissions.mockReturnValueOnce(
