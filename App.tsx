@@ -12,7 +12,9 @@ import {
   registerActiveAppLockController,
 } from './src/security/appLockController';
 import { useSession } from './src/state/session';
+import { useAccountRecoveryStore } from './src/stores/accountRecoveryStore';
 import { useSecurityStore } from './src/stores/securityStore';
+import { AccountRecoveryModeScreen } from './src/ui/AccountRecoveryModeScreen';
 import { AppLockOverlay } from './src/ui/AppLockOverlay';
 import {
   RecoveryReset,
@@ -175,6 +177,20 @@ function AppShell() {
           recoveryToken={stage.recoveryToken}
           hasRecoveryKey={stage.hasRecoveryKey}
           hasTrustedDevices={stage.hasTrustedDevices}
+        />
+      ) : null}
+      {stage.kind === 'in_recovery' ? (
+        <AccountRecoveryModeScreen
+          hasActiveSession={stage.hasActiveSession}
+          portalUrl={stage.portalUrl}
+          onExit={async () => {
+            if (stage.hasActiveSession) {
+              await signOut();
+            } else {
+              useAccountRecoveryStore.getState().reset();
+              useSession.setState({ stage: { kind: 'signed_out' } });
+            }
+          }}
         />
       ) : null}
       {stage.kind === 'signed_out' ? <SignIn /> : null}

@@ -7,14 +7,19 @@ import { parseStrictUri } from '../core/ssoCallback';
 
 export interface CurrentUserProfile {
   id: string;
-  email: string;
+  email?: string;
   username: string;
   displayName?: string;
   bio?: string;
   avatarUrl?: string;
   headerImageUrl?: string;
   colorScheme?: string;
-  emailVerified: boolean;
+  emailVerified?: boolean;
+  authProvider?: string;
+  hasPassword?: boolean;
+  pendingEmail?: string | null;
+  accountInRecovery?: boolean;
+  postRecoveryCooldownUntil?: string | null;
 }
 
 export interface ProfileState {

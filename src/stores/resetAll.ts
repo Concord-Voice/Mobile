@@ -6,6 +6,7 @@ import { resetDmServiceState } from '../services/dmService';
 import { resetFriendServiceState } from '../services/friendService';
 import { clearIdentityImageSourceCache } from '../ui/components/useIdentityImageSource';
 import { clearImageBackdropCache } from '../ui/components/useImageBackdrop';
+import { useAccountRecoveryStore } from './accountRecoveryStore';
 import { useChannelStore } from './channelStore';
 import { useChatStore } from './chatStore';
 import { useContentReportStore } from './contentReportStore';
@@ -42,6 +43,7 @@ export function resetAllStores(): void {
   useSavedGifsStore.getState().reset();
   useLinkPreviewStore.getState().reset();
   useProfileStore.getState().reset();
+  useAccountRecoveryStore.getState().reset();
   useSecurityStore.getState().resetLockState();
   useUIStore.getState().resetSessionState();
 }
