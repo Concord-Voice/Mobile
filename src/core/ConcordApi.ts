@@ -1264,13 +1264,13 @@ export class ConcordApi {
       }
       return capabilities;
     } catch (error) {
+      if (signal?.aborted) throw error;
       if (this._authGeneration === authGeneration) {
         this.contentReportingCapability = {
           authGeneration,
           supported: false,
         };
       }
-      if (signal?.aborted) throw error;
       if (abort.signal.aborted) {
         throw new Error('Concord API request timed out');
       }
@@ -1432,6 +1432,40 @@ export class ConcordApi {
     }
   }
 
+  private async sendMultipartOnce(
+    path: string,
+    formData: FormData,
+    signal?: AbortSignal,
+  ): Promise<{ response: Response; parsed: unknown }> {
+    const headers = await this.headers({ Accept: 'application/json' });
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), this.requestTimeoutMs);
+    const detachAbort = attachAbortSignal(signal, abort);
+    try {
+      const response = await this.fetchImpl(`${this.base}${path}`, {
+        method: 'POST',
+        headers,
+        body: formData,
+        credentials: 'omit',
+        signal: abort.signal,
+      });
+      const parsed = await response.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError) return {};
+        throw error;
+      });
+      return { response, parsed };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (abort.signal.aborted) {
+        throw new Error('Concord API request timed out');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      detachAbort();
+    }
+  }
+
   /**
    * Authenticated multipart/form-data request helper (e.g. screenshot uploads)
    * with single 401 refresh and attestation retry. Leaves `Content-Type` unset
@@ -1444,34 +1478,11 @@ export class ConcordApi {
   ): Promise<RawApiResponse> {
     const retry: RequestRetryState = { refreshed: false, attested: false };
     for (;;) {
-      const headers = await this.headers({ Accept: 'application/json' });
-      const abort = new AbortController();
-      const timer = setTimeout(() => abort.abort(), this.requestTimeoutMs);
-      const detachAbort = attachAbortSignal(options?.signal, abort);
-      let response: Response;
-      let parsed: unknown;
-      try {
-        response = await this.fetchImpl(`${this.base}${path}`, {
-          method: 'POST',
-          headers,
-          body: formData,
-          credentials: 'omit',
-          signal: abort.signal,
-        });
-        parsed = await response.json().catch((error: unknown) => {
-          if (error instanceof SyntaxError) return {};
-          throw error;
-        });
-      } catch (error) {
-        if (options?.signal?.aborted) throw error;
-        if (abort.signal.aborted) {
-          throw new Error('Concord API request timed out');
-        }
-        throw error;
-      } finally {
-        clearTimeout(timer);
-        detachAbort();
-      }
+      const { response, parsed } = await this.sendMultipartOnce(
+        path,
+        formData,
+        options?.signal,
+      );
       if (response.ok) {
         return {
           status: response.status,

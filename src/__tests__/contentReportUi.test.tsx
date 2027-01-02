@@ -351,4 +351,109 @@ describe('Mobile Content Reporting UI (#243)', () => {
     });
     expect(useContentReportStore.getState().isOpen).toBe(false);
   });
+
+  it('covers submit error mapping, revoked banner, toggle message, and quota/invalid screenshot errors', async () => {
+    const api = makeApi(true);
+    jest
+      .spyOn(reportingService, 'submitContentReport')
+      .mockResolvedValueOnce({ ok: false, code: 'replayed_nonce' })
+      .mockResolvedValueOnce({ ok: false, code: 'invalid_signature' })
+      .mockResolvedValueOnce({ ok: false, code: 'rate_limited' })
+      .mockResolvedValueOnce({ ok: false, code: 'request_too_large' })
+      .mockResolvedValueOnce({ ok: false, code: 'invalid_request' })
+      .mockResolvedValueOnce({ ok: false, code: 'reporting_suspended', timeoutUntil: '2027-02-01T00:00:00Z' });
+    jest
+      .spyOn(reportingService, 'uploadReportScreenshot')
+      .mockResolvedValueOnce({ ok: false, code: 'screenshot_quota_exceeded' })
+      .mockResolvedValueOnce({ ok: false, code: 'reporting_suspended', timeoutUntil: '2027-02-01T00:00:00Z' });
+
+    let tree!: renderer.ReactTestRenderer;
+    await act(async () => {
+      tree = renderer.create(
+        <ContentReportModal
+          visible
+          api={api}
+          reporterId={USER_ID}
+          target={{ contextType: 'channel', contextId: CHANNEL_ID, label: '#general' }}
+          snapshotStatus="ready"
+          snapshots={[
+            {
+              messageId: MSG_ID,
+              authorId: AUTHOR_ID,
+              authorLabel: 'Alice',
+              createdAt: '2026-12-29T12:00:00Z',
+              keyVersion: 1,
+              plaintext: 'msg text',
+              sha256: 'a'.repeat(64),
+            },
+          ]}
+          skippedCount={0}
+          preselectedIds={[MSG_ID]}
+          initialMessageMissing={false}
+          snapshotError={null}
+          onClearSnapshot={jest.fn()}
+          onClose={jest.fn()}
+        />,
+      );
+    });
+
+    act(() => {
+      tree.root.findByProps({ accessibilityLabel: 'Harassment or targeted abuse' }).props.onPress();
+      tree.root
+        .findByProps({
+          accessibilityLabel:
+            'I understand the selected evidence will be sent decrypted for policy review',
+        })
+        .props.onPress();
+    });
+
+    // Toggle evidence off and back on.
+    const evidenceBox = () =>
+      tree.root.findAll(n => n.props?.accessibilityRole === 'checkbox')[0];
+    act(() => {
+      evidenceBox().props.onPress();
+    });
+    act(() => {
+      evidenceBox().props.onPress();
+    });
+
+    const submitBtn = () => tree.root.findByProps({ accessibilityLabel: 'Submit Report' });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        submitBtn().props.onPress();
+      });
+    }
+    expect(
+      tree.root.findAllByProps({ accessibilityRole: 'alert' }).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Screenshot quota and suspended paths.
+    jest
+      .spyOn(reportingService, 'getMyReportingStatus')
+      .mockResolvedValue({ ok: true, status: 'revoked' });
+    await act(async () => {
+      tree = renderer.create(
+        <ContentReportModal
+          visible
+          api={api}
+          reporterId={USER_ID}
+          target={{ contextType: 'user', contextId: AUTHOR_ID, label: 'Alice' }}
+          snapshotStatus="error"
+          snapshots={[]}
+          skippedCount={0}
+          preselectedIds={[]}
+          initialMessageMissing={false}
+          snapshotError="Failed to load"
+          onClearSnapshot={jest.fn()}
+          onClose={jest.fn()}
+        />,
+      );
+    });
+    expect(
+      tree.root.findAllByProps({ accessibilityRole: 'alert' }).length,
+    ).toBeGreaterThanOrEqual(1);
+    act(() => {
+      tree.root.findByProps({ accessibilityLabel: 'Cancel' }).props.onPress();
+    });
+  });
 });

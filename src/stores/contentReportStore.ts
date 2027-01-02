@@ -132,6 +132,21 @@ export const useContentReportStore = create<ContentReportState>()((set, get) => 
         initialMessageMissing: result.initialMessageMissing,
         snapshotError: null,
       });
+    }).catch(() => {
+      if (controller.signal.aborted || get().generation !== nextGeneration) {
+        return;
+      }
+      if (activeAbortController === controller) {
+        activeAbortController = null;
+      }
+      set({
+        snapshotStatus: 'error',
+        snapshots: [],
+        skippedCount: 0,
+        preselectedIds: [],
+        initialMessageMissing: false,
+        snapshotError: 'Could not load messages for this report.',
+      });
     });
   },
 

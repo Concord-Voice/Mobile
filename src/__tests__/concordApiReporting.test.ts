@@ -54,4 +54,25 @@ describe('ConcordApi content reporting capability & multipart helper', () => {
     expect(headers['Content-Type']).toBeUndefined();
     expect(headers.Accept).toBe('application/json');
   });
+
+  it('returns non-ok multipart response without crashing and preserves capability on caller abort', async () => {
+    const fetchErr = jest
+      .fn()
+      .mockResolvedValueOnce(makeResponse(429, { error: 'screenshot_quota_exceeded' }))
+      .mockResolvedValueOnce(makeResponse(200, { features: { contentReportingSupported: true } }))
+      .mockImplementationOnce(async () => {
+        throw new Error('aborted');
+      });
+    const api = new ConcordApi(ORIGIN, MACHINE_ID, fetchErr as unknown as FetchImpl);
+
+    const res = await api.e2eeRawMultipartRequest('/reports/screenshots', new FormData());
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe(429);
+
+    expect(await api.refreshReportingCapability()).toBe(true);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(api.refreshReportingCapability(controller.signal)).resolves.toBe(true);
+    expect(api.isContentReportingSupported()).toBe(true);
+  });
 });
